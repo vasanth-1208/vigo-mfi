@@ -22,6 +22,7 @@ import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
+import { getIstDateString } from '../utils/dateUtils';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
@@ -111,6 +112,9 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedFollowUp(null);
+    setFollowUpError(null);
+    setActionStatus(mode);
   }, [selectedDay, mode, staffFilter, debouncedSearch, pageSize, selectedBranchId]);
 
   const handleSort = (col: string) => {
@@ -164,7 +168,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     setSelectedFollowUp(item);
     const initialRemark = item.remarks && item.remarks !== 'No notes' ? item.remarks : '';
     setRemarks(initialRemark);
-    setNextDate(item.nextFollowUpDate ? item.nextFollowUpDate.split('T')[0] : '');
+    setNextDate(item.nextFollowUpDate ? getIstDateString(item.nextFollowUpDate) : '');
     setActionStatus(
       item.status === 'BAD_DEBT' ? 'BAD_DEBT' :
       mode === 'CLOSED_OD' || item.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD'
@@ -183,7 +187,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       if (!dateDisplay) return stripped;
       return stripped
         ? `Next Action Date: ${dateDisplay} - ${stripped}`
-        : `Next Action Date: ${dateDisplay} - `;
+        : `Next Action Date: ${dateDisplay}`;
     });
   };
 
@@ -205,7 +209,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       pageKey: meta.pageKey,
       customerKnown: selectedFollowUp.customerKnown ?? selectedFollowUp.actualPending ?? 0,
       remarks: cleanRemarks,
-      nextFollowUpDate: nextDate || undefined,
+      nextFollowUpDate: nextDate || null,
       status: actionStatus
     });
   };
@@ -274,6 +278,13 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
   const totalCount = sortedFollowUps.length;
   const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
   const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
 
@@ -339,7 +350,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       <div className="flex flex-col xl:flex-row xl:items-stretch justify-between gap-3">
         <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row xl:flex-col justify-center gap-2.5 shrink-0 xl:w-72">
           <ShowFilterBar
-            staffList={staffUsersData?.users || []}
+            staffList={(staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE')}
             staffValue={staffFilter}
             onStaffChange={setStaffFilter}
             className="shrink-0"
@@ -620,7 +631,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                       ) : (
                         <button
                           onClick={() => handleOpenFollowUp(f)}
-                          className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-[#173122] dark:hover:bg-[#1f422e] text-slate-700 dark:text-stone-200 rounded-lg text-[11px] font-semibold transition cursor-pointer"
                         >
                           <MessageSquare className="w-3 h-3" />
                           <span>Action</span>

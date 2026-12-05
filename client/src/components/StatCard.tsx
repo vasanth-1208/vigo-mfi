@@ -28,13 +28,13 @@ export const StatCard: React.FC<StatCardProps> = ({
 
   return (
     <div className="glass-card p-5 rounded-2xl">
-      <div className="flex items-start justify-between">
-        <div>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300 mb-1">{title}</p>
           <p className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">{value}</p>
           {subtitle && <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-medium">{subtitle}</p>}
         </div>
-        <div className={`p-2.5 rounded-xl border ${colorStyles[color]}`}>
+        <div className={`p-2.5 rounded-xl border shrink-0 ${colorStyles[color]}`}>
           {icon}
         </div>
       </div>

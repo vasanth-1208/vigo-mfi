@@ -41,27 +41,32 @@ export const Notifications: React.FC = () => {
 
   const markReadMutation = useMutation({
     mutationFn: (id: string) => api.markNotificationRead(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err: any) => alert(err?.message || 'Failed to mark notification as read')
   });
 
   const markAllMutation = useMutation({
     mutationFn: () => api.markAllNotificationsRead(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err: any) => alert(err?.message || 'Failed to mark all notifications as read')
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteNotification(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err: any) => alert(err?.message || 'Failed to dismiss notification')
   });
 
   const deleteForAllMutation = useMutation({
     mutationFn: (id: string) => api.deleteNotificationForAll(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err: any) => alert(err?.message || 'Failed to delete notification for all users')
   });
 
   const deleteAllForAllMutation = useMutation({
     mutationFn: () => api.deleteAllNotificationsForAll(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
+    onError: (err: any) => alert(err?.message || 'Failed to clear notifications for all users')
   });
 
   const storedNotificationCount = notifications.filter((n) => !n.isLivePendingTransfer).length;
@@ -210,7 +215,8 @@ export const Notifications: React.FC = () => {
                   month: 'short',
                   year: 'numeric',
                   hour: '2-digit',
-                  minute: '2-digit'
+                  minute: '2-digit',
+                  timeZone: 'Asia/Kolkata'
                 })
               : '';
             return (
@@ -249,7 +255,7 @@ export const Notifications: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-2 self-end sm:self-center shrink-0">
                   {n.link && (
                     <button
                       type="button"

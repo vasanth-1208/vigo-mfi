@@ -77,10 +77,11 @@ export const Login: React.FC = () => {
           // Persist salted PBKDF2 offline verifier so this user can unlock even without internet later
           await saveOfflineAuthCredential(cleanUsername, password, res.token, res.user);
           login(res.token, res.user, isPwaApp, false);
+          setLoading(false);
           if (res.user.role === 'COLLECTION_STAFF') {
-            navigate('/collections');
+            navigate('/collections', { replace: true });
           } else {
-            navigate('/');
+            navigate('/', { replace: true });
           }
           return;
         } else {
@@ -107,12 +108,12 @@ export const Login: React.FC = () => {
         // Network unreachable / timeout: try local offline device login seamlessly
         if (isNetErr) {
           const unlocked = await handleOfflineFallback(cleanUsername, password);
-          if (unlocked) return;
           setLoading(false);
+          if (unlocked) return;
           return;
         }
 
-        setError(err.message || 'Invalid username or password');
+        setError(err.message || 'Sign in failed. Please try again.');
         setLoading(false);
         return;
       }
@@ -122,7 +123,7 @@ export const Login: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#0b1710] bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-emerald-950/35 via-[#0b1710] to-[#060f0a] flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-[#112419] border border-emerald-900/50 rounded-3xl shadow-2xl shadow-black/80 p-8 space-y-6 relative overflow-hidden backdrop-blur-xs">
+      <div className="max-w-md w-full bg-[#112419] border border-emerald-900/50 rounded-3xl shadow-2xl shadow-black/80 p-5 sm:p-8 space-y-6 relative overflow-hidden backdrop-blur-xs">
         {/* Subtle decorative glow */}
         <div className="absolute -top-24 -left-24 w-48 h-48 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="absolute -bottom-24 -right-24 w-48 h-48 bg-[#ecc26a]/10 rounded-full blur-3xl pointer-events-none" />
@@ -161,12 +162,13 @@ export const Login: React.FC = () => {
         {/* Login Form */}
         <form onSubmit={handleSubmit} className="space-y-4 relative z-10">
           <div>
-            <label className="block text-xs font-semibold text-emerald-100/90 uppercase tracking-wider mb-1.5">
+            <label htmlFor="login-username" className="block text-xs font-semibold text-emerald-100/90 uppercase tracking-wider mb-1.5">
               Username
             </label>
             <div className="relative">
-              <User strokeWidth={2.25} className="w-4 h-4 text-[#164b29] absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+              <User strokeWidth={2.25} className="login-input-icon w-4 h-4 text-[#164b29] absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
               <input
+                id="login-username"
                 type="text"
                 required
                 autoComplete="username"
@@ -179,12 +181,13 @@ export const Login: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-emerald-100/90 uppercase tracking-wider mb-1.5">
+            <label htmlFor="login-password" className="block text-xs font-semibold text-emerald-100/90 uppercase tracking-wider mb-1.5">
               Password
             </label>
             <div className="relative">
-              <Lock strokeWidth={2.25} className="w-4 h-4 text-[#164b29] absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+              <Lock strokeWidth={2.25} className="login-input-icon w-4 h-4 text-[#164b29] absolute left-3.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
               <input
+                id="login-password"
                 type={showPassword ? 'text' : 'password'}
                 required
                 autoComplete="current-password"
@@ -197,7 +200,7 @@ export const Login: React.FC = () => {
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-lg text-[#164b29] hover:text-[#0d2f1a] hover:bg-[#dcebe0] transition cursor-pointer"
+                className="login-icon-btn absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1.5 rounded-lg text-[#164b29] hover:text-[#0d2f1a] hover:bg-[#dcebe0] transition cursor-pointer"
               >
                 {showPassword ? <EyeOff strokeWidth={2.25} className="w-4 h-4" /> : <Eye strokeWidth={2.25} className="w-4 h-4" />}
               </button>

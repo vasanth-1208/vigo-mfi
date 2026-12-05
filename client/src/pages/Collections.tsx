@@ -57,7 +57,7 @@ import {
   PREFETCH_UPDATED_EVENT,
   removeOutboxItem
 } from '../utils/offlineDb';
-import { getLocalDateString } from '../utils/dateUtils';
+import { getIstDateString, getLocalDateString } from '../utils/dateUtils';
 import { formatMonthlyScheduleLabel, getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import {
   prefetchStaffRoutesForOffline,
@@ -70,20 +70,32 @@ const WEEKLY_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SA
 const DAYS = [...WEEKLY_DAYS, 'MONTHLY'];
 
 const getTodayWeekday = (): string => {
-  const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-  const todayName = dayNames[new Date().getDay()];
+  const todayName = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long'
+  })
+    .format(new Date())
+    .toUpperCase();
   if (DAYS.includes(todayName)) {
     return todayName;
   }
   return 'MONDAY';
 };
 
-const getTodayDateString = () => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+const getTodayDateString = () => getIstDateString();
+
+const getNextAdvanceInstallment = (member: any, routeDateStr: string) => {
+  const list: any[] = member?.upcomingInstallments || [];
+  const futureInst = list.find((inst: any) => {
+    if (member?.installmentId && String(inst._id) === String(member.installmentId)) return false;
+    if (inst.dueDate && getIstDateString(inst.dueDate) <= routeDateStr) return false;
+    return true;
+  });
+  return (
+    futureInst ||
+    list.find((inst: any) => !member?.installmentId || String(inst._id) !== String(member.installmentId)) ||
+    list[0]
+  );
 };
 
 const GlassGroupSkeleton: React.FC = () => (
@@ -264,7 +276,11 @@ export const Collections: React.FC = () => {
 
   const handleDaySelect = (day: string) => {
     setSelectedDay(day);
-    if (day !== 'WEEKLY') {
+    if (day === 'MONTHLY') {
+      const todayIst = getIstDateString();
+      setSelectedDate(todayIst);
+      setDenomDate(todayIst);
+    } else if (day !== 'WEEKLY') {
       const newDate = getDateForDayInSameWeek(selectedDate, day);
       setSelectedDate(newDate);
       setDenomDate(newDate);
@@ -365,19 +381,18 @@ export const Collections: React.FC = () => {
 
   const [staffDenomForms, setStaffDenomForms] = useState<Record<string, StaffDenomForm>>({});
 
-  // Helper to match staff names without creating duplicate entries
+  // Helper to match staff names safely without false substring collisions
   const findStaffMatch = (rawName: string, candidates: Array<{ id?: string; name: string }>) => {
     const rawClean = (rawName || '').toUpperCase().trim();
     if (!rawClean) return null;
+    const exact = candidates.find(candidate => candidate.name.toUpperCase().trim() === rawClean);
+    if (exact) return exact;
     return candidates.find(candidate => {
       const cClean = candidate.name.toUpperCase().trim();
-      if (cClean === rawClean) return true;
       const cParts = cClean.split(/\s+/);
       const rParts = rawClean.split(/\s+/);
-      if (cParts.some(p => p === rawClean) || rParts.some(p => p === cClean)) return true;
-      if (cClean.includes(rawClean) || rawClean.includes(cClean)) return true;
-      return false;
-    });
+      return cParts.length > 1 && rParts.length === 1 && cParts[0] === rawClean;
+    }) || null;
   };
 
   // Compute active collection staff dynamically for this branch without duplicates
@@ -414,15 +429,16 @@ export const Collections: React.FC = () => {
     return list;
   }, [staffList, denomData, isCollectionStaff, user]);
 
-  // Populate dynamic forms from fetched denomination records
+  // Populate dynamic forms from fetched denomination records (reset cleanly when switching to an empty date)
   useEffect(() => {
-    if (denomData?.denomination?.staffDenominations && denomData.denomination.staffDenominations.length > 0) {
+    const savedList = denomData?.denomination?.staffDenominations;
+    if (savedList && savedList.length > 0) {
       const nextForms: Record<string, StaffDenomForm> = {};
-      denomData.denomination.staffDenominations.forEach((s: any) => {
+      savedList.forEach((s: any) => {
         const match = findStaffMatch(s.staffName, activeStaffList);
         const targetKey = match ? match.name.toUpperCase().trim() : s.staffName?.toUpperCase().trim();
         if (targetKey) {
-          const hasVals = (s.notes500 || s.notes200 || s.notes100 || s.notes50 || s.notes20 || s.notes10 || s.sbAcc || s.caAcc);
+          const hasVals = (s.notes500 || s.notes200 || s.notes100 || s.notes50 || s.notes20 || s.notes10 || s.coins || s.sbAcc || s.caAcc);
           const existing = nextForms[targetKey];
           if (!existing || hasVals) {
             nextForms[targetKey] = {
@@ -439,9 +455,11 @@ export const Collections: React.FC = () => {
           }
         }
       });
-      setStaffDenomForms(prev => ({ ...prev, ...nextForms }));
+      setStaffDenomForms(nextForms);
+    } else if (denomData) {
+      setStaffDenomForms({});
     }
-  }, [denomData, activeStaffList]);
+  }, [denomData, activeStaffList, denomDate]);
 
   const handleOpenStaffDenomModal = () => {
     if (isCollectionStaff) {
@@ -657,6 +675,7 @@ export const Collections: React.FC = () => {
       // Patch cached route sheets in memory so UI reflects the payment immediately without waiting on refetch
       const paidAmt = Number(data?.payment?.amount ?? variables?.amount ?? 0);
       const isAdvance = variables?._offlineMeta?.actionType === 'ADVANCE';
+      const isMatchingSelectedDate = !variables?.collectionDate || variables.collectionDate === selectedDate;
       if (variables?.loanId && paidAmt > 0) {
         const patchGroupMembers = (grpItem: any) => {
           if (!grpItem?.members?.some((m: any) => String(m.loanId) === String(variables.loanId))) {
@@ -671,7 +690,7 @@ export const Collections: React.FC = () => {
             const clearedCurrent = !isAdvance && nextExp === 0;
             return {
               ...m,
-              todayPaid: (m.todayPaid || 0) + paidAmt,
+              todayPaid: (m.todayPaid || 0) + (isMatchingSelectedDate ? paidAmt : 0),
               outstandingTotal: data?.updatedLoan?.outstandingTotal ?? Math.max(0, (m.outstandingTotal || 0) - paidAmt),
               expectedAmount: nextExp,
               isPaidToday: clearedCurrent ? true : m.isPaidToday,
@@ -690,7 +709,7 @@ export const Collections: React.FC = () => {
           });
           return {
             ...grpItem,
-            collectedToday: (grpItem.collectedToday || 0) + paidAmt,
+            collectedToday: (grpItem.collectedToday || 0) + (isMatchingSelectedDate ? paidAmt : 0),
             remainingDue: Math.max(0, (grpItem.remainingDue ?? 0) - appliedToDue),
             members: nextMembers
           };
@@ -700,7 +719,7 @@ export const Collections: React.FC = () => {
           old?.groups
             ? {
                 ...old,
-                ...(old.collectedOnCollectionDate !== undefined
+                ...(old.collectedOnCollectionDate !== undefined && isMatchingSelectedDate
                   ? { collectedOnCollectionDate: (old.collectedOnCollectionDate || 0) + paidAmt }
                   : {}),
                 groups: old.groups.map(patchGroupMembers)
@@ -714,7 +733,7 @@ export const Collections: React.FC = () => {
             weeklySummary: old.weeklySummary
               ? {
                   ...old.weeklySummary,
-                  weeklyCollected: (old.weeklySummary.weeklyCollected || 0) + paidAmt,
+                  weeklyCollected: (old.weeklySummary.weeklyCollected || 0) + (isMatchingSelectedDate ? paidAmt : 0),
                   weeklyRemaining: Math.max(0, (old.weeklySummary.weeklyRemaining || 0) - (isAdvance ? 0 : paidAmt))
                 }
               : old.weeklySummary,
@@ -905,6 +924,8 @@ export const Collections: React.FC = () => {
       const grpRes = await api.recordGroupCollection({
         groupId: item.group?._id,
         weekday: selectedDay === 'WEEKLY' ? (item.collectionDay || todayWeekday) : selectedDay,
+        date: selectedDate,
+        mode: collectionMode,
         paymentMethod: 'CASH',
         collectionDate: entryCollectionDate
       });
@@ -978,7 +999,7 @@ export const Collections: React.FC = () => {
     setReversalReason('');
 
     if (initialTab === 'ADVANCE') {
-      const nextInst = member.upcomingInstallments?.[0];
+      const nextInst = getNextAdvanceInstallment(member, selectedDate);
       setActionAmount(String(nextInst?.expectedAmount || member.installmentExpected || ''));
     } else {
       const defaultCollectAmt = member.expectedAmount > 0
@@ -1011,7 +1032,7 @@ export const Collections: React.FC = () => {
     }
 
     const isAdvance = actionTab === 'ADVANCE';
-    const targetInstObj = isAdvance ? actionMember.upcomingInstallments?.[0] : null;
+    const targetInstObj = isAdvance ? getNextAdvanceInstallment(actionMember, selectedDate) : null;
     const targetInstId = isAdvance
       ? (targetInstObj?._id || actionMember.installmentId)
       : actionMember.installmentId;
@@ -1033,6 +1054,7 @@ export const Collections: React.FC = () => {
       remarks: remarks || defaultRemark,
       weekday: selectedDay === 'WEEKLY' ? (actionMember.collectionDay || todayWeekday) : selectedDay,
       installmentId: targetInstId,
+      targetInstallmentOnly: !isAdvance && Boolean(actionMember.hasScheduledOnRoute),
       collectionDate: modalCollectionDate || entryCollectionDate,
       _offlineMeta: {
         member: actionMember,
@@ -1227,14 +1249,18 @@ export const Collections: React.FC = () => {
     [displayGroups, visibleGroupCount]
   );
 
-  // Overall route statistics (include queued offline collections in today's view for instant zero-latency accuracy)
+  // Overall route statistics (include queued offline collections matching the active route/date)
   const visibleRouteOfflineAdded = useMemo(() => {
     if (isWeekly) return 0;
     let total = 0;
     for (const g of rawGroups) {
       for (const m of g.members || []) {
         const queuedForLoan = (outboxByLoanId[m.loanId] || []).filter(
-          (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && (q.actionType === 'COLLECT' || q.actionType === 'ADVANCE') && !m.isPaidToday
+          (q) =>
+            (q.status === 'PENDING' || q.status === 'SYNCING') &&
+            q.actionType === 'COLLECT' &&
+            (q.collectionDate === selectedDate || (m.installmentId && q.installmentId === m.installmentId)) &&
+            !m.isPaidToday
         );
         for (const q of queuedForLoan) {
           total += q.amount || 0;
@@ -1242,7 +1268,7 @@ export const Collections: React.FC = () => {
       }
     }
     return total;
-  }, [isWeekly, rawGroups, outboxByLoanId]);
+  }, [isWeekly, rawGroups, outboxByLoanId, selectedDate]);
 
   const totalRouteExpected = isWeekly 
     ? (weeklySheetData?.weeklySummary?.weeklyExpected || 0)
@@ -1632,7 +1658,7 @@ export const Collections: React.FC = () => {
             >
               <span>Live</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                collectionMode === 'LIVE' ? 'bg-amber-400 text-stone-950' : 'bg-[#dcebe0] text-stone-900'
+                collectionMode === 'LIVE' ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-900 dark:!text-emerald-100'
               }`}>
                 {modeCounts.live}
               </span>
@@ -1666,7 +1692,7 @@ export const Collections: React.FC = () => {
             >
               <span>All</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                collectionMode === 'ALL' ? 'bg-[#ecc26a] text-[#0c2215]' : 'bg-[#dcebe0] text-stone-900'
+                collectionMode === 'ALL' ? 'bg-[#ecc26a] text-[#0c2215] dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-900 dark:!text-emerald-100'
               }`}>
                 {modeCounts.all}
               </span>
@@ -1850,7 +1876,13 @@ export const Collections: React.FC = () => {
               renderedGroups.map((item: any) => {
                 const optAddedToGroup = item.members?.reduce((sum: number, mem: any) => {
                   const queuedAmt = (outboxByLoanId[mem.loanId] || [])
-                    .filter((q) => (q.status === 'PENDING' || q.status === 'SYNCING') && (q.actionType === 'COLLECT' || q.actionType === 'ADVANCE') && !mem.isPaidToday)
+                    .filter(
+                      (q) =>
+                        (q.status === 'PENDING' || q.status === 'SYNCING') &&
+                        q.actionType === 'COLLECT' &&
+                        (q.collectionDate === selectedDate || (mem.installmentId && q.installmentId === mem.installmentId)) &&
+                        !mem.isPaidToday
+                    )
                     .reduce((s, q) => s + (q.amount || 0), 0);
                   if (queuedAmt > 0) {
                     return sum + queuedAmt;
@@ -2065,10 +2097,16 @@ export const Collections: React.FC = () => {
                               const opt = optimisticPaidLoans[m.loanId];
                               const loanOutbox = outboxByLoanId[m.loanId] || [];
                               const offlineQueuedCollect = loanOutbox.find(
-                                (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'COLLECT'
+                                (q) =>
+                                  (q.status === 'PENDING' || q.status === 'SYNCING') &&
+                                  q.actionType === 'COLLECT' &&
+                                  (q.collectionDate === selectedDate || (m.installmentId && q.installmentId === m.installmentId))
                               );
                               const offlineQueuedAdvance = loanOutbox.filter(
-                                (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'ADVANCE'
+                                (q) =>
+                                  (q.status === 'PENDING' || q.status === 'SYNCING') &&
+                                  q.actionType === 'ADVANCE' &&
+                                  q.collectionDate === selectedDate
                               );
                               const offlineConflictItem = loanOutbox.find((q) => q.status === 'CONFLICT' || q.status === 'FAILED');
                               const isOfflineQueued = Boolean(offlineQueuedCollect);
@@ -2158,17 +2196,17 @@ export const Collections: React.FC = () => {
                                             ? 'bg-rose-50 text-rose-900 border-rose-300 font-black'
                                             : 'bg-[#edf5ef] text-[#164b29] border-[#cde0d3]'
                                         }`}>
-                                          {mUnits.singular} {m.installmentNumber} of {m.tenureWeeks || (mUnits.isMonthly ? 12 : 32)}
+                                          {mUnits.singular} {m.installmentNumber}{m.tenureWeeks ? ` of ${m.tenureWeeks}` : ''}
                                         </span>
                                         {m.dueDate && (
                                           <span className="text-[10px] text-stone-500 font-medium block mt-1">
-                                            Due: {new Date(m.dueDate).toLocaleDateString('en-GB')}
+                                            Due: {new Date(m.dueDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })}
                                           </span>
                                         )}
                                         {m.paidDate && (
                                           <div className="flex items-center gap-1 mt-0.5">
                                             <span className="text-[10px] text-emerald-800 font-bold">
-                                              Collected: {new Date(m.paidDate).toLocaleDateString('en-GB')}
+                                              Collected: {new Date(m.paidDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })}
                                             </span>
                                             {canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit && m.installmentId && (
                                               <button
@@ -2544,7 +2582,7 @@ export const Collections: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setActionTab('ADVANCE');
-                  const nextInst = actionMember.upcomingInstallments?.[0];
+                  const nextInst = getNextAdvanceInstallment(actionMember, selectedDate);
                   setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || ''));
                 }}
                 className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
@@ -2592,7 +2630,7 @@ export const Collections: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setActionTab('ADVANCE');
-                        const nextInst = actionMember.upcomingInstallments?.[0];
+                        const nextInst = getNextAdvanceInstallment(actionMember, selectedDate);
                         setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || ''));
                       }}
                       className="inline-flex items-center gap-1 px-3 py-1 bg-[#1f6337] hover:bg-[#164b29] text-white font-bold rounded-lg text-xs transition cursor-pointer"
@@ -2775,7 +2813,7 @@ export const Collections: React.FC = () => {
                     </label>
                     <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
                       {actionMember.upcomingInstallments.slice(0, 4).map((inst: any, idx: number) => {
-                        const dueStr = inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'Future';
+                        const dueStr = inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' }) : 'Future';
                         return (
                           <div
                             key={idx}
@@ -2995,7 +3033,7 @@ export const Collections: React.FC = () => {
                     <span className="text-stone-600 dark:text-stone-400">Method / Date:</span>
                     <span className="font-bold text-stone-800 dark:text-stone-200">
                       {actionMember.lastPaymentMethod || 'CASH'} •{' '}
-                      {actionMember.lastPaymentDate ? new Date(actionMember.lastPaymentDate).toLocaleDateString('en-GB') : '-'}
+                      {actionMember.lastPaymentDate ? new Date(actionMember.lastPaymentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-'}
                     </span>
                   </div>
                 </div>
@@ -3204,6 +3242,30 @@ export const Collections: React.FC = () => {
                           })}
                           <tr className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#173122]/60 transition">
                             <td className="py-2 px-3 text-left">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100/70 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 font-mono font-black text-xs border border-amber-300/50 dark:border-emerald-800/50">
+                                Coins (₹)
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={!canEdit}
+                                value={form.coins === 0 ? '' : form.coins}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  handleUpdateStaffField(sKey, 'coins', v === '' ? 0 : Math.max(0, parseFloat(v) || 0));
+                                }}
+                                className="w-22 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-right font-black font-mono text-stone-900 dark:text-white">
+                              {(form.coins || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                          <tr className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#173122]/60 transition">
+                            <td className="py-2 px-3 text-left">
                               <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-300 font-mono font-black text-xs border border-sky-300/50 dark:border-sky-800/50">
                                 SB Acc
                               </span>
@@ -3217,7 +3279,7 @@ export const Collections: React.FC = () => {
                                 placeholder="0"
                                 onChange={(e) => {
                                   const v = e.target.value;
-                                  handleUpdateStaffField(sKey, 'sbAcc', v === '' ? 0 : (parseFloat(v) || 0));
+                                  handleUpdateStaffField(sKey, 'sbAcc', v === '' ? 0 : Math.max(0, parseFloat(v) || 0));
                                 }}
                                 className="w-22 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
                               />
@@ -3241,7 +3303,7 @@ export const Collections: React.FC = () => {
                                 placeholder="0"
                                 onChange={(e) => {
                                   const v = e.target.value;
-                                  handleUpdateStaffField(sKey, 'caAcc', v === '' ? 0 : (parseFloat(v) || 0));
+                                  handleUpdateStaffField(sKey, 'caAcc', v === '' ? 0 : Math.max(0, parseFloat(v) || 0));
                                 }}
                                 className="w-22 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
                               />

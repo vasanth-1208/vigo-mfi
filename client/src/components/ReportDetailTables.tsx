@@ -13,8 +13,10 @@ import {
 import { SortableTh } from './SortableTh';
 import { useTableSort } from '../utils/tableSort';
 
-const formatInr = (val: number | undefined | null) =>
-  `₹${Math.round(val || 0).toLocaleString('en-IN')}`;
+const formatInr = (val: number | undefined | null) => {
+  const num = Math.round(val || 0);
+  return `${num < 0 ? '-' : ''}₹${Math.abs(num).toLocaleString('en-IN')}`;
+};
 
 const formatDisplayDate = (d: string | Date | undefined | null) => {
   if (!d) return '-';
@@ -216,7 +218,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search receipt, borrower, group..."
-              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-52"
+              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-52"
             />
             {search && (
               <button
@@ -387,7 +389,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search loan #, borrower, group..."
-            className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-56"
+            className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-56"
           />
           {search && (
             <button
@@ -436,10 +438,10 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
                     <span className="font-bold text-stone-900 block">{d.customerId?.name || '-'}</span>
                     <span className="font-mono text-[11px] text-stone-500">{d.customerId?.phone || '-'}</span>
                   </td>
-                  <td className="px-4 py-3 font-semibold text-[#164b29] dark:text-emerald-200">{d.groupId?.name || '-'}</td>
+                  <td className="px-4 py-3 font-semibold"><span className="text-[#164b29] dark:!text-emerald-200">{d.groupId?.name || '-'}</span></td>
                   <td className="px-4 py-3 text-right font-black text-stone-900 whitespace-nowrap">{formatInr(d.principal)}</td>
                   <td className="px-4 py-3 text-right font-semibold text-stone-700 whitespace-nowrap">{formatInr(d.interestAmount)}</td>
-                  <td className="px-4 py-3 text-right font-bold text-[#8c6118] dark:text-[#ecc26a] whitespace-nowrap">{formatInr(d.docCharges)}</td>
+                  <td className="px-4 py-3 text-right font-bold whitespace-nowrap"><span className="text-[#8c6118] dark:!text-[#ecc26a]">{formatInr(d.docCharges)}</span></td>
                   <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">{formatInr(d.totalPayable)}</td>
                   <td className="px-4 py-3 text-right">
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
@@ -550,8 +552,8 @@ export const ExpensesDetailTable: React.FC<ExpensesDetailTableProps> = ({
                     <span>{e.description || '-'}</span>
                     {e.billRef ? <span className="ml-2 text-[10px] font-mono text-stone-400">({e.billRef})</span> : null}
                   </td>
-                  <td className="px-4 py-3 text-right font-black text-rose-700 text-sm whitespace-nowrap">
-                    {formatInr(e.amount)}
+                  <td className="px-4 py-3 text-right font-black text-sm whitespace-nowrap">
+                    <span className="text-rose-700 dark:!text-rose-400">{formatInr(e.amount)}</span>
                   </td>
                 </tr>
               ))
@@ -669,7 +671,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search group, area, staff..."
-              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-48"
+              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-48"
             />
             {search && (
               <button

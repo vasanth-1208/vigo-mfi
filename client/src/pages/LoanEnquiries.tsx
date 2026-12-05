@@ -26,7 +26,8 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -88,10 +89,22 @@ export const LoanEnquiries: React.FC = () => {
   const [memberSearchTerm, setMemberSearchTerm] = useState('');
   const [isMemberSearchOpen, setIsMemberSearchOpen] = useState(false);
 
-  // Pre-load customer directory for quick KYC auto-fill
+  const isMemberKycComplete = (m: EnquiryMemberKYC) =>
+    Boolean(
+      m.memberName &&
+      m.spouseName &&
+      m.nomineeName &&
+      m.smartCardNumber &&
+      m.aadharNumber &&
+      m.voterIdNumber &&
+      m.panNumber
+    );
+
+  // Pre-load customer directory for quick KYC auto-fill (scoped to enquiry branch)
+  const enquiryBranchId = extractBranchId(kycModalEnquiry?.branchId) || selectedBranchId;
   const { data: customersData } = useQuery({
-    queryKey: ['customersList', selectedBranchId],
-    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 1000 }),
+    queryKey: ['customersList', enquiryBranchId],
+    queryFn: () => api.getCustomers({ branchId: enquiryBranchId, limit: 2000 }),
     enabled: !!kycModalEnquiry,
     staleTime: 5 * 60 * 1000
   });
@@ -134,7 +147,7 @@ export const LoanEnquiries: React.FC = () => {
   const isManagerOrAdmin = canEdit && (isAdmin || isBranchAdmin || isManager);
 
   // Fetch enquiries
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm],
     queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 10000 })
   });
@@ -227,18 +240,14 @@ export const LoanEnquiries: React.FC = () => {
         setMemberSuccessMsg(`✓ All ${data.targetCount} members verified! Group KYC completed.`);
       } else {
         setMemberSuccessMsg(data.message || `✓ Member #${data.savedMemberIndex} verified and saved!`);
-        // Navigate to the next pending member
-        setKycMembers(currentList => {
-          const nextPendingIdx = currentList.findIndex((m, idx) =>
-            idx !== activeMemberTab && !(m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber)
-          );
-          if (nextPendingIdx !== -1) {
-            setActiveMemberTab(nextPendingIdx);
-          } else if (activeMemberTab < currentList.length - 1) {
-            setActiveMemberTab(activeMemberTab + 1);
-          }
-          return currentList;
-        });
+        const nextPendingIdx = kycMembers.findIndex((m, idx) =>
+          idx !== activeMemberTab && !isMemberKycComplete(m)
+        );
+        if (nextPendingIdx !== -1) {
+          setActiveMemberTab(nextPendingIdx);
+        } else if (activeMemberTab < kycMembers.length - 1) {
+          setActiveMemberTab(activeMemberTab + 1);
+        }
       }
     },
     onError: (err: any) => {
@@ -609,21 +618,21 @@ export const LoanEnquiries: React.FC = () => {
                 {/* Card Header */}
                 <div className="flex items-start justify-between gap-2 border-b border-[#dcebe0] pb-3">
                   <div>
-                    <span className="text-[10px] font-mono font-bold text-amber-300 uppercase tracking-wider bg-[#163322] px-2 py-0.5 rounded border border-emerald-800/60 shadow-xs">
+                    <span className="text-[10px] font-mono font-bold text-[#ecc26a] dark:!text-[#ecc26a] uppercase tracking-wider bg-[#163322] px-2 py-0.5 rounded border border-emerald-800/60 shadow-xs">
                       {enquiry.enquiryNo}
                     </span>
                     <h3 className="text-sm font-bold text-stone-900 mt-1.5">{enquiry.name}</h3>
                   </div>
 
                   {(() => {
-                    const verifiedCount = enquiry.kyc?.members?.filter(m => m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber)?.length || 0;
+                    const verifiedCount = enquiry.kyc?.members?.filter(isMemberKycComplete)?.length || 0;
                     const totalTarget = enquiry.membersCount || 1;
 
                     if (enquiry.status === 'KYC_SUBMITTED') {
                       return (
                         <span className="text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider border bg-emerald-100 text-emerald-800 border-emerald-300 flex items-center gap-1">
                           <ShieldCheck className="w-3 h-3 text-emerald-700" />
-                          <span>KYC Verified ✓</span>
+                          <span className="text-emerald-800 dark:!text-emerald-300">KYC Verified ✓</span>
                         </span>
                       );
                     }
@@ -633,7 +642,7 @@ export const LoanEnquiries: React.FC = () => {
                         return (
                           <span className="text-[10px] font-bold px-2.5 py-1 rounded-full uppercase tracking-wider border bg-amber-100 text-amber-900 border-amber-300 flex items-center gap-1">
                             <Clock className="w-3 h-3 text-amber-700" />
-                            <span>KYC In Progress ({verifiedCount}/{totalTarget})</span>
+                            <span className="text-amber-900 dark:!text-amber-300">KYC In Progress ({verifiedCount}/{totalTarget})</span>
                           </span>
                         );
                       }
@@ -707,7 +716,7 @@ export const LoanEnquiries: React.FC = () => {
 
                   <div className="pt-2 text-[10px] text-stone-500 flex items-center justify-between border-t border-[#dcebe0]">
                     <span>Logged by: <strong className="text-stone-700">{enquiry.staffName}</strong></span>
-                    <span>{new Date(enquiry.createdAt).toLocaleDateString()}</span>
+                    <span>{new Date(enquiry.createdAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                   </div>
 
                   {/* Manager Review Box */}
@@ -716,7 +725,7 @@ export const LoanEnquiries: React.FC = () => {
                       <div className="flex items-center justify-between text-[10px] font-bold text-amber-900 mb-1">
                         <span>Manager Visit Decision ({enquiry.reviewedByName || 'Manager'}):</span>
                         {enquiry.reviewedAt && (
-                          <span className="text-stone-500 font-normal">{new Date(enquiry.reviewedAt).toLocaleDateString()}</span>
+                          <span className="text-stone-500 font-normal">{new Date(enquiry.reviewedAt).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                         )}
                       </div>
                       <p className="text-[11px] text-stone-800 leading-relaxed font-medium">{enquiry.managerRemarks}</p>
@@ -732,7 +741,7 @@ export const LoanEnquiries: React.FC = () => {
                           <span>Field KYC Progress ({enquiry.kyc.submittedByName || 'Staff'}):</span>
                         </span>
                         {(() => {
-                          const verifiedCount = enquiry.kyc.members?.filter(m => m.memberName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber).length || 0;
+                          const verifiedCount = enquiry.kyc.members?.filter(isMemberKycComplete).length || 0;
                           const totalTarget = enquiry.membersCount || 1;
                           const isFullyVerified = enquiry.status === 'KYC_SUBMITTED' || verifiedCount >= totalTarget;
 
@@ -870,7 +879,7 @@ export const LoanEnquiries: React.FC = () => {
 
                       {/* 2. After visit is APPROVED, logger creator enters KYC details (individual field visits) */}
                       {enquiry.status === 'APPROVED' && canEditKyc && (() => {
-                        const verifiedCount = enquiry.kyc?.members?.filter(m => m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber).length || 0;
+                        const verifiedCount = enquiry.kyc?.members?.filter(isMemberKycComplete).length || 0;
                         const totalTarget = enquiry.membersCount || 1;
                         const remaining = Math.max(0, totalTarget - verifiedCount);
 
@@ -879,7 +888,7 @@ export const LoanEnquiries: React.FC = () => {
                             onClick={() => handleOpenKycModal(enquiry)}
                             className="w-full py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white hover:from-emerald-600 hover:to-[#1f6337] shadow-md shadow-emerald-950/20 transition flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            <CreditCard className="w-4 h-4 text-stone-950" />
+                            <CreditCard className="w-4 h-4 text-white" />
                             {verifiedCount === 0 ? (
                               <span>Start Field Visit KYC ({totalTarget} Members)</span>
                             ) : (
@@ -1030,15 +1039,27 @@ export const LoanEnquiries: React.FC = () => {
 
       {/* CREATE LOAN ENQUIRY MODAL */}
       {isCreateModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/60 backdrop-blur-xs p-4">
-          <div className="bg-[#ffffff] border border-[#cde0d3] rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
-            <h2 className="text-base font-black text-stone-900 flex items-center gap-2">
-              <ClipboardList className="w-5 h-5 text-amber-700" />
-              <span>New Loan Enquiry Form</span>
-            </h2>
-            <p className="text-xs text-stone-500 mt-1 font-medium">
-              Field lead inquiry. Fill the location and prospect details for manager visit.
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-[#ffffff] border border-[#cde0d3] rounded-2xl w-full max-w-md p-6 shadow-2xl relative my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <ClipboardList className="w-5 h-5 text-amber-700" />
+                  <span>New Loan Enquiry Form</span>
+                </h2>
+                <p className="text-xs text-stone-500 mt-1 font-medium">
+                  Field lead inquiry. Fill the location and prospect details for manager visit.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCreateModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             <form onSubmit={handleCreateSubmit} className="mt-4 space-y-4">
               <div>
@@ -1062,11 +1083,15 @@ export const LoanEnquiries: React.FC = () => {
                   </label>
                   <input
                     type="number"
-                    min="1"
-                    max="50"
+                    min={1}
+                    max={50}
                     required
-                    value={formData.membersCount}
-                    onChange={(e) => setFormData({ ...formData, membersCount: parseInt(e.target.value) || 1 })}
+                    value={formData.membersCount || ''}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      setFormData({ ...formData, membersCount: Number.isNaN(v) ? 0 : v });
+                    }}
+                    onBlur={() => setFormData(prev => ({ ...prev, membersCount: Math.min(50, Math.max(1, prev.membersCount || 1)) }))}
                     className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 focus:outline-hidden focus:border-emerald-600 font-medium"
                   />
                 </div>
@@ -1077,10 +1102,10 @@ export const LoanEnquiries: React.FC = () => {
                   </label>
                   <input
                     type="number"
-                    min="1000"
-                    step="1000"
+                    min={1}
+                    step={1}
                     required
-                    value={formData.amount}
+                    value={formData.amount || ''}
                     onChange={(e) => setFormData({ ...formData, amount: parseFloat(e.target.value) || 0 })}
                     className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 focus:outline-hidden focus:border-emerald-600 font-medium font-mono"
                   />
@@ -1150,15 +1175,27 @@ export const LoanEnquiries: React.FC = () => {
 
       {/* MANAGER VISIT DECISION MODAL */}
       {reviewModalEnquiry && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/60 backdrop-blur-xs p-4">
-          <div className="bg-[#ffffff] border border-[#cde0d3] rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
-            <h2 className="text-base font-black text-stone-900 flex items-center gap-2">
-              <UserCheck className="w-5 h-5 text-amber-700" />
-              <span>Record Manager Visit Decision</span>
-            </h2>
-            <p className="text-xs text-stone-500 mt-1 font-medium">
-              Reviewing enquiry <strong className="text-stone-800">{reviewModalEnquiry.enquiryNo}</strong> for <strong className="text-stone-800">{reviewModalEnquiry.name}</strong> ({reviewModalEnquiry.place}).
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-[#ffffff] border border-[#cde0d3] rounded-2xl w-full max-w-md p-6 shadow-2xl relative my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <UserCheck className="w-5 h-5 text-amber-700" />
+                  <span>Record Manager Visit Decision</span>
+                </h2>
+                <p className="text-xs text-stone-500 mt-1 font-medium">
+                  Reviewing enquiry <strong className="text-stone-800">{reviewModalEnquiry.enquiryNo}</strong> for <strong className="text-stone-800">{reviewModalEnquiry.name}</strong> ({reviewModalEnquiry.place}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewModalEnquiry(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             <form onSubmit={handleReviewSubmit} className="mt-4 space-y-4">
               <div>
@@ -1289,7 +1326,7 @@ export const LoanEnquiries: React.FC = () => {
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-bold text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5" />
-                  <span>Group Members Checklist ({kycMembers.filter(m => m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber).length} of {kycMembers.length} Saved)</span>
+                  <span>Group Members Checklist ({kycMembers.filter(isMemberKycComplete).length} of {kycMembers.length} Saved)</span>
                 </span>
                 <button
                   type="button"
@@ -1325,7 +1362,7 @@ export const LoanEnquiries: React.FC = () => {
                     >
                       <span>Member #{idx + 1}{m.memberName ? `: ${m.memberName.split(' ')[0]}` : ''}</span>
                       {isFilled ? (
-                        <span className="text-[10px] font-black text-emerald-700">✓ Saved</span>
+                        <span className={`text-[10px] font-black ${isActive ? 'text-emerald-200 dark:!text-emerald-200' : 'text-emerald-700 dark:!text-emerald-300'}`}>✓ Saved</span>
                       ) : (
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
                       )}
@@ -1575,8 +1612,8 @@ export const LoanEnquiries: React.FC = () => {
                             required
                             placeholder="e.g. 33/G/1234567"
                             value={cur.smartCardNumber}
-                            onChange={(e) => updateCurrentMember('smartCardNumber', e.target.value)}
-                            className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold"
+                            onChange={(e) => updateCurrentMember('smartCardNumber', e.target.value.toUpperCase())}
+                            className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold uppercase"
                           />
                         </div>
 
@@ -1604,7 +1641,7 @@ export const LoanEnquiries: React.FC = () => {
                             required
                             placeholder="e.g. TN/12/345/678901"
                             value={cur.voterIdNumber}
-                            onChange={(e) => updateCurrentMember('voterIdNumber', e.target.value)}
+                            onChange={(e) => updateCurrentMember('voterIdNumber', e.target.value.toUpperCase())}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold uppercase"
                           />
                         </div>
@@ -1639,7 +1676,7 @@ export const LoanEnquiries: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        disabled={savingMemberIndex !== null}
+                        disabled={savingMemberIndex !== null || submitKycMutation.isPending}
                         onClick={handleSaveCurrentMember}
                         className="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-600 text-white hover:brightness-105 shadow-md transition flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
                       >
@@ -1714,8 +1751,8 @@ export const LoanEnquiries: React.FC = () => {
                 </div>
                 <button
                   type="submit"
-                  disabled={submitKycMutation.isPending}
-                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white hover:from-emerald-600 hover:to-[#1f6337] shadow-md shadow-emerald-950/20 transition cursor-pointer font-black"
+                  disabled={submitKycMutation.isPending || savingMemberIndex !== null}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-black bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white hover:from-emerald-600 hover:to-[#1f6337] shadow-md shadow-emerald-950/20 transition cursor-pointer font-black disabled:opacity-50"
                 >
                   {submitKycMutation.isPending ? 'Saving All Members...' : `Save All & Submit Group KYC (${kycMembers.length} Members)`}
                 </button>

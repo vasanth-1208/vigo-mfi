@@ -201,30 +201,6 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
     );
   }
 
-  if (isDisabled) {
-    return (
-      <div className={`inline-flex ${wrap ? 'items-start whitespace-normal w-full' : 'items-center'} gap-1 max-w-full min-w-0 ${className}`}>
-        {badge ? (
-          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClassName}`}>
-            {prefix}{value !== undefined && value !== null && value !== '' ? value : placeholder}{suffix}
-          </span>
-        ) : wrap ? (
-          <span className="whitespace-normal break-words leading-relaxed max-w-full">
-            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
-          </span>
-        ) : nowrap ? (
-          <span className="whitespace-nowrap shrink-0">
-            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
-          </span>
-        ) : (
-          <span className="whitespace-normal break-words">
-            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
-          </span>
-        )}
-      </div>
-    );
-  }
-
   return (
     <div
       onClick={(e) => {
@@ -330,14 +306,6 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   const badgeStyle = badgeClassName
     ? badgeClassName(value)
     : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200';
-
-  if (isDisabled) {
-    return (
-      <div className="inline-flex items-center gap-1">
-        <span className={badgeStyle}>{value}</span>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -494,14 +462,6 @@ const InlineDateCell: React.FC<{
     );
   }
 
-  if (isDisabled) {
-    return (
-      <div className="inline-flex items-center gap-1 font-mono font-bold text-stone-800">
-        <span>{formatMasterDisplayDate(value)}</span>
-      </div>
-    );
-  }
-
   return (
     <div
       onClick={(e) => {
@@ -566,7 +526,7 @@ export const MasterData: React.FC = () => {
         setTxSortBy(nextDir === 'asc' ? 'amount_asc' : 'amount_desc');
         setTxPage(1);
       } else if (colKey === 'vNo') {
-        setTxSortBy('vno_asc');
+        setTxSortBy(nextDir === 'asc' ? 'vno_asc' : 'vno_desc');
         setTxPage(1);
       }
     }
@@ -726,6 +686,17 @@ export const MasterData: React.FC = () => {
   const [instGroupFilter, setInstGroupFilter] = useState('ALL');
   const [editingInstallment, setEditingInstallment] = useState<any | null>(null);
   const [instForm, setInstForm] = useState<any>({});
+
+  useEffect(() => {
+    setSelectedLoanId('');
+  }, [selectedBranchId]);
+
+  const { data: allInstallmentGrpData } = useQuery({
+    queryKey: ['masterGroupsAllForInstallments', selectedBranchId],
+    queryFn: () => api.getMasterGroups({ branchId: selectedBranchId }),
+    enabled: activeTab === 'INSTALLMENTS'
+  });
+  const allInstallmentGroups: any[] = allInstallmentGrpData?.groups || [];
 
   // Query ALL loans across the database for full selector access (all loans)
   const { data: allLoansData, isLoading: isAllLoansLoading } = useQuery({
@@ -1004,7 +975,7 @@ export const MasterData: React.FC = () => {
   const [txEndDate, setTxEndDate] = useState('');
   const [txPage, setTxPage] = useState(1);
   const [txLimit, setTxLimit] = useState(50);
-  const [txSortBy, setTxSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'vno_asc'>('date_desc');
+  const [txSortBy, setTxSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'vno_asc' | 'vno_desc'>('date_desc');
 
   const { data: txData, isLoading: isTxLoading } = useQuery({
     queryKey: [
@@ -1133,8 +1104,8 @@ export const MasterData: React.FC = () => {
 
   const handleOpenEditInst = (ins: any) => {
     setEditingInstallment(ins);
-    const dStr = ins.dueDate ? getLocalDateString(ins.dueDate) : '';
-    const pStr = ins.paidDate ? getLocalDateString(ins.paidDate) : '';
+    const dStr = ins.dueDate ? toMasterInputDate(ins.dueDate) : '';
+    const pStr = ins.paidDate ? toMasterInputDate(ins.paidDate) : '';
     setInstForm({
       dueDate: dStr,
       paidDate: pStr,
@@ -1738,8 +1709,8 @@ export const MasterData: React.FC = () => {
                 onChange={(e) => setInstGroupFilter(e.target.value)}
                 className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600 truncate"
               >
-                <option value="ALL">All Groups ({groups.length} Groups)</option>
-                {groups.map((g: any) => (
+                <option value="ALL">All Groups ({allInstallmentGroups.length} Groups)</option>
+                {allInstallmentGroups.map((g: any) => (
                   <option key={g._id} value={g._id}>
                     #{g.groupCode} - {g.name} ({g.collectionDay})
                   </option>
@@ -1928,7 +1899,7 @@ export const MasterData: React.FC = () => {
                                         </button>
                                       </div>
                                       <span className="text-[10px] text-stone-500 font-medium">
-                                        Latest: {ins.paidDate ? new Date(ins.paidDate).toLocaleDateString('en-GB') : '-'}
+                                        Latest: {formatMasterDisplayDate(ins.paidDate)}
                                       </span>
                                     </div>
                                   ) : (
@@ -2114,7 +2085,7 @@ export const MasterData: React.FC = () => {
 
                                   {/* Scheduled Due Date */}
                                   <td className="px-4 py-2 font-mono text-stone-400 text-[11px]">
-                                    {ins.dueDate ? new Date(ins.dueDate).toLocaleDateString('en-GB') : '-'}
+                                    {formatMasterDisplayDate(ins.dueDate)}
                                   </td>
 
                                   {/* Collected Date: Live Editable Inline to Move Between Cashbook Days! */}
@@ -2363,9 +2334,9 @@ export const MasterData: React.FC = () => {
                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                       : 'bg-stone-100 text-stone-600 border border-stone-200'
                                   }`}
-                                  title={`${ln.loanNumber} (Cycle ${ln.cycle || idx + 1}) - ₹${ln.principal?.toLocaleString()} (${ln.status}) - Click to open schedule`}
+                                  title={`${ln.loanNumber} (Cycle ${ln.cycle || idx + 1}) - ₹${(ln.principal || 0).toLocaleString('en-IN')} (${ln.status}) - Click to open schedule`}
                                 >
-                                  C{ln.cycle || idx + 1}: ₹{(ln.principal / 1000)}k
+                                  C{ln.cycle || idx + 1}: ₹{((ln.principal || 0) / 1000)}k
                                 </button>
                               ))
                             ) : (
@@ -3980,7 +3951,7 @@ export const MasterData: React.FC = () => {
                   <option value="">-- Select Duplicate Customer --</option>
                   {allMergeCustomers.map((c: any) => (
                     <option key={c._id} value={c._id}>
-                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
+                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area || 'No Area'})
                     </option>
                   ))}
                 </select>
@@ -3998,7 +3969,7 @@ export const MasterData: React.FC = () => {
                   <option value="">-- Select Target Primary Customer --</option>
                   {allMergeCustomers.map((c: any) => (
                     <option key={c._id} value={c._id}>
-                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
+                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area || 'No Area'})
                     </option>
                   ))}
                 </select>

@@ -183,17 +183,24 @@ export const Navbar: React.FC = () => {
     }
   };
 
-  const todayStr = new Date().toLocaleDateString('en-IN', {
+  const now = new Date();
+  const todayStr = now.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
     weekday: 'short',
     day: 'numeric',
     month: 'short',
     year: 'numeric'
   });
 
-  const todayWeekday = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date().getDay()];
+  const todayWeekday = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'long'
+  })
+    .format(now)
+    .toUpperCase();
 
   return (
-    <header className="h-16 bg-[#ffffff] dark:bg-[#0d1d14] border-b border-[#cde0d3] dark:border-[#1e3d2b] px-2.5 sm:px-6 flex items-center justify-between no-print z-10 sticky top-0 shadow-xs transition-colors duration-200">
+    <header className="h-16 bg-[#ffffff] dark:bg-[#0d1d14] border-b border-[#cde0d3] dark:border-[#1e3d2b] px-2.5 sm:px-6 flex items-center justify-between no-print z-30 sticky top-0 shadow-xs transition-colors duration-200">
       <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
         {/* Mobile Hamburger Drawer Button */}
         <button
@@ -224,7 +231,7 @@ export const Navbar: React.FC = () => {
         {/* Branch Selector */}
         <div className="flex items-center gap-1 sm:gap-2 bg-[#edf5ef] dark:bg-[#173122] rounded-xl p-1.5 px-2 sm:px-3 border border-[#cde0d3] dark:border-emerald-800/50 min-w-0">
           <Building2 className="w-3.5 sm:w-4 h-3.5 sm:h-4 text-[#1f6337] dark:text-[#ecc26a] shrink-0" />
-          <span className="hidden xs:inline text-xs font-bold text-[#164b29] dark:text-[#ecc26a]/90 uppercase tracking-wider shrink-0">Branch:</span>
+          <span className="hidden sm:inline text-xs font-bold text-[#164b29] dark:text-[#ecc26a]/90 uppercase tracking-wider shrink-0">Branch:</span>
 
           {canSwitchBranch ? (
             <select
@@ -235,7 +242,7 @@ export const Navbar: React.FC = () => {
               {canViewConsolidated && (
                 <option value="" className="dark:bg-[#112419] dark:text-emerald-50">All Branches</option>
               )}
-              {(accessibleBranches.length > 0 ? accessibleBranches : branches).map((b) => (
+              {accessibleBranches.map((b) => (
                 <option key={b._id} value={b._id} className="dark:bg-[#112419] dark:text-emerald-50">
                   {b.name} ({b.code})
                 </option>
@@ -243,7 +250,7 @@ export const Navbar: React.FC = () => {
             </select>
           ) : (
             <span className="text-[11px] sm:text-xs font-bold text-[#102418] dark:text-emerald-50 truncate max-w-[110px] sm:max-w-none">
-              {selectedBranch?.name || user?.branch?.name || 'Assigned Branch'}
+              {selectedBranch?.name || user?.branch?.name || 'Branch'}
             </span>
           )}
           {user?.role !== 'MAIN_ADMIN' && pageCaps && pageCaps.level !== 'DELETE' && (
@@ -268,11 +275,11 @@ export const Navbar: React.FC = () => {
         {/* Today's Working Route Quick Shortcut */}
         <Link
           to="/collections"
-          className="hidden lg:flex items-center gap-2 text-xs font-black bg-[#112419] text-[#ecc26a] px-3.5 py-1.5 rounded-xl border border-emerald-800/70 shadow-xs hover:bg-[#173122] transition cursor-pointer"
+          className="hidden lg:flex items-center gap-2 text-xs font-black bg-[#edf5ef] hover:bg-[#dcebe0] dark:bg-[#112419] dark:hover:bg-[#173122] text-[#164b29] dark:text-[#ecc26a] px-3.5 py-1.5 rounded-xl border border-[#cde0d3] dark:border-emerald-800/70 shadow-xs transition cursor-pointer"
           title="Open Today's Collection Register"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-[10px] text-emerald-300/90 uppercase tracking-wider font-bold">Today Working:</span>
+          <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse" />
+          <span className="text-[10px] text-[#1f6337] dark:text-emerald-300/90 uppercase tracking-wider font-bold">Today Working:</span>
           <span>{todayWeekday} ROUTE</span>
         </Link>
       </div>
@@ -420,7 +427,7 @@ export const Navbar: React.FC = () => {
                               <p className="text-xs font-bold text-[#102418] dark:text-emerald-50 truncate">
                                 {n.title}
                               </p>
-                              <p className="text-[11px] text-stone-600 dark:text-emerald-100/75 line-clamp-2 mt-0.5">
+                              <p className="text-[11px] text-stone-600 dark:!text-emerald-100/80 line-clamp-2 mt-0.5">
                                 {n.message}
                               </p>
                             </div>
@@ -484,12 +491,12 @@ export const Navbar: React.FC = () => {
             onClick={toggleTheme}
             title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
             aria-label={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            className="p-2 rounded-xl bg-[#edf5ef] hover:bg-[#dcebe0] dark:bg-[#173122] dark:hover:bg-[#1f422e] text-[#1f6337] dark:text-[#ecc26a] border border-[#cde0d3] dark:border-emerald-800/60 shadow-xs transition cursor-pointer flex items-center justify-center shrink-0"
+            className="group p-2 rounded-xl bg-[#edf5ef] hover:bg-[#dcebe0] dark:bg-[#173122] dark:hover:bg-[#1f422e] text-[#1f6337] dark:text-[#ecc26a] border border-[#cde0d3] dark:border-emerald-800/60 shadow-xs transition cursor-pointer flex items-center justify-center shrink-0"
           >
             {isDark ? (
               <Sun className="w-4 h-4 text-[#ecc26a] animate-spin-slow" />
             ) : (
-              <Moon className="w-4 h-4 text-[#1f6337] hover:text-[#164b29]" />
+              <Moon className="w-4 h-4 text-[#1f6337] group-hover:text-[#164b29]" />
             )}
           </button>
 
@@ -498,10 +505,10 @@ export const Navbar: React.FC = () => {
             type="button"
             onClick={handleSafeLogout}
             title="Log Out"
-            className="p-2 rounded-xl bg-[#edf5ef] hover:bg-rose-500/10 hover:text-rose-600 dark:bg-[#173122] dark:hover:bg-rose-500/15 text-emerald-900 dark:text-emerald-100 border border-[#cde0d3] dark:border-emerald-800/60 shadow-xs transition cursor-pointer flex items-center justify-center shrink-0"
+            className="group p-2 rounded-xl bg-[#edf5ef] hover:bg-rose-500/10 hover:text-rose-600 dark:bg-[#173122] dark:hover:bg-rose-500/15 text-emerald-900 dark:text-emerald-100 border border-[#cde0d3] dark:border-emerald-800/60 shadow-xs transition cursor-pointer flex items-center justify-center shrink-0"
             aria-label="Log Out"
           >
-            <LogOut className="w-4 h-4 text-emerald-900 dark:text-emerald-100 hover:text-rose-600 dark:hover:text-rose-400" />
+            <LogOut className="w-4 h-4 text-emerald-900 dark:text-emerald-100 group-hover:text-rose-600 dark:group-hover:text-rose-400" />
           </button>
         </div>
 

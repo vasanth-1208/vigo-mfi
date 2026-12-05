@@ -51,38 +51,47 @@ import { useBranch } from '../context/BranchContext';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { LoanProductPreset, WeekAmortization, AmortizationSlab } from '../types';
-import { getLocalDateString } from '../utils/dateUtils';
+import { getIstDateString, getLocalDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
-export function formatProductTierName(productType?: string, principal?: number, tenureWeeks?: number): string {
-  if (productType && productType !== 'CUSTOM') {
-    if (productType === 'TIER_A_20K') return 'TIER 20K 32W';
-    if (productType === 'TIER_B_25K') return 'TIER 25K 42W';
-    if (productType === 'TIER_C_30K') {
-      return tenureWeeks === 40 ? 'TIER 30K 40W BIZ' : 'TIER 30K 52W';
+const getDayOrdinal = (d: number) => {
+  const n = Math.floor(Number(d) || 0);
+  if (n % 10 === 1 && n !== 11) return `${n}st`;
+  if (n % 10 === 2 && n !== 12) return `${n}nd`;
+  if (n % 10 === 3 && n !== 13) return `${n}rd`;
+  return `${n}th`;
+};
+
+export function formatProductTierName(
+  productType?: string,
+  principal?: number,
+  tenureWeeks?: number,
+  dbTiers?: Array<{ code: string; name: string; principal: number; tenureWeeks: number; interestAmount?: number }>,
+  interestAmount?: number
+): string {
+  const normCode = (productType || '').trim().toUpperCase();
+  if (dbTiers && dbTiers.length > 0) {
+    const byCode = normCode && normCode !== 'CUSTOM'
+      ? dbTiers.find(t => (t.code || '').trim().toUpperCase() === normCode)
+      : undefined;
+    if (byCode) return byCode.name;
+    if (principal && tenureWeeks) {
+      const candidates = dbTiers.filter(t => t.principal === principal && t.tenureWeeks === tenureWeeks);
+      const exactInterest = interestAmount !== undefined
+        ? candidates.find(t => t.interestAmount === interestAmount)
+        : undefined;
+      if (exactInterest) return exactInterest.name;
+      if (candidates.length === 1) return candidates[0].name;
     }
-    return productType.replace(/_/g, ' ');
   }
-
-  // Fallback if productType is missing or CUSTOM:
-  if (principal === 20000 && tenureWeeks === 32) return 'TIER 20K 32W';
-  if (principal === 25000 && tenureWeeks === 42) return 'TIER 25K 42W';
-  if (principal === 30000 && tenureWeeks === 52) return 'TIER 30K 52W';
-  if (principal === 30000 && tenureWeeks === 40) return 'TIER 30K 40W BIZ';
-  if (principal === 10000 && tenureWeeks === 17) return 'TIER 10K 17W';
-  if (principal === 15000 && tenureWeeks === 25) return 'TIER 15K 25W';
-  if (principal === 35000 && tenureWeeks === 60) return 'TIER 35K 60W';
-  if (principal === 25000 && tenureWeeks === 12) return 'MONTHLY 25K 12M';
-  if (principal === 30000 && tenureWeeks === 15) return 'MONTHLY 30K 15M';
-  if (principal === 35000 && tenureWeeks === 15) return 'MONTHLY 35K 15M';
-  if (principal === 40000 && tenureWeeks === 15) return 'MONTHLY 40K 15M';
-  if (principal === 40000 && tenureWeeks === 12) return 'MONTHLY 40K 12M';
-
-  return productType ? productType.replace(/_/g, ' ') : 'CUSTOM';
+  if (normCode && normCode !== 'CUSTOM') {
+    return normCode.replace(/_/g, ' ');
+  }
+  return 'CUSTOM';
 }
 
 function expandSlabsToSchedule(slabs: AmortizationSlab[]): WeekAmortization[] {
@@ -321,8 +330,8 @@ export const Loans: React.FC = () => {
     monthlyWeekOrdinal: 2,
     monthlyWeekday: 'FRIDAY',
     year: new Date().getFullYear(),
-    month: new Date().toLocaleString('default', { month: 'long' }),
-    loanDate: getLocalDateString(),
+    month: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }),
+    loanDate: getIstDateString(),
     selectedPresetCode: '',
     loanAmount: 0,
     interest: 0,
@@ -376,7 +385,6 @@ export const Loans: React.FC = () => {
   const { data: presetsData } = useQuery({
     queryKey: ['loanPresets'],
     queryFn: () => api.getLoanPresets(),
-    enabled: isApplyModalOpen,
     staleTime: 10 * 60 * 1000
   });
 
@@ -394,7 +402,7 @@ export const Loans: React.FC = () => {
       list = list.filter((l: any) => {
         const d = (l.groupId?.collectionDay || l.collectionDay || '').toUpperCase();
         if (selectedDayFilter === 'MONTHLY') {
-          return d === 'MONTHLY' || l.repaymentFrequency === 'MONTHLY';
+          return d === 'MONTHLY' || String(l.repaymentFrequency || '').toUpperCase() === 'MONTHLY';
         }
         return d === selectedDayFilter;
       });
@@ -406,7 +414,7 @@ export const Loans: React.FC = () => {
 
     if (dateFilter) {
       list = list.filter((l: any) => {
-        const d = getLocalDateString(l.disbursedDate || l.loanDate || l.createdAt);
+        const d = getIstDateString(l.disbursedDate || l.loanDate || l.createdAt);
         return d === dateFilter;
       });
     }
@@ -497,6 +505,13 @@ export const Loans: React.FC = () => {
   // Pagination calculations for Customer-Wise Table
   const totalLoansCount = loans.length;
   const totalLoanPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalLoansCount / pageSize));
+
+  useEffect(() => {
+    if (currentPage > totalLoanPages) {
+      setCurrentPage(totalLoanPages);
+    }
+  }, [currentPage, totalLoanPages]);
+
   const startLoanIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
   const endLoanIndex = pageSize === 'ALL' ? totalLoansCount : Math.min(startLoanIndex + pageSize, totalLoansCount);
 
@@ -713,7 +728,7 @@ export const Loans: React.FC = () => {
   }, [customersData, nextCustomerId, managerLoanForm.customerId]);
 
   useEffect(() => {
-    if (groupsData && !selectedGroupId && nextGroupNo > 1) {
+    if (groupsData && !selectedGroupId) {
       setManagerLoanForm(prev => {
         if (!prev.groupNo || prev.groupNo === '1') {
           return { ...prev, groupNo: String(nextGroupNo), groupName: `GROUP - ${nextGroupNo}` };
@@ -781,6 +796,9 @@ export const Loans: React.FC = () => {
     setGroupSearchTerm('');
     setIsGroupSearchOpen(false);
     setCustomerPriorLoansCount(null);
+    setKycDuplicateWarning(null);
+    const todayIst = getIstDateString();
+    const todayDateObj = new Date(`${todayIst}T12:00:00Z`);
     setManagerLoanForm(prev => ({
       ...prev,
       customerId: '',
@@ -804,6 +822,13 @@ export const Loans: React.FC = () => {
       selectedPresetCode: '',
       loanCategory: 'REGULAR',
       frequency: 'WEEKLY',
+      monthlyScheduleType: 'DATE_OF_MONTH',
+      monthlyDayOfMonth: 5,
+      monthlyWeekOrdinal: 2,
+      monthlyWeekday: 'FRIDAY',
+      year: todayDateObj.getUTCFullYear(),
+      month: todayDateObj.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }),
+      loanDate: todayIst,
       loanAmount: 0,
       interest: 0,
       documentCharge: 0,
@@ -854,7 +879,7 @@ export const Loans: React.FC = () => {
         setManagerLoanForm(prev => ({ ...prev, frequency: 'MONTHLY', collectionDay: 'MONTHLY' }));
       }
     } else {
-      const weeklyPreset = presets.find(p => p.code === 'TIER_20K_32W') || presets.find(p => p.frequency === 'WEEKLY') || presets[0];
+      const weeklyPreset = presets.find(p => p.frequency === 'WEEKLY') || presets[0];
       if (weeklyPreset) {
         handleSelectPreset(weeklyPreset.code);
       } else {
@@ -898,10 +923,10 @@ export const Loans: React.FC = () => {
       });
 
       const expanded = expandSlabsToSchedule(newSlabs);
-      const totalPrincipal = newSlabs.reduce((sum, s) => sum + (s.principal * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalInterest = newSlabs.reduce((sum, s) => sum + (s.interest * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalSavings = newSlabs.reduce((sum, s) => sum + (s.savings * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalWeeks = newSlabs.reduce((sum, s) => sum + (s.toWeek - s.fromWeek + 1), 0);
+      const totalPrincipal = newSlabs.reduce((sum, s) => sum + (s.principal * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalInterest = newSlabs.reduce((sum, s) => sum + (s.interest * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalSavings = newSlabs.reduce((sum, s) => sum + (s.savings * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalWeeks = newSlabs.reduce((sum, s) => sum + Math.max(1, s.toWeek - s.fromWeek + 1), 0);
 
       setManagerLoanForm(prev => ({
         ...prev,
@@ -932,10 +957,10 @@ export const Loans: React.FC = () => {
       };
       const updated = [...prevSlabs, newSlab];
       const expanded = expandSlabsToSchedule(updated);
-      const totalPrincipal = updated.reduce((sum, s) => sum + (s.principal * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalInterest = updated.reduce((sum, s) => sum + (s.interest * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalSavings = updated.reduce((sum, s) => sum + (s.savings * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalWeeks = updated.reduce((sum, s) => sum + (s.toWeek - s.fromWeek + 1), 0);
+      const totalPrincipal = updated.reduce((sum, s) => sum + (s.principal * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalInterest = updated.reduce((sum, s) => sum + (s.interest * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalSavings = updated.reduce((sum, s) => sum + (s.savings * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalWeeks = updated.reduce((sum, s) => sum + Math.max(1, s.toWeek - s.fromWeek + 1), 0);
 
       setManagerLoanForm(prev => ({
         ...prev,
@@ -955,10 +980,10 @@ export const Loans: React.FC = () => {
       if (prevSlabs.length <= 1) return prevSlabs;
       const updated = prevSlabs.filter((_, i) => i !== index);
       const expanded = expandSlabsToSchedule(updated);
-      const totalPrincipal = updated.reduce((sum, s) => sum + (s.principal * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalInterest = updated.reduce((sum, s) => sum + (s.interest * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalSavings = updated.reduce((sum, s) => sum + (s.savings * (s.toWeek - s.fromWeek + 1)), 0);
-      const totalWeeks = updated.reduce((sum, s) => sum + (s.toWeek - s.fromWeek + 1), 0);
+      const totalPrincipal = updated.reduce((sum, s) => sum + (s.principal * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalInterest = updated.reduce((sum, s) => sum + (s.interest * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalSavings = updated.reduce((sum, s) => sum + (s.savings * Math.max(1, s.toWeek - s.fromWeek + 1)), 0);
+      const totalWeeks = updated.reduce((sum, s) => sum + Math.max(1, s.toWeek - s.fromWeek + 1), 0);
 
       setManagerLoanForm(prev => ({
         ...prev,
@@ -1044,13 +1069,33 @@ export const Loans: React.FC = () => {
     if (grp) {
       setSelectedGroupId(grp._id);
       const grpDay = grp.collectionDay || managerLoanForm.collectionDay;
+      const isGrpMonthly = grpDay === 'MONTHLY';
+      const nextFreq = isGrpMonthly ? 'MONTHLY' : 'WEEKLY';
+      const currentPresetFreq = presets.find((p) => p.code === managerLoanForm.selectedPresetCode)?.frequency;
+      const shouldResetPreset = Boolean(managerLoanForm.selectedPresetCode && currentPresetFreq && currentPresetFreq !== nextFreq);
+      if (shouldResetPreset) {
+        setSlabs([]);
+      }
       setManagerLoanForm(prev => ({
         ...prev,
         groupNo: String(grp.groupCode || grp.name.replace(/[^0-9]/g, '')),
         groupName: grp.name,
         collectionDay: grpDay,
-        frequency: grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY',
-        area: grp.area || prev.area
+        frequency: nextFreq,
+        monthlyScheduleType: grp.monthlyScheduleType || prev.monthlyScheduleType,
+        monthlyDayOfMonth: grp.monthlyDayOfMonth || prev.monthlyDayOfMonth,
+        monthlyWeekOrdinal: grp.monthlyWeekOrdinal || prev.monthlyWeekOrdinal,
+        monthlyWeekday: grp.monthlyWeekday || prev.monthlyWeekday,
+        area: grp.area || prev.area,
+        ...(shouldResetPreset ? {
+          selectedPresetCode: '',
+          loanAmount: 0,
+          interest: 0,
+          documentCharge: 0,
+          savingsAmount: 0,
+          noOfWeeks: 0,
+          weeksAmountSplit: []
+        } : {})
       }));
       setGroupSearchTerm('');
       setIsGroupSearchOpen(false);
@@ -1090,12 +1135,22 @@ export const Loans: React.FC = () => {
   });
 
   const syncSingleSlabFromForm = (loanAmount: number, interest: number, savingsAmount: number, noOfWeeks: number) => {
+    setManagerLoanForm(prev => (prev.selectedPresetCode && prev.selectedPresetCode !== 'CUSTOM' ? { ...prev, selectedPresetCode: 'CUSTOM' } : prev));
     if (noOfWeeks <= 0) return;
     setSlabs(prev => {
-      if (prev.length > 1) return prev;
       const pWk = Math.round(loanAmount / noOfWeeks);
       const iWk = Math.round(interest / noOfWeeks);
       const sWk = Math.round(savingsAmount / noOfWeeks);
+      if (prev.length > 1) {
+        return [{
+          fromWeek: 1,
+          toWeek: noOfWeeks,
+          principal: pWk,
+          interest: iWk,
+          savings: sWk,
+          total: pWk + iWk + sWk
+        }];
+      }
       return [{
         fromWeek: 1,
         toWeek: noOfWeeks,
@@ -1287,7 +1342,7 @@ export const Loans: React.FC = () => {
               {showClosed ? <Eye className="w-3.5 h-3.5 text-amber-400" /> : <EyeOff className="w-3.5 h-3.5 text-stone-500" />}
               <span>{showClosed ? 'Closed Loans (Shown)' : 'Closed Loans (Hidden)'}</span>
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
-                showClosed ? 'bg-amber-400 text-stone-950' : 'bg-[#dcebe0] text-stone-700'
+                showClosed ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-700 dark:!text-emerald-100'
               }`}>
                 {(loansData?.loans || []).filter((l: any) => l.status === 'CLOSED' || l.status === 'SETTLED').length}
               </span>
@@ -1676,7 +1731,7 @@ export const Loans: React.FC = () => {
                             </div>
                           );
                         })()}
-                        <span className="text-[10px] text-stone-500 font-semibold uppercase">{formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</span>
+                        <span className="text-[10px] text-stone-500 font-semibold uppercase">{formatProductTierName(l.productType, l.principal, l.tenureWeeks, presets, l.interestAmount)}</span>
                       </td>
 
                       {/* Borrower */}
@@ -2250,8 +2305,14 @@ export const Loans: React.FC = () => {
                                           ₹{ml.outstandingTotal?.toLocaleString('en-IN')}
                                         </td>
                                         <td className="px-3 py-2">
-                                          <span className="px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                            {ml.status}
+                                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                                            ml.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
+                                            ml.status === 'CLOSED_OD' || ml.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border-rose-300' :
+                                            ml.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border-amber-300' :
+                                            ml.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border-purple-300' :
+                                            'bg-stone-200 text-stone-700 border-stone-300'
+                                          }`}>
+                                            {formatLoanStatusLabel(ml.status)}
                                           </span>
                                         </td>
                                       </tr>
@@ -2589,7 +2650,7 @@ export const Loans: React.FC = () => {
               setTransferRemarks('');
               setIsTransferModalOpen(true);
             }}
-            className="px-4 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer flex items-center gap-1.5"
+            className="px-4 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] border border-amber-400/50 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer flex items-center gap-1.5"
           >
             <ArrowRightLeft className="w-3.5 h-3.5" />
             <span>{selectionMode === 'GROUP' ? 'Transfer Selected Groups & Loans' : 'Transfer Selected Loans'}</span>
@@ -2597,7 +2658,7 @@ export const Loans: React.FC = () => {
 
           <button
             onClick={() => setSelectedLoanIds([])}
-            className="text-xs text-stone-400 hover:text-stone-200 font-bold cursor-pointer"
+            className="text-xs text-emerald-200 hover:text-white font-bold cursor-pointer"
           >
             Clear
           </button>
@@ -3333,7 +3394,16 @@ export const Loans: React.FC = () => {
                     <input
                       type="date"
                       value={managerLoanForm.loanDate}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, loanDate: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const parsed = val ? new Date(`${val}T12:00:00Z`) : new Date();
+                        setManagerLoanForm(prev => ({
+                          ...prev,
+                          loanDate: val,
+                          year: !isNaN(parsed.getTime()) ? parsed.getUTCFullYear() : prev.year,
+                          month: !isNaN(parsed.getTime()) ? parsed.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }) : prev.month
+                        }));
+                      }}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
                     />
                   </div>
@@ -3349,7 +3419,7 @@ export const Loans: React.FC = () => {
                       </span>
                       <span className="text-[10px] text-amber-200/90 bg-amber-900/50 px-2.5 py-0.5 rounded-full border border-amber-700/60 font-mono font-bold">
                         {managerLoanForm.monthlyScheduleType === 'DATE_OF_MONTH'
-                          ? `Due on ${managerLoanForm.monthlyDayOfMonth}th of each month`
+                          ? `Due on ${getDayOrdinal(managerLoanForm.monthlyDayOfMonth)} of each month`
                           : `Due on ${['1st', '2nd', '3rd', '4th', '5th'][managerLoanForm.monthlyWeekOrdinal - 1] || '2nd'} ${managerLoanForm.monthlyWeekday} of each month`}
                       </span>
                     </div>
@@ -3379,12 +3449,16 @@ export const Loans: React.FC = () => {
                               type="number"
                               min="1"
                               max="31"
-                              value={managerLoanForm.monthlyDayOfMonth}
-                              onChange={(e) => setManagerLoanForm({ ...managerLoanForm, monthlyDayOfMonth: Math.min(31, Math.max(1, parseInt(e.target.value) || 1)) })}
+                              value={managerLoanForm.monthlyDayOfMonth || ''}
+                              onChange={(e) => {
+                                const v = parseInt(e.target.value, 10);
+                                setManagerLoanForm({ ...managerLoanForm, monthlyDayOfMonth: Number.isNaN(v) ? 0 : Math.min(31, v) });
+                              }}
+                              onBlur={() => setManagerLoanForm(prev => ({ ...prev, monthlyDayOfMonth: Math.min(31, Math.max(1, prev.monthlyDayOfMonth || 1)) }))}
                               className="w-20 bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-200 font-black text-center focus:outline-none focus:border-emerald-500 font-mono"
                             />
                             <span className="text-[11px] text-stone-300">
-                              Monthly installment falls on the <strong>{managerLoanForm.monthlyDayOfMonth}th</strong> of every calendar month.
+                              Monthly installment falls on the <strong>{getDayOrdinal(managerLoanForm.monthlyDayOfMonth)}</strong> of every calendar month.
                             </span>
                           </div>
                         </div>
@@ -3538,9 +3612,10 @@ export const Loans: React.FC = () => {
                       required
                       min="1"
                       max={managerLoanForm.frequency === 'MONTHLY' ? 60 : 104}
-                      value={managerLoanForm.noOfWeeks}
+                      value={managerLoanForm.noOfWeeks || ''}
                       onChange={(e) => {
-                        const wks = parseInt(e.target.value) || 1;
+                        const raw = parseInt(e.target.value, 10);
+                        const wks = Number.isNaN(raw) ? 0 : raw;
                         setManagerLoanForm(prev => ({
                           ...prev,
                           noOfWeeks: wks
@@ -3573,7 +3648,7 @@ export const Loans: React.FC = () => {
                     <div>
                       <span className="text-stone-400">Split Sum: </span>
                       <strong className="text-amber-300 font-bold font-mono">
-                        ₹{slabs.reduce((acc, curr) => acc + ((curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0).toLocaleString('en-IN')}
+                        ₹{slabs.reduce((acc, curr) => acc + (Math.max(1, curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0).toLocaleString('en-IN')}
                       </strong>
                     </div>
                     <div>
@@ -3582,13 +3657,13 @@ export const Loans: React.FC = () => {
                         ₹{((parseFloat(String(managerLoanForm.loanAmount)) || 0) + (parseFloat(String(managerLoanForm.interest)) || 0) + (parseFloat(String(managerLoanForm.savingsAmount)) || 0)).toLocaleString('en-IN')}
                       </strong>
                     </div>
-                    {slabs.reduce((acc, curr) => acc + ((curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0) === ((parseFloat(String(managerLoanForm.loanAmount)) || 0) + (parseFloat(String(managerLoanForm.interest)) || 0) + (parseFloat(String(managerLoanForm.savingsAmount)) || 0)) ? (
+                    {slabs.reduce((acc, curr) => acc + (Math.max(1, curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0) === ((parseFloat(String(managerLoanForm.loanAmount)) || 0) + (parseFloat(String(managerLoanForm.interest)) || 0) + (parseFloat(String(managerLoanForm.savingsAmount)) || 0)) ? (
                       <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-800/40 flex items-center gap-1">
                         <Check className="w-3 h-3 text-emerald-400" /> Exact Match ✓
                       </span>
                     ) : (
                       <span className="text-[10px] font-bold text-amber-400 bg-amber-950/60 px-2 py-0.5 rounded border border-emerald-800/40">
-                        Diff: ₹{Math.abs(slabs.reduce((acc, curr) => acc + ((curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0) - ((parseFloat(String(managerLoanForm.loanAmount)) || 0) + (parseFloat(String(managerLoanForm.interest)) || 0) + (parseFloat(String(managerLoanForm.savingsAmount)) || 0))).toLocaleString('en-IN')}
+                        Diff: ₹{Math.abs(slabs.reduce((acc, curr) => acc + (Math.max(1, curr.toWeek - curr.fromWeek + 1) * (parseFloat(String(curr.total)) || 0)), 0) - ((parseFloat(String(managerLoanForm.loanAmount)) || 0) + (parseFloat(String(managerLoanForm.interest)) || 0) + (parseFloat(String(managerLoanForm.savingsAmount)) || 0))).toLocaleString('en-IN')}
                       </span>
                     )}
                   </div>
@@ -3693,22 +3768,22 @@ export const Loans: React.FC = () => {
                       <tr className="bg-[#173122] border-t-2 border-emerald-800/80 font-bold text-xs text-amber-200">
                         <td className="py-2.5 px-3 uppercase tracking-wider text-amber-400">Total</td>
                         <td className="py-2.5 px-2 text-center font-mono">
-                          {slabs.reduce((sum, s) => sum + (s.toWeek - s.fromWeek + 1), 0)} {managerLoanForm.frequency === 'MONTHLY' ? 'mos' : 'wks'}
+                          {slabs.reduce((sum, s) => sum + Math.max(1, s.toWeek - s.fromWeek + 1), 0)} {managerLoanForm.frequency === 'MONTHLY' ? 'mos' : 'wks'}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono">
-                          ₹{slabs.reduce((sum, s) => sum + (s.principal * (s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
+                          ₹{slabs.reduce((sum, s) => sum + (s.principal * Math.max(1, s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono">
-                          ₹{slabs.reduce((sum, s) => sum + (s.interest * (s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
+                          ₹{slabs.reduce((sum, s) => sum + (s.interest * Math.max(1, s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono">
-                          ₹{slabs.reduce((sum, s) => sum + (s.savings * (s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
+                          ₹{slabs.reduce((sum, s) => sum + (s.savings * Math.max(1, s.toWeek - s.fromWeek + 1)), 0).toLocaleString('en-IN')}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono text-amber-300 font-black">
                           -
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono font-black text-amber-300 text-sm">
-                          ₹{slabs.reduce((sum, s) => sum + ((s.toWeek - s.fromWeek + 1) * s.total), 0).toLocaleString('en-IN')}
+                          ₹{slabs.reduce((sum, s) => sum + (Math.max(1, s.toWeek - s.fromWeek + 1) * s.total), 0).toLocaleString('en-IN')}
                         </td>
                         <td className="py-2.5 px-2 text-center"></td>
                       </tr>
@@ -3744,7 +3819,7 @@ export const Loans: React.FC = () => {
                 <button
                   type="submit"
                   disabled={createManagerLoanMutation.isPending}
-                  className="px-6 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:brightness-110 text-stone-950 font-black rounded-xl text-xs shadow-lg shadow-emerald-950/40 transition cursor-pointer disabled:opacity-50 flex items-center gap-2"
+                  className="px-6 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:brightness-110 text-white font-black rounded-xl text-xs shadow-lg shadow-emerald-950/40 transition cursor-pointer disabled:opacity-50 flex items-center gap-2"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>
@@ -3854,8 +3929,12 @@ export const Loans: React.FC = () => {
                       <option value="BAD_DEBT">BAD_DEBT</option>
                       <option value="CLOSED">CLOSED</option>
                       <option value="SETTLED">SETTLED</option>
+                      <option value="DRAFT">DRAFT</option>
                       <option value="SUBMITTED">SUBMITTED</option>
                       <option value="PENDING_VERIFICATION">PENDING VERIFICATION</option>
+                      <option value="VERIFIED">VERIFIED</option>
+                      <option value="APPROVED">APPROVED</option>
+                      <option value="REJECTED">REJECTED</option>
                     </select>
                   </div>
 
@@ -3863,7 +3942,14 @@ export const Loans: React.FC = () => {
                     <label className="block font-bold text-stone-800 mb-1">Repayment Route Day *</label>
                     <select
                       value={editLoanForm.collectionDay}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, collectionDay: e.target.value })}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          collectionDay: val,
+                          repaymentFrequency: val === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'
+                        });
+                      }}
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                     >
                       <option value="MONDAY">MONDAY</option>
@@ -3877,15 +3963,34 @@ export const Loans: React.FC = () => {
                     </select>
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Frequency</label>
+                    <select
+                      value={editLoanForm.repaymentFrequency || 'WEEKLY'}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, repaymentFrequency: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="WEEKLY">WEEKLY</option>
+                      <option value="MONTHLY">MONTHLY</option>
+                      <option value="DAILY">DAILY</option>
+                    </select>
+                  </div>
+
+                  <div>
                     <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
-                    <input
-                      type="text"
-                      value={editLoanForm.assignedStaffName}
+                    <select
+                      value={editLoanForm.assignedStaffName || ''}
                       onChange={(e) => setEditLoanForm({ ...editLoanForm, assignedStaffName: e.target.value })}
-                      placeholder="Enter assigned staff name"
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {editLoanForm.assignedStaffName && !(staffUsersData?.users || []).some((u: any) => u.name === editLoanForm.assignedStaffName) && (
+                        <option value={editLoanForm.assignedStaffName}>{editLoanForm.assignedStaffName}</option>
+                      )}
+                      {(staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE').map((u: any) => (
+                        <option key={u._id} value={u.name}>{u.name}</option>
+                      ))}
+                    </select>
                   </div>
 
                   <div>

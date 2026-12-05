@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import { 
   LayoutDashboard, 
   Users, 
@@ -27,13 +27,31 @@ import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
 import { useSidebar } from '../context/SidebarContext';
 import { hasPageAccess } from '../utils/permissions';
+import { getOutboxItems } from '../utils/offlineDb';
 
 export const Sidebar: React.FC = () => {
   const { user, logout } = useAuth();
   const { selectedBranchId } = useBranch();
   const { isCollapsed, toggleSidebar, isMobileOpen, closeMobile } = useSidebar();
-  const location = useLocation();
   const canSeePage = (key: string) => hasPageAccess(user, key, selectedBranchId);
+
+  const handleSafeLogout = async () => {
+    try {
+      const uid = String(user?._id || user?.id || '');
+      if (uid) {
+        const unsynced = await getOutboxItems(uid);
+        if (unsynced.length > 0) {
+          const ok = window.confirm(
+            `You have ${unsynced.length} unsynced offline collection${unsynced.length > 1 ? 's' : ''} queued on this device. Logging out clears your session while offline receipts remain stored locally for this user. Do you still want to log out?`
+          );
+          if (!ok) return;
+        }
+      }
+    } catch {
+      // ignore IndexedDB check errors during logout
+    }
+    logout();
+  };
 
   // Accordion state: expanded by default so finance, ledger, and master db are readily visible
 
@@ -67,7 +85,7 @@ export const Sidebar: React.FC = () => {
           isMobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         } ${
           isCollapsed ? 'md:w-18' : 'w-72 md:w-64'
-        } bg-[#0d1d14] border-r border-emerald-950/70 flex flex-col h-screen select-none no-print transition-transform md:transition-all duration-150 ease-out shrink-0 shadow-2xl md:shadow-none`}
+        } bg-[#0d1d14] border-r border-emerald-950/70 flex flex-col h-dvh select-none no-print transition-transform md:transition-all duration-150 ease-out shrink-0 shadow-2xl md:shadow-none`}
       >
         {/* Brand Header */}
         <div
@@ -98,7 +116,8 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={closeMobile}
-            className="md:hidden p-1.5 rounded-lg text-stone-400 hover:text-white hover:bg-stone-800 transition cursor-pointer"
+            aria-label="Close navigation menu"
+            className="md:hidden p-1.5 rounded-lg text-emerald-200/75 hover:text-white hover:bg-[#173122] transition cursor-pointer"
             title="Close navigation"
           >
             <X className="w-5 h-5" />
@@ -251,14 +270,22 @@ export const Sidebar: React.FC = () => {
                 <nav className="space-y-1">
                   {canSeePage('master-data') && (
                     <NavLink to="/master-data" onClick={handleNavClick} className={navItemClass} title="Master DB & Ledger">
-                      <Database className="w-4 h-4 shrink-0 text-[#ecc26a]" />
-                      {!isCollapsed && <span>Master DB & Ledger</span>}
+                      {({ isActive }) => (
+                        <>
+                          <Database className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#ecc26a]'}`} />
+                          {!isCollapsed && <span>Master DB & Ledger</span>}
+                        </>
+                      )}
                     </NavLink>
                   )}
                   {canSeePage('logs') && (
                     <NavLink to="/logs" onClick={handleNavClick} className={navItemClass} title="Audit Logs">
-                      <ClipboardList className="w-4 h-4 shrink-0 text-[#ecc26a]" />
-                      {!isCollapsed && <span>Audit Logs</span>}
+                      {({ isActive }) => (
+                        <>
+                          <ClipboardList className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-[#ecc26a]'}`} />
+                          {!isCollapsed && <span>Audit Logs</span>}
+                        </>
+                      )}
                     </NavLink>
                   )}
                   {canSeePage('branches') && (
@@ -268,7 +295,7 @@ export const Sidebar: React.FC = () => {
                     </NavLink>
                   )}
                   {canSeePage('staff') && (
-                    <NavLink to="/users" onClick={handleNavClick} className={navItemClass} title="User Management">
+                    <NavLink to="/staff" onClick={handleNavClick} className={navItemClass} title="User Management">
                       <UserCheck className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>User Management</span>}
                     </NavLink>
@@ -290,12 +317,13 @@ export const Sidebar: React.FC = () => {
                 <div className="truncate">
                   <p className="text-xs font-bold text-emerald-50 truncate">{user?.name}</p>
                   <p className="text-[10px] text-[#ecc26a]/85 uppercase font-mono tracking-tight">
-                    {user?.role?.replace('_', ' ')}
+                    {(user?.role || '').replace(/_/g, ' ')}
                   </p>
                 </div>
               </div>
               <button
-                onClick={logout}
+                type="button"
+                onClick={handleSafeLogout}
                 title="Log Out"
                 className="p-1.5 text-emerald-200/60 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition cursor-pointer"
               >
@@ -305,13 +333,14 @@ export const Sidebar: React.FC = () => {
           ) : (
             <div className="flex flex-col items-center gap-2 py-1">
               <div
-                title={`${user?.name || 'User'} (${user?.role?.replace('_', ' ')})`}
+                title={`${user?.name || 'User'} (${(user?.role || '').replace(/_/g, ' ')})`}
                 className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#1f6337] to-[#ecc26a] flex items-center justify-center text-white font-black text-xs shrink-0 shadow-sm"
               >
                 {user?.name?.charAt(0) || 'U'}
               </div>
               <button
-                onClick={logout}
+                type="button"
+                onClick={handleSafeLogout}
                 title="Log Out"
                 className="p-1.5 text-emerald-200/60 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition cursor-pointer"
               >

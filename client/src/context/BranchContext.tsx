@@ -60,13 +60,9 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const applyBranchesList = (branchList: Branch[]) => {
     setBranches(branchList);
     const permittedBranches = getAccessibleBranches(user, branchList);
-    const primaryBranch = branchList.find(
-      (b: Branch) => b.code === 'PP' || b.name?.toUpperCase().includes('PUNJAI')
-    );
     const defaultBranch =
       (staffBranchId && permittedBranches.find((b) => b._id === staffBranchId)) ||
       permittedBranches[0] ||
-      primaryBranch ||
       branchList[0];
 
     const canSwitchNow = Boolean(
@@ -141,6 +137,11 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   useEffect(() => {
+    if (!user) {
+      setBranches([]);
+      setSelectedBranchId('');
+      return;
+    }
     loadBranches();
   }, [user, isAdmin, isBranchAdmin, isManager]);
 
@@ -164,7 +165,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const selectedBranch = selectedBranchId
     ? (branches.find((b) => b._id === selectedBranchId) ||
-      (!isAdmin && user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === selectedBranchId
+      (user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === selectedBranchId
         ? (user.branch as any)
         : null))
     : null;

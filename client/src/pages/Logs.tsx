@@ -14,7 +14,8 @@ import {
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useBranch } from '../context/BranchContext';
-import { getPageCapabilities } from '../utils/permissions';
+import { useDebounce } from '../hooks/useDebounce';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 
 export const Logs: React.FC = () => {
   const { user } = useAuth();
@@ -23,6 +24,7 @@ export const Logs: React.FC = () => {
 
   const [reqStatusFilter, setReqStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
   const [logSearch, setLogSearch] = useState('');
+  const debouncedLogSearch = useDebounce(logSearch, 300);
   const [reviewingReq, setReviewingReq] = useState<{ item: any; action: 'APPROVE' | 'REJECT' } | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
 
@@ -43,11 +45,11 @@ export const Logs: React.FC = () => {
   });
 
   const { data: logsData, isLoading: logsLoading } = useQuery({
-    queryKey: ['auditLogs', selectedBranchId, logSearch.trim()],
+    queryKey: ['auditLogs', selectedBranchId, debouncedLogSearch.trim()],
     queryFn: () =>
       api.getLogs({
         branchId: selectedBranchId || undefined,
-        search: logSearch.trim() || undefined,
+        search: debouncedLogSearch.trim() || undefined,
         limit: 200
       }),
     refetchInterval: 25000
@@ -147,9 +149,10 @@ export const Logs: React.FC = () => {
   const canActOnRequest = (reqItem: any) => {
     if (!isApproverRole || reqItem.status !== 'PENDING') return false;
     if (user?.role === 'MAIN_ADMIN') return true;
-    if (!selectedBranchId || isReadOnlyBranch || logsCaps.isReadOnly) return false;
-    const myBranchId = String((user?.branchId as any)?._id || user?.branchId || '');
-    return Boolean(myBranchId && myBranchId === String(reqItem.branchId));
+    if (isReadOnlyBranch) return false;
+    const myBranchId = extractBranchId(user?.branchId) || extractBranchId((user as any)?.branch);
+    const reqBranchId = extractBranchId(reqItem.branchId);
+    return Boolean(myBranchId && reqBranchId && myBranchId === reqBranchId);
   };
 
   return (
@@ -218,9 +221,9 @@ export const Logs: React.FC = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {requests.map((r: any) => {
-              const payDateStr = r.paymentDate ? new Date(r.paymentDate).toLocaleDateString('en-GB') : '-';
+              const payDateStr = r.paymentDate ? new Date(r.paymentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-';
               const reqDateStr = r.createdAt
-                ? new Date(r.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                ? new Date(r.createdAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
                 : '-';
               return (
                 <div
@@ -236,7 +239,7 @@ export const Logs: React.FC = () => {
                         <span className="text-xs font-black text-rose-700 dark:text-rose-400">
                           ₹{Number(r.amount || 0).toLocaleString('en-IN')}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-[#173122] text-stone-700 dark:text-stone-300">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-[#173122] border border-stone-200 dark:border-[#244733] text-stone-700 dark:text-stone-300">
                           {r.paymentMethod || 'CASH'}
                         </span>
                       </div>
@@ -368,10 +371,11 @@ export const Logs: React.FC = () => {
                     month: 'short',
                     year: 'numeric',
                     hour: '2-digit',
-                    minute: '2-digit'
+                    minute: '2-digit',
+                    timeZone: 'Asia/Kolkata'
                   })
                 : '-';
-              const payDate = log.paymentDate ? new Date(log.paymentDate).toLocaleDateString('en-GB') : '-';
+              const payDate = log.paymentDate ? new Date(log.paymentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-';
               return (
                 <div
                   key={log._id}
@@ -389,7 +393,7 @@ export const Logs: React.FC = () => {
                         <span className="text-xs font-black text-stone-900 dark:text-amber-100">
                           ₹{Number(log.amount || 0).toLocaleString('en-IN')}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-amber-300">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-amber-300">
                           {log.branchName || log.branchCode || 'Branch'}
                         </span>
                         <span className="text-[11px] text-stone-500 dark:text-stone-400">{logTime}</span>

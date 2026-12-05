@@ -23,7 +23,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
-import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
+import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan, formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 export const CustomerDetail: React.FC = () => {
@@ -59,13 +59,20 @@ export const CustomerDetail: React.FC = () => {
     setSelectedLoanId(null);
   }, [id]);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customer', id],
     queryFn: () => api.getCustomer(id!),
     enabled: !!id,
     refetchOnMount: 'always',
     staleTime: 0
   });
+
+  const { data: loanTiersData } = useQuery({
+    queryKey: ['loanTiers'],
+    queryFn: () => api.getLoanPresets(),
+    staleTime: 5 * 60 * 1000
+  });
+  const dbTiers = loanTiersData?.tiers || loanTiersData?.presets || [];
 
   const updateCustomerMutation = useMutation({
     mutationFn: (updateData: any) => api.updateCustomer(id!, updateData),
@@ -150,7 +157,7 @@ export const CustomerDetail: React.FC = () => {
     loans[0]?._id;
 
   // Fetch full details, installments and payments for the selected cycle
-  const { data: loanDetailData } = useQuery({
+  const { data: loanDetailData, isLoading: isLoanDetailLoading } = useQuery({
     queryKey: ['loanDetails', effectiveLoanId],
     queryFn: () => api.getLoan(effectiveLoanId!),
     enabled: !!effectiveLoanId,
@@ -158,9 +165,10 @@ export const CustomerDetail: React.FC = () => {
     staleTime: 0
   });
 
+  const isViewingDefaultActive = !effectiveLoanId || effectiveLoanId === activeLoan?._id;
   const currentLoan = loanDetailData?.loan || (loans.find((l: any) => l._id === effectiveLoanId) || activeLoan);
-  const installments = loanDetailData?.installments || data?.installments || [];
-  const payments = loanDetailData?.payments || data?.payments || [];
+  const installments = loanDetailData?.installments ?? (isViewingDefaultActive ? data?.installments : []) ?? [];
+  const payments = loanDetailData?.payments ?? (isViewingDefaultActive ? data?.payments : []) ?? [];
 
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(installments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
@@ -192,12 +200,25 @@ export const CustomerDetail: React.FC = () => {
     );
   }
 
+  if (isError) {
+    return (
+      <div className="glass-card p-8 rounded-2xl text-center space-y-3">
+        <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="text-base font-bold text-stone-800 dark:text-white">Failed to load customer profile</h3>
+        <p className="text-xs text-stone-500">{(error as any)?.message || 'Please check your connection and try again.'}</p>
+        <Link to="/customers" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
+          &larr; Back to customer directory
+        </Link>
+      </div>
+    );
+  }
+
   if (!customer) {
     return (
-      <div className="bg-white p-8 rounded-xl text-center space-y-3">
+      <div className="glass-card p-8 rounded-2xl text-center space-y-3">
         <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
-        <h3 className="text-base font-bold text-slate-800">Customer Not Found</h3>
-        <Link to="/customers" className="text-xs text-brand-600 hover:underline">
+        <h3 className="text-base font-bold text-stone-800 dark:text-white">Customer Not Found</h3>
+        <Link to="/customers" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
           &larr; Back to customer directory
         </Link>
       </div>
@@ -231,11 +252,12 @@ export const CustomerDetail: React.FC = () => {
           {canDelete && (
             <button
               onClick={handleDeleteCustomer}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
+              disabled={deleteCustomerMutation.isPending}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs disabled:opacity-50"
               title="Delete customer record (Admin only)"
             >
               <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-              <span>Delete Customer</span>
+              <span>{deleteCustomerMutation.isPending ? 'Deleting...' : 'Delete Customer'}</span>
             </button>
           )}
         </div>
@@ -244,11 +266,11 @@ export const CustomerDetail: React.FC = () => {
       {/* Customer Header Banner */}
       <div className="bg-[#ffffff] p-6 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-start gap-4">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#1f6337] via-emerald-600 to-[#2d7d46] flex items-center justify-center text-stone-950 font-black text-xl shadow-md shrink-0">
+          <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#1f6337] via-emerald-600 to-[#2d7d46] flex items-center justify-center text-white font-black text-xl shadow-md shrink-0">
             {customer.name?.charAt(0) || <User className="w-6 h-6" />}
           </div>
           <div className="space-y-1">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <h2 className="text-xl font-black text-stone-900">{customer.name}</h2>
               <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs">
                 {customer.customerId}
@@ -257,47 +279,84 @@ export const CustomerDetail: React.FC = () => {
                 {customer.status}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
-              {customer.phone && customer.phone !== '-' && (
-                <a
-                  href={`tel:${customer.phone.replace(/[^0-9+]/g, '')}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#edf5ef] hover:bg-emerald-50 text-stone-900 hover:text-emerald-800 font-bold rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                  title={`Click to call ${customer.name} (${customer.phone})`}
-                >
-                  <Phone className="w-3 h-3 text-emerald-600" />
-                  <span>{customer.phone}</span>
-                </a>
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs pt-1">
+              {customer.phone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(customer.phone) && (
+                customer.phone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
+                  const trimmedPh = rawPh.trim();
+                  const telDigits = trimmedPh.replace(/[^0-9+]/g, '');
+                  if (!telDigits) return null;
+                  return (
+                    <a
+                      key={pIdx}
+                      href={`tel:${telDigits}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#edf5ef] hover:bg-emerald-50 text-stone-900 hover:text-emerald-800 font-bold rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
+                      title={`Click to call ${customer.name} (${trimmedPh})`}
+                    >
+                      <Phone className="w-3 h-3 text-emerald-600" />
+                      <span>{trimmedPh}</span>
+                    </a>
+                  );
+                })
               )}
-              {customer.nomineePhone && customer.nomineePhone !== '-' && (
-                <a
-                  href={`tel:${customer.nomineePhone.replace(/[^0-9+]/g, '')}`}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#f5faf6] hover:bg-emerald-50 text-stone-700 hover:text-emerald-800 font-medium rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                  title={`Click to call Nominee (${customer.nomineePhone})`}
-                >
-                  <Phone className="w-3 h-3 text-stone-500" />
-                  <span>Nominee: {customer.nomineePhone}</span>
-                </a>
+              {customer.nomineePhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(customer.nomineePhone) && (
+                customer.nomineePhone.split(/[/,]/).map((rawNom: string, nIdx: number) => {
+                  const trimmedNom = rawNom.trim();
+                  const telDigits = trimmedNom.replace(/[^0-9+]/g, '');
+                  if (!telDigits) return null;
+                  return (
+                    <a
+                      key={`nom-${nIdx}`}
+                      href={`tel:${telDigits}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#f5faf6] hover:bg-emerald-50 text-stone-700 hover:text-emerald-800 font-medium rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
+                      title={`Click to call Nominee (${trimmedNom})`}
+                    >
+                      <Phone className="w-3 h-3 text-stone-500" />
+                      <span>Nominee: {trimmedNom}</span>
+                    </a>
+                  );
+                })
               )}
               <div className="flex items-center gap-1 text-stone-600">
-                <MapPin className="w-3.5 h-3.5 text-amber-700" />
+                <MapPin className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
                 <span>{customer.area || 'Unknown Area'}</span>
               </div>
               <div className="flex items-center gap-1 text-stone-600">
-                <Calendar className="w-3.5 h-3.5 text-amber-700" />
-                <span>Branch: {customer.branchId?.name}</span>
+                <Calendar className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
+                <span>Branch: {customer.branchId?.name || '—'}</span>
               </div>
             </div>
           </div>
         </div>
 
         {/* Active Group Badge */}
-        <div className="bg-[#f5faf6] border border-[#cde0d3] p-4 rounded-xl text-right">
+        <div className="bg-[#f5faf6] border border-[#cde0d3] p-4 rounded-xl text-left md:text-right">
           <p className="text-[11px] font-bold text-stone-500 uppercase tracking-wider">Allocated Group</p>
-          <p className="text-sm font-black text-stone-900">{customer.activeGroupId?.name || 'No Active Group'}</p>
-          {customer.activeGroupId && (
-            <p className="text-xs text-amber-800 font-bold uppercase mt-0.5">
-              Route: {customer.activeGroupId.collectionDay}
-            </p>
+          {customer.activeGroupId ? (
+            <>
+              <Link
+                to={`/groups/${customer.activeGroupId._id}`}
+                className="text-sm font-black text-stone-900 hover:text-[#1f6337] dark:hover:text-[#ecc26a] transition block"
+              >
+                {customer.activeGroupId.name}
+              </Link>
+              <div className="flex items-center md:justify-end gap-1.5 mt-0.5 flex-wrap">
+                {Number(customer.activeGroupId.groupCode) >= 9000 && (
+                  <span className="px-1.5 py-0.2 rounded text-[9px] font-black uppercase bg-indigo-100 text-indigo-800">
+                    BL
+                  </span>
+                )}
+                <p className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold uppercase">
+                  Route: {customer.activeGroupId.collectionDay}
+                </p>
+                {formatMonthlyScheduleLabel(customer.activeGroupId) && (
+                  <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                    • {formatMonthlyScheduleLabel(customer.activeGroupId)}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="text-sm font-black text-stone-900">No Active Group</p>
           )}
         </div>
       </div>
@@ -413,7 +472,11 @@ export const CustomerDetail: React.FC = () => {
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {loans.map((l: any) => {
+          {loans.length === 0 ? (
+            <div className="col-span-full glass-card p-6 rounded-xl text-center text-xs text-stone-500">
+              No loan cycles recorded for this customer yet.
+            </div>
+          ) : loans.map((l: any) => {
             const isSelected = effectiveLoanId === l._id;
             return (
               <div
@@ -421,28 +484,30 @@ export const CustomerDetail: React.FC = () => {
                 onClick={() => setSelectedLoanId(l._id)}
                 className={`p-4 rounded-xl border transition cursor-pointer relative ${
                   isSelected
-                    ? 'bg-amber-50/40 border-brand-500 shadow-md ring-2 ring-brand-500'
-                    : 'bg-white border-slate-200 hover:border-slate-300'
+                    ? 'bg-emerald-50/70 dark:bg-[#173122] border-[#1f6337] dark:border-[#ecc26a] shadow-md ring-2 ring-[#1f6337]/40 dark:ring-[#ecc26a]/40'
+                    : 'bg-white border-[#cde0d3] hover:border-[#1f6337]/50'
                 }`}
               >
                 <div className="flex items-center justify-between mb-2">
-                  <span className="font-mono text-xs font-bold text-slate-700">{l.loanNumber}</span>
+                  <span className="font-mono text-xs font-bold text-stone-700">{l.loanNumber}</span>
                   <div className="flex items-center gap-1.5">
                     {isSelected && (
-                      <span className="bg-brand-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                      <span className="bg-[#1f6337] text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
                         Selected
                       </span>
                     )}
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       l.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' :
-                      l.status === 'CLOSED' ? 'bg-slate-100 text-slate-600' :
+                      l.status === 'CLOSED' || l.status === 'SETTLED' ? 'bg-stone-200 text-stone-700' :
+                      l.status === 'CLOSED_OD' || l.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800' :
+                      l.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900' :
                       'bg-amber-100 text-amber-800'
                     }`}>
                       {formatLoanStatusLabel(l.status)}
                     </span>
                   </div>
                 </div>
-                <p className="text-xs text-slate-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks)}</p>
+                <p className="text-xs text-stone-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks, dbTiers)}</p>
                 {(l.groupId?.collectionDay || l.collectionDay) && (
                   <div className="flex items-center gap-1.5 flex-wrap mt-1">
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
@@ -539,27 +604,33 @@ export const CustomerDetail: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sortedInstallments.map((inst: any) => {
+                {isLoanDetailLoading ? (
+                  <tr>
+                    <td colSpan={10} className="text-center py-8 text-stone-400">
+                      Loading cycle installment schedule...
+                    </td>
+                  </tr>
+                ) : sortedInstallments.map((inst: any) => {
                   const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
                   return (
                   <tr key={inst._id} className="hover:bg-slate-50/80 transition">
                     <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(currentLoan).shortCode}{inst.installmentNumber}</td>
                     <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
-                      {new Date(inst.dueDate).toLocaleDateString('en-IN')}
+                      {new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                     </td>
                     <td className="px-2 py-2 font-mono whitespace-nowrap">
                       {inst.paidDate ? (
-                        <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN')}</span>
+                        <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                       ) : (
-                        <span className="text-slate-300">—</span>
+                        <span className="text-slate-400 dark:text-stone-500">—</span>
                       )}
                     </td>
-                    <td className="px-2 py-2 font-bold text-slate-800 whitespace-nowrap">₹{inst.expectedAmount}</td>
-                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedPrincipal}</td>
-                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedInterest}</td>
-                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedSavings}</td>
-                    <td className="px-2 py-2 text-emerald-600 font-semibold whitespace-nowrap">₹{inst.paidAmount}</td>
-                    <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
+                    <td className="px-2 py-2 font-bold text-slate-800 whitespace-nowrap">₹{(inst.expectedAmount ?? 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{(inst.allocatedPrincipal ?? 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{(inst.allocatedInterest ?? 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{(inst.allocatedSavings ?? 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2 text-emerald-600 font-semibold whitespace-nowrap">₹{(inst.paidAmount ?? 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{(inst.balanceAmount ?? 0).toLocaleString('en-IN')}</td>
                     <td className="px-2 py-2 text-right whitespace-nowrap">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
                         displayStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
@@ -572,7 +643,16 @@ export const CustomerDetail: React.FC = () => {
                         'bg-slate-100 text-slate-600'
                       }`}>
                         {displayStatus === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
-                        <span>{displayStatus}</span>
+                        <span className={
+                          displayStatus === 'PAID' ? 'text-emerald-800 dark:!text-emerald-300' :
+                          displayStatus === 'BAD_DEBT' ? 'text-purple-900 dark:!text-purple-300' :
+                          displayStatus === 'OVERDUE' ? 'text-rose-800 dark:!text-rose-300' :
+                          displayStatus === 'PARTIAL' ? 'text-amber-800 dark:!text-amber-300' :
+                          displayStatus === 'DISCOUNT' ? 'text-purple-800 dark:!text-purple-300' :
+                          displayStatus === 'WAIVED' ? 'text-indigo-800 dark:!text-indigo-300' :
+                          displayStatus === 'UPCOMING' ? 'text-sky-900 dark:!text-sky-200' :
+                          'text-slate-600 dark:!text-stone-300'
+                        }>{displayStatus}</span>
                       </span>
                     </td>
                   </tr>
@@ -589,14 +669,14 @@ export const CustomerDetail: React.FC = () => {
         <div className="p-4 bg-[#edf5ef] border-b border-[#cde0d3] flex items-center justify-between">
           <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-            <span>Repayment Collections — Cycle {currentLoan?.cycle} ({payments.length})</span>
+            <span>Repayment Collections{currentLoan ? ` — Cycle ${currentLoan.cycle}` : ''} ({payments.length})</span>
           </h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
               <tr>
-                <SortableTh label="Date & Time" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Payment Date" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
                 <SortableTh label="Amount Collected" sortKey="amount" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
                 <SortableTh label="Method" sortKey="paymentMethod" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
                 <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
@@ -610,6 +690,7 @@ export const CustomerDetail: React.FC = () => {
                   <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
                     <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
                       {new Date(p.paymentDate || p.createdAt).toLocaleDateString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
                         day: '2-digit',
                         month: 'short',
                         year: 'numeric'

@@ -217,6 +217,10 @@ export const Transfers: React.FC = () => {
       alert('Please fill all required transfer fields');
       return;
     }
+    if (formData.sourceBranchId === formData.destinationBranchId) {
+      alert('Source and destination branches must be different.');
+      return;
+    }
     transferMutation.mutate({
       ...formData,
       amount: parseFloat(formData.amount)
@@ -271,7 +275,7 @@ export const Transfers: React.FC = () => {
         if (isConsolidated ? !isCompleted : !(isReceived && isCompleted)) return false;
       }
       if (directionFilter === 'PAID') {
-        if (isConsolidated ? !isCompleted : (isReceived || !isNotCancelled)) return false;
+        if (isConsolidated ? !isNotCancelled : (isReceived || !isNotCancelled)) return false;
       }
       if (directionFilter === 'PENDING' && t.status !== 'PENDING') return false;
 
@@ -292,7 +296,11 @@ export const Transfers: React.FC = () => {
         t.destinationBranchId?.name?.toLowerCase().includes(s)
       );
     });
-  }, [transfers, targetId, targetCode, directionFilter, dateFilter, search]);
+  }, [transfers, targetId, targetCode, isConsolidated, directionFilter, dateFilter, search]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, directionFilter, dateFilter, selectedBranchId, pageSize]);
 
   const { sortState: trfSortState, toggleSort: toggleTrfSort, sortedRows: sortedTransfers } = useTableSort(filteredTransfers, {
     transferNumber: (t: any) => t.transferNumber || '',
@@ -428,8 +436,8 @@ export const Transfers: React.FC = () => {
 
       {/* Filter Bar */}
       <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-1">
-          <div className="relative flex-1 max-w-md">
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="relative flex-1 min-w-[200px] max-w-md">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
             <input
               type="text"
@@ -448,7 +456,7 @@ export const Transfers: React.FC = () => {
             )}
           </div>
 
-          <div className="flex items-center gap-1 bg-[#dcebe0] p-1 rounded-xl border border-[#cde0d3]">
+          <div className="flex flex-wrap items-center gap-1 bg-[#dcebe0] p-1 rounded-xl border border-[#cde0d3]">
             <button
               onClick={() => setDirectionFilter('ALL')}
               className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
@@ -580,12 +588,14 @@ export const Transfers: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3.5 font-mono font-bold text-stone-800">
-                        <div>Sent: {(t.sentDate || t.transferDate) ? new Date(t.sentDate || t.transferDate).toLocaleDateString('en-GB') : '-'}</div>
-                        <div className={`text-[10px] font-semibold mt-0.5 ${t.receivedDate || t.status === 'COMPLETED' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          Recv: {(t.receivedDate || (t.status === 'COMPLETED' ? t.transferDate : null))
-                            ? new Date(t.receivedDate || t.transferDate).toLocaleDateString('en-GB')
-                            : 'Pending'}
-                        </div>
+                        <div>Sent: {(t.sentDate || t.transferDate) ? new Date(t.sentDate || t.transferDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-'}</div>
+                        {t.status !== 'CANCELLED' && (
+                          <div className={`text-[10px] font-semibold mt-0.5 ${t.receivedDate || t.status === 'COMPLETED' ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            Recv: {(t.receivedDate || (t.status === 'COMPLETED' ? t.transferDate : null))
+                              ? new Date(t.receivedDate || t.transferDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })
+                              : 'Pending'}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3.5">
                         {isConsolidated ? (
@@ -611,9 +621,9 @@ export const Transfers: React.FC = () => {
                             ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                             : t.status === 'PENDING'
                             ? 'bg-amber-100 text-amber-800 border-amber-300'
-                            : 'bg-stone-100 text-stone-700 border-stone-300'
+                            : 'bg-rose-100 text-rose-800 border-rose-300'
                         }`}>
-                          <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700" />
+                          {t.status === 'COMPLETED' && <CheckCircle2 className="w-2.5 h-2.5 text-emerald-700" />}
                           <span>{t.status}</span>
                         </span>
                       </td>

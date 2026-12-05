@@ -5,9 +5,11 @@ import { getIstDateString } from './dateUtils';
  * backend status values (`LIVE_OD`, `CLOSED_OD`) unchanged.
  */
 export function formatLoanStatusLabel(status?: string | null): string {
-  const s = String(status || '').trim();
+  const s = String(status || '').trim().toUpperCase();
   if (s === 'LIVE_OD') return 'PENDING';
   if (s === 'CLOSED_OD') return 'OVERDUE';
+  if (s === 'BAD_DEBT') return 'BAD DEBT';
+  if (s === 'PENDING_VERIFICATION') return 'PENDING VERIFICATION';
   return s;
 }
 

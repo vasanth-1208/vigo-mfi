@@ -16,15 +16,18 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch } from '../context/BranchContext';
+import { useAuth } from '../context/AuthContext';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { StatCard } from '../components/StatCard';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { Link } from 'react-router-dom';
 
 export const Dashboard: React.FC = () => {
+  const { user } = useAuth();
   const { selectedBranchId, selectedBranch } = useBranch();
   const { canCreate: canCreateLoans } = usePagePermission('loans');
   const { canView: canViewTransfers } = usePagePermission('transfers');
+  const { canView: canViewCollections } = usePagePermission('collections');
 
   const { data: metricsData, isLoading: loadingMetrics, isFetching, isError, error } = useQuery({
     queryKey: ['dashboardMetrics', selectedBranchId],
@@ -49,8 +52,6 @@ export const Dashboard: React.FC = () => {
   const totalCashBalance = metrics?.totalCashBalance || 0;
   const totalOutstanding = metrics?.totalOutstanding ?? (totalCashBalance + totalBalanceCollection);
 
-  const totalToday = metrics?.todayActual || 0;
-  void totalToday;
   const activeLoans = metrics?.activeLoans || 0;
   const todayActual = metrics?.todayActual || 0;
   const todayExpected = metrics?.todayExpected || 0;
@@ -74,23 +75,29 @@ export const Dashboard: React.FC = () => {
           </div>
           <p className="text-xs text-stone-500 dark:text-stone-300 font-medium">
             Real-time portfolio metrics, collections, vault balances, and risk monitoring for{' '}
-            <span className="font-bold text-[#164b29] dark:text-[#ecc26a]">{selectedBranch?.name || 'All Branches (Consolidated)'}</span>
+            <span className="font-bold text-[#164b29] dark:text-[#ecc26a]">
+              {!selectedBranchId
+                ? 'All Branches (Consolidated)'
+                : (selectedBranch?.name || user?.branch?.name || 'Selected Branch')}
+            </span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isInitialLoading && (
             <div className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 dark:bg-[#ecc26a]/10 backdrop-blur-xs border border-emerald-500/25 dark:border-[#ecc26a]/30 text-[#164b29] dark:text-[#ecc26a] text-xs font-bold">
               <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-[#ecc26a] animate-ping" />
               <span>Loading ledger...</span>
             </div>
           )}
-          <Link
-            to="/collections"
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-950/20 transition cursor-pointer"
-          >
-            <Coins className="w-4 h-4" />
-            <span>Daily Collections</span>
-          </Link>
+          {canViewCollections && (
+            <Link
+              to="/collections"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-950/20 transition cursor-pointer"
+            >
+              <Coins className="w-4 h-4" />
+              <span>Daily Collections</span>
+            </Link>
+          )}
           {canCreateLoans && (
             <Link
               to="/loans"
@@ -121,18 +128,18 @@ export const Dashboard: React.FC = () => {
                 <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-900 text-amber-200">
                   {pendingIncomingTransfers.length} Pending Transfer{pendingIncomingTransfers.length > 1 ? 's' : ''}
                 </span>
-                <span className="text-xs font-black text-stone-900 dark:text-amber-100">
+                <span className="text-xs font-black text-stone-900 dark:!text-amber-100">
                   Branch transfer is initiated — please complete receipt confirmation
                 </span>
               </div>
-              <div className="space-y-0.5 text-[11px] text-stone-700 dark:text-amber-200/90 font-medium">
+              <div className="space-y-0.5 text-[11px] text-stone-700 dark:!text-amber-200/90 font-medium">
                 {pendingIncomingTransfers.slice(0, 3).map((pt: any) => (
                   <p key={pt._id}>
                     <strong className="font-mono text-stone-900 dark:text-white">{pt.transferNumber}</strong>: ₹
                     {Number(pt.amount || 0).toLocaleString('en-IN')} ({pt.accountType}) from{' '}
                     <strong>{pt.sourceBranch?.name || 'Sender'}</strong> to{' '}
                     <strong>{pt.destinationBranch?.name || 'Receiver'}</strong> — sent{' '}
-                    {pt.sentDate ? new Date(pt.sentDate).toLocaleDateString('en-GB') : 'today'}
+                    {pt.sentDate ? new Date(pt.sentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : 'today'}
                   </p>
                 ))}
                 {pendingIncomingTransfers.length > 3 && (
@@ -155,7 +162,7 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 1: Core Capital & Outstanding Metrics */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
           <HandCoins className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
           <span>Core Portfolio & Total Outstanding</span>
         </p>
@@ -199,8 +206,8 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 2: Collections, Balance & Branch Vault Cash */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
-          <PiggyBank className="w-3.5 h-3.5 text-emerald-600" />
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
+          <PiggyBank className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
           <span>Collections, Balance & Branch Vault Cash</span>
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -225,7 +232,7 @@ export const Dashboard: React.FC = () => {
               <StatCard
                 title="Active Loans"
                 value={`${activeLoans} Loans`}
-                subtitle="Active Weekly Cycles"
+                subtitle="Active Loan Cycles"
                 icon={<Users className="w-5 h-5" />}
                 color="slate"
               />
@@ -243,8 +250,8 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 3: Daily Operations & Overdue Monitoring */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
-          <Coins className="w-3.5 h-3.5 text-blue-600" />
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
+          <Coins className="w-3.5 h-3.5 text-[#1f6337] dark:text-sky-400" />
           <span>Daily Operations & Overdue Monitoring</span>
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

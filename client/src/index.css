@@ -178,8 +178,8 @@ html.dark .text-amber-900,
 html.dark .text-amber-800,
 html.dark .text-amber-950\/80,
 html.dark .text-amber-900\/80,
-html.dark .text-\[\#164b29\]:not([class*="dark:text-"]),
-html.dark .text-\[\#102418\]:not([class*="dark:text-"]) {
+html.dark .text-\[\#164b29\]:not([class*="dark:text-"]):not(.login-input-icon):not(.login-icon-btn),
+html.dark .text-\[\#102418\]:not([class*="dark:text-"]):not(.login-input-icon):not(.login-icon-btn) {
   color: #ffffff;
 }
 
@@ -288,12 +288,25 @@ html.dark textarea {
   border-color: #244733 !important;
 }
 
-/* Crisp high-contrast Login typing surface across light, dark & browser autofill modes */
+/* Crisp high-contrast Login typing surface & icons across light, dark & browser autofill modes */
 input.login-input,
 html.dark input.login-input {
   background-color: #f4fbf6 !important;
   color: #0c2215 !important;
   border-color: #cde0d3 !important;
+}
+
+.login-input-icon,
+html.dark .login-input-icon,
+button.login-icon-btn,
+html.dark button.login-icon-btn {
+  color: #164b29 !important;
+}
+
+button.login-icon-btn:hover,
+html.dark button.login-icon-btn:hover {
+  background-color: #dcebe0 !important;
+  color: #0d2f1a !important;
 }
 
 input.login-input::placeholder {
@@ -415,10 +428,17 @@ html.dark .hover\:bg-white:hover {
 }
 
 html.dark .hover\:bg-amber-50:hover,
+html.dark .hover\:bg-amber-50\/80:hover,
 html.dark .hover\:bg-amber-100:hover,
+html.dark .hover\:bg-amber-100\/70:hover,
 html.dark .hover\:bg-amber-200:hover,
 html.dark .group:hover .group-hover\:bg-amber-50 {
   background-color: rgba(236, 194, 106, 0.22) !important;
+}
+
+html.dark .hover\:bg-slate-200:hover,
+html.dark .group:hover .group-hover\:bg-\[\#f2f8f4\] {
+  background-color: #1c3b29 !important;
 }
 
 html.dark .hover\:bg-emerald-50:hover,
@@ -607,8 +627,15 @@ html:not(.dark) .formal-loan-modal {
 }
 
 html:not(.dark) .formal-loan-modal .bg-\[\#140e0a\],
-html:not(.dark) .formal-loan-modal .bg-\[\#0d1c13\] {
+html:not(.dark) .formal-loan-modal .bg-\[\#0d1c13\],
+html:not(.dark) .formal-loan-modal .bg-\[\#09150e\] {
   background-color: #edf5ef !important;
+}
+
+html:not(.dark) .formal-loan-modal .bg-amber-950\/40,
+html:not(.dark) .formal-loan-modal .bg-emerald-950\/40,
+html:not(.dark) .formal-loan-modal .bg-rose-950\/40 {
+  background-color: #f6faf7 !important;
 }
 
 html:not(.dark) .formal-loan-modal .bg-\[\#160f0b\],

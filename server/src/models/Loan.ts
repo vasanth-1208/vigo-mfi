@@ -34,7 +34,7 @@ export interface ILoan extends Document {
   groupId: mongoose.Types.ObjectId;
   branchId: mongoose.Types.ObjectId;
   cycle: number;
-  productType: 'TIER_A_20K' | 'TIER_B_25K' | 'TIER_C_30K' | 'CUSTOM';
+  productType: string;
   principal: number;
   interestRate: number; // percentage
   interestAmount: number;

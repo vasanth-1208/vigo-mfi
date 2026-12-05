@@ -1101,6 +1101,7 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
     else if (sortBy === 'amount_desc') sortObj = { amount: -1 };
     else if (sortBy === 'amount_asc') sortObj = { amount: 1 };
     else if (sortBy === 'vno_asc') sortObj = { vNo: 1 };
+    else if (sortBy === 'vno_desc') sortObj = { vNo: -1 };
 
     const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'master-data', async (branch) => {
       const query: any = { ...baseQuery };
@@ -1138,6 +1139,7 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
         if (sortBy === 'amount_desc') return (b.amount || 0) - (a.amount || 0);
         if (sortBy === 'amount_asc') return (a.amount || 0) - (b.amount || 0);
         if (sortBy === 'vno_asc') return String(a.vNo || '').localeCompare(String(b.vNo || ''));
+        if (sortBy === 'vno_desc') return String(b.vNo || '').localeCompare(String(a.vNo || ''));
         return new Date(b.transactionDate || 0).getTime() - new Date(a.transactionDate || 0).getTime();
       });
       transactions = transactions.slice(skip, skip + l);

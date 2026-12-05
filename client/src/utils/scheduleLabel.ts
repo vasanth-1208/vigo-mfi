@@ -22,6 +22,7 @@ export function formatMonthlyScheduleLabel(obj?: MonthlyScheduleInfo | null): st
   }
   if (obj.monthlyScheduleType === 'DATE_OF_MONTH' && obj.monthlyDayOfMonth) {
     const d = Number(obj.monthlyDayOfMonth);
+    if (!Number.isFinite(d) || d <= 0) return 'Monthly Schedule';
     const suf =
       d % 10 === 1 && d !== 11 ? 'st' :
       d % 10 === 2 && d !== 12 ? 'nd' :
@@ -31,7 +32,8 @@ export function formatMonthlyScheduleLabel(obj?: MonthlyScheduleInfo | null): st
   if (obj.monthlyScheduleType === 'DAY_OF_WEEK_PATTERN' && obj.monthlyWeekday) {
     const ord = Number(obj.monthlyWeekOrdinal || 2);
     const ordLbl = ord === 1 ? '1st' : ord === 2 ? '2nd' : ord === 3 ? '3rd' : `${ord}th`;
-    return `${ordLbl} ${obj.monthlyWeekday.charAt(0) + obj.monthlyWeekday.slice(1).toLowerCase()}`;
+    const wd = obj.monthlyWeekday.trim();
+    return `${ordLbl} ${wd.charAt(0).toUpperCase() + wd.slice(1).toLowerCase()}`;
   }
   return 'Monthly Schedule';
 }
@@ -65,13 +67,13 @@ export function getInstallmentUnits(loan?: any) {
  */
 export function getLoanMonthlyScheduleLabel(loan?: any): string | null {
   if (!isMonthlyLoan(loan)) return null;
-  const grp = typeof loan.groupId === 'object' ? loan.groupId : null;
+  const grp = typeof loan.groupId === 'object' ? loan.groupId : (typeof loan.group === 'object' ? loan.group : null);
   return formatMonthlyScheduleLabel({
     collectionDay: 'MONTHLY',
     repaymentFrequency: loan.repaymentFrequency,
-    monthlyScheduleType: grp?.monthlyScheduleType || loan.monthlyScheduleType,
-    monthlyDayOfMonth: grp?.monthlyDayOfMonth || loan.monthlyDayOfMonth,
-    monthlyWeekOrdinal: grp?.monthlyWeekOrdinal || loan.monthlyWeekOrdinal,
-    monthlyWeekday: grp?.monthlyWeekday || loan.monthlyWeekday,
+    monthlyScheduleType: loan.monthlyScheduleType || grp?.monthlyScheduleType,
+    monthlyDayOfMonth: loan.monthlyDayOfMonth || grp?.monthlyDayOfMonth,
+    monthlyWeekOrdinal: loan.monthlyWeekOrdinal || grp?.monthlyWeekOrdinal,
+    monthlyWeekday: loan.monthlyWeekday || grp?.monthlyWeekday,
   });
 }

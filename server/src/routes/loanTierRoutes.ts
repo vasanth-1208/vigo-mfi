@@ -1,7 +1,5 @@
 import { Router, Request, Response } from 'express';
 import { LoanTier, expandSlabsToSchedule, IAmortizationSlab } from '../models/LoanTier';
-import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
-import { ensureDefaultTiers } from '../services/loanCalculator';
 import { authenticate } from '../middleware/auth';
 import { getRequestTargetBranchId, requirePagePermission } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
@@ -62,7 +60,6 @@ router.get('/', async (req: Request, res: Response) => {
       res.status(403).json({ success: false, message: 'Permission denied: loan-tiers or loans VIEW access required.' });
       return;
     }
-    await ensureDefaultTiers();
     const tiers = await LoanTier.find().sort({ isActive: -1, sortOrder: 1, principal: 1 });
     res.json({
       success: true,
@@ -232,37 +229,12 @@ router.delete('/:id', requirePagePermission('loan-tiers', 'DELETE'), async (req:
   }
 });
 
-// POST /api/loan-tiers/reset-canonical - Reset all tiers to master NEW LOAN INT.xlsx specs (Requires DELETE permission)
-router.post('/reset-canonical', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
-  try {
-    await LoanTier.deleteMany({});
-    const docs = LOAN_PRODUCT_PRESETS.map((p, idx) => ({
-      code: p.code,
-      name: p.name,
-      category: p.category,
-      frequency: p.frequency,
-      principal: p.principal,
-      interestAmount: p.interestAmount,
-      docCharges: p.docCharges,
-      savingsAmount: p.savingsAmount,
-      totalPayable: p.totalPayable,
-      tenureWeeks: p.tenureWeeks,
-      slabs: p.slabs,
-      schedule: p.schedule,
-      isActive: true,
-      sortOrder: idx + 1
-    }));
-    await LoanTier.insertMany(docs);
-
-    const tiers = await LoanTier.find().sort({ sortOrder: 1, principal: 1 });
-    res.json({
-      success: true,
-      message: 'All loan tiers reset to canonical NEW LOAN INT.xlsx specifications.',
-      tiers
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
+// POST /api/loan-tiers/reset-canonical - Disabled; loan tiers are managed strictly in MongoDB
+router.post('/reset-canonical', requirePagePermission('loan-tiers', 'DELETE'), async (_req: Request, res: Response) => {
+  res.status(400).json({
+    success: false,
+    message: 'Hardcoded loan tier presets are disabled. Manage loan tiers directly in MongoDB via Loan Tiers UI.'
+  });
 });
 
 export default router;

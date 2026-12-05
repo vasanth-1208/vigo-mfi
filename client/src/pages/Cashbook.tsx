@@ -139,7 +139,7 @@ export const Cashbook: React.FC = () => {
       .filter((d: any) => d.entityType === 'ADJUSTMENT' || d.entityType === 'CASH_TX' || d.category?.includes('PARTNER') || d.particulars?.includes('PARTNER') || d.details?.includes('Partner:'))
       .map((d: any, idx: number) => ({
         id: `${selectedDate}-debit-${idx}-${d.vNo || d.id || ''}`,
-        vNo: d.vNo || `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
+        vNo: d.vNo || `PTR-${selectedDate.replace(/-/g, '').slice(2)}-${String(idx + 1).padStart(2, '0')}`,
         type: 'DEBIT' as const,
         category: d.category || 'PARTNER DRAWINGS',
         particulars: d.particulars,
@@ -341,6 +341,7 @@ export const Cashbook: React.FC = () => {
 
   const handleSaveDenominations = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
       date: selectedDate,
@@ -442,7 +443,7 @@ export const Cashbook: React.FC = () => {
 
       const blob = await res.blob();
       const disposition = res.headers.get('content-disposition');
-      const branchCode = selectedBranch?.code || (selectedBranchId ? 'PP' : 'ALL');
+      const branchCode = selectedBranch?.code || (selectedBranchId ? 'BRANCH' : 'ALL');
       let filename = `VIGO_Cashbook_${branchCode}_${selectedDate}.xlsx`;
       if (disposition && disposition.includes('filename=')) {
         const match = disposition.match(/filename="?([^";]+)"?/);
@@ -913,9 +914,7 @@ export const Cashbook: React.FC = () => {
                   if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
                     if (ledgerStatusFilter === 'UPI') { if (method !== 'UPI' && method !== 'DIGITAL') return false; }
                     else if (!method.includes(ledgerStatusFilter)) return false;
-                  } else if (loanSt && loanSt !== ledgerStatusFilter) {
-                    return false;
-                  } else if (!loanSt && !['ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED'].includes(ledgerStatusFilter)) {
+                  } else if (loanSt !== ledgerStatusFilter) {
                     return false;
                   }
                 }
@@ -1242,14 +1241,16 @@ export const Cashbook: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
-                        {sortedTransfers.length > 0 ? (
+                        {isLedgerLoading ? (
+                          <tr><td colSpan={9} className="text-center py-6 text-stone-400 font-medium">Loading branch transfers...</td></tr>
+                        ) : sortedTransfers.length > 0 ? (
                           sortedTransfers.map((t: any) => (
                             <tr key={t.id || t.transferNumber} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition font-medium">
-                              <td className="px-4 py-3 font-mono font-bold text-sky-900 dark:text-sky-300">
-                                {t.transferNumber}
+                              <td className="px-4 py-3 font-mono font-bold">
+                                <span className="text-sky-900 dark:!text-sky-300">{t.transferNumber}</span>
                               </td>
-                              <td className="px-4 py-3 font-mono text-stone-600 dark:text-stone-400">
-                                {t.transferDate}
+                              <td className="px-4 py-3 font-mono">
+                                <span className="text-stone-600 dark:!text-stone-400">{t.transferDate}</span>
                               </td>
                               <td className="px-4 py-3">
                                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase border ${
@@ -1276,13 +1277,13 @@ export const Cashbook: React.FC = () => {
                                   {t.accountType}
                                 </span>
                               </td>
-                              <td className={`px-4 py-3 text-right font-black text-sm whitespace-nowrap ${
-                                !t.isOutgoing ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-                              }`}>
-                                {!t.isOutgoing ? '+' : '-'}₹{t.amount?.toLocaleString('en-IN')}
+                              <td className="px-4 py-3 text-right font-black text-sm whitespace-nowrap">
+                                <span className={!t.isOutgoing ? 'text-emerald-700 dark:!text-emerald-400' : 'text-rose-700 dark:!text-rose-400'}>
+                                  {!t.isOutgoing ? '+' : '-'}₹{(t.amount ?? 0).toLocaleString('en-IN')}
+                                </span>
                               </td>
-                              <td className="px-4 py-3 text-stone-700 dark:text-stone-300 min-w-[200px] whitespace-normal break-words" title={t.remarks || t.purpose}>
-                                {t.remarks || t.purpose || '-'}
+                              <td className="px-4 py-3 min-w-[200px] whitespace-normal break-words" title={t.remarks || t.purpose}>
+                                <span className="text-stone-700 dark:!text-stone-300">{t.remarks || t.purpose || '-'}</span>
                               </td>
                             </tr>
                           ))
@@ -1344,14 +1345,16 @@ export const Cashbook: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
-                        {sortedItems.length > 0 ? (
+                        {isLedgerLoading ? (
+                          <tr><td colSpan={7} className="text-center py-6 text-stone-400 font-medium">Loading partner transactions...</td></tr>
+                        ) : sortedItems.length > 0 ? (
                           sortedItems.map((t: any) => (
                             <tr key={t.id} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition font-medium">
-                              <td className="px-4 py-3 font-mono font-bold text-amber-900 dark:text-amber-400">
-                                {t.vNo || '-'}
+                              <td className="px-4 py-3 font-mono font-bold">
+                                <span className="text-amber-900 dark:!text-amber-400">{t.vNo || '-'}</span>
                               </td>
-                              <td className="px-4 py-3 font-bold text-stone-900 dark:text-stone-100">
-                                {t.partnerName}
+                              <td className="px-4 py-3 font-bold">
+                                <span className="text-stone-900 dark:!text-stone-100">{t.partnerName}</span>
                               </td>
                               <td className="px-4 py-3">
                                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase border ${
@@ -1362,19 +1365,19 @@ export const Cashbook: React.FC = () => {
                                   {t.type === 'CREDIT' ? '+ ADD CASH' : '- WITHDRAW CASH'}
                                 </span>
                               </td>
-                              <td className="px-4 py-3 text-stone-800 dark:text-stone-200 font-semibold">
-                                {t.category}
+                              <td className="px-4 py-3 font-semibold">
+                                <span className="text-stone-800 dark:!text-stone-200">{t.category}</span>
                               </td>
-                              <td className="px-4 py-3 font-mono text-stone-600 dark:text-stone-400">
-                                {ledgerData?.branchName || 'Branch Safe'}
+                              <td className="px-4 py-3 font-mono">
+                                <span className="text-stone-600 dark:!text-stone-400">{ledgerData?.branchName || 'Branch Safe'}</span>
                               </td>
-                              <td className="px-4 py-3 text-stone-600 dark:text-stone-400">
-                                {t.details?.replace(/\[Partner:\s*[^\]]+\]\s*/, '') || t.particulars || '-'}
+                              <td className="px-4 py-3">
+                                <span className="text-stone-600 dark:!text-stone-400">{t.details?.replace(/\[Partner:\s*[^\]]+\]\s*/, '') || t.particulars || '-'}</span>
                               </td>
-                              <td className={`px-4 py-3 text-right font-black text-sm whitespace-nowrap ${
-                                t.type === 'CREDIT' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
-                              }`}>
-                                {t.type === 'CREDIT' ? '+' : '-'}₹{t.amount?.toLocaleString('en-IN')}
+                              <td className="px-4 py-3 text-right font-black text-sm whitespace-nowrap">
+                                <span className={t.type === 'CREDIT' ? 'text-emerald-700 dark:!text-emerald-400' : 'text-rose-700 dark:!text-rose-400'}>
+                                  {t.type === 'CREDIT' ? '+' : '-'}₹{(t.amount ?? 0).toLocaleString('en-IN')}
+                                </span>
                               </td>
                             </tr>
                           ))
@@ -1409,11 +1412,11 @@ export const Cashbook: React.FC = () => {
                     Count notes and coins in the physical vault and tally with the system ledger balance
                   </p>
                 </div>
-                {canEdit && (
+                {canEdit && !isConsolidated && (
                   <button
                     type="button"
                     onClick={handleSaveDenominations}
-                    disabled={saveDenomMutation.isPending}
+                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] text-white font-bold rounded-xl text-xs hover:bg-[#1c3b29] transition cursor-pointer shadow-xs disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
@@ -1733,7 +1736,7 @@ export const Cashbook: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleSaveDenominations}
-                    disabled={saveDenomMutation.isPending}
+                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading}
                     className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                   >
                     {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
@@ -1932,7 +1935,9 @@ export const Cashbook: React.FC = () => {
                     : `Will directly WITHDRAW cash from the physical vault safe for ${selectedDate}`}
                 </span>
                 <span className="font-black text-xs">
-                  {partnerFormData.amount ? `₹${parseFloat(partnerFormData.amount || '0').toLocaleString('en-IN')}` : '₹0'}
+                  {Number.isFinite(parseFloat(partnerFormData.amount))
+                    ? `₹${parseFloat(partnerFormData.amount).toLocaleString('en-IN')}`
+                    : '₹0'}
                 </span>
               </div>
 

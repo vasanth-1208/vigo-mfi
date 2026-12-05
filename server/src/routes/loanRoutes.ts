@@ -9,7 +9,7 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
-import { calculateLoanSchedule, ensureDefaultTiers, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
+import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
@@ -254,7 +254,6 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
 // GET /api/loans/presets - Fetch standardized microfinance loan templates from MongoDB LoanTier collection
 router.get('/presets', async (req: Request, res: Response) => {
   try {
-    await ensureDefaultTiers();
     const tiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
     res.json({
       success: true,
@@ -1685,11 +1684,18 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
       const tenureNum = parseInt(String(noOfWeeks));
 
       let splitSchedule: any[] = weeksAmountSplit;
+      const presetCandidate = selectedPresetCode || incomingProductType;
+      const matchedTierByCode =
+        presetCandidate && presetCandidate !== 'CUSTOM'
+          ? await LoanTier.findOne({ code: presetCandidate, isActive: true }).lean()
+          : null;
+
       if (!splitSchedule || splitSchedule.length === 0) {
-        const preset: any = await LoanTier.findOne({
+        const preset: any = matchedTierByCode || await LoanTier.findOne({
           principal: principalNum,
           tenureWeeks: tenureNum,
           frequency: frequency || 'WEEKLY',
+          ...(interestNum > 0 ? { interestAmount: interestNum } : {}),
           isActive: true
         }).lean();
         if (preset && preset.schedule && preset.schedule.length > 0) {
@@ -1732,29 +1738,19 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
 
       // 5. Resolve Product Tier & Create Formal Loan Document
       let resolvedProductType = 'CUSTOM';
-      const presetCandidate = selectedPresetCode || incomingProductType;
-      if (presetCandidate && presetCandidate !== 'CUSTOM') {
+      if (matchedTierByCode) {
+        resolvedProductType = matchedTierByCode.code;
+      } else if (presetCandidate && presetCandidate !== 'CUSTOM') {
         resolvedProductType = presetCandidate;
       } else {
         const matchedTier = await LoanTier.findOne({
           principal: principalNum,
           tenureWeeks: tenureNum,
           frequency: frequency || 'WEEKLY',
+          ...(interestNum > 0 ? { interestAmount: interestNum } : {}),
           isActive: true
         }).lean();
-        if (matchedTier) {
-          resolvedProductType = matchedTier.code;
-        } else if (principalNum === 20000 && tenureNum === 32) {
-          resolvedProductType = 'TIER_20K_32W';
-        } else if (principalNum === 25000 && tenureNum === 42) {
-          resolvedProductType = 'TIER_25K_42W';
-        } else if (principalNum === 30000 && tenureNum === 52) {
-          resolvedProductType = 'TIER_30K_52W';
-        } else if (principalNum === 30000 && tenureNum === 40) {
-          resolvedProductType = 'TIER_30K_40W_BIZ';
-        } else {
-          resolvedProductType = 'CUSTOM';
-        }
+        resolvedProductType = matchedTier ? matchedTier.code : 'CUSTOM';
       }
 
       const allowedCreateStatuses = ['ACTIVE', 'APPROVED', 'DRAFT', 'SUBMITTED'];

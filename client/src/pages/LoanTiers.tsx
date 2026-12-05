@@ -24,21 +24,6 @@ interface SlabItem {
   total: number;
 }
 
-const DEFAULT_TIER_CODES = new Set([
-  'TIER_10K_17W',
-  'TIER_15K_25W',
-  'TIER_20K_32W',
-  'TIER_25K_42W',
-  'TIER_30K_52W',
-  'TIER_35K_60W',
-  'TIER_30K_40W_BIZ',
-  'MONTHLY_25K_12M',
-  'MONTHLY_30K_15M',
-  'MONTHLY_35K_15M',
-  'MONTHLY_40K_15M',
-  'MONTHLY_40K_12M'
-]);
-
 interface LoanTierItem {
   _id: string;
   code: string;
@@ -73,8 +58,8 @@ export const LoanTiers: React.FC = () => {
     name: '',
     category: 'REGULAR' as 'REGULAR' | 'SPECIAL',
     frequency: 'WEEKLY' as 'WEEKLY' | 'MONTHLY',
-    principal: 20000,
-    docCharges: 1200,
+    principal: 0,
+    docCharges: 0,
     sortOrder: 1,
     isActive: true,
     slabs: [] as SlabItem[]
@@ -121,19 +106,16 @@ export const LoanTiers: React.FC = () => {
   const handleOpenCreate = () => {
     setEditingTierId(null);
     setFormData({
-      code: 'TIER_CUSTOM',
-      name: 'Custom Loan Tier',
+      code: '',
+      name: '',
       category: 'REGULAR',
       frequency: 'WEEKLY',
-      principal: 20000,
-      docCharges: 1200,
+      principal: 0,
+      docCharges: 0,
       sortOrder: tiers.length + 1,
       isActive: true,
       slabs: [
-        { fromWeek: 1, toWeek: 10, principal: 625, interest: 185, savings: 40, total: 850 },
-        { fromWeek: 11, toWeek: 20, principal: 635, interest: 125, savings: 40, total: 800 },
-        { fromWeek: 21, toWeek: 30, principal: 640, interest: 70, savings: 40, total: 750 },
-        { fromWeek: 31, toWeek: 32, principal: 500, interest: 0, savings: 0, total: 500 }
+        { fromWeek: 1, toWeek: 1, principal: 0, interest: 0, savings: 0, total: 0 }
       ]
     });
     setIsModalOpen(true);
@@ -148,7 +130,7 @@ export const LoanTiers: React.FC = () => {
       frequency: tier.frequency,
       principal: tier.principal,
       docCharges: tier.docCharges,
-      sortOrder: tier.sortOrder || 1,
+      sortOrder: tier.sortOrder ?? 1,
       isActive: tier.isActive,
       slabs: (tier.slabs || []).map(s => ({ ...s }))
     });
@@ -169,7 +151,7 @@ export const LoanTiers: React.FC = () => {
 
   const handleAddSlab = () => {
     setFormData(prev => {
-      const isMon = prev.frequency ? prev.frequency === 'MONTHLY' : prev.code.toUpperCase().startsWith('MONTHLY');
+      const isMon = prev.frequency === 'MONTHLY';
       const last = prev.slabs[prev.slabs.length - 1];
       const nextFrom = last ? last.toWeek + 1 : 1;
       const nextTo = isMon ? nextFrom : nextFrom + 9;
@@ -177,7 +159,7 @@ export const LoanTiers: React.FC = () => {
         ...prev,
         slabs: [
           ...prev.slabs,
-          { fromWeek: nextFrom, toWeek: nextTo, principal: isMon ? 2000 : 600, interest: isMon ? 500 : 100, savings: 0, total: isMon ? 2500 : 700 }
+          { fromWeek: nextFrom, toWeek: nextTo, principal: 0, interest: 0, savings: 0, total: 0 }
         ]
       };
     });
@@ -252,7 +234,7 @@ export const LoanTiers: React.FC = () => {
     }
   };
 
-  const isFormMonthly = formData.frequency ? formData.frequency === 'MONTHLY' : formData.code.toUpperCase().startsWith('MONTHLY');
+  const isFormMonthly = formData.frequency === 'MONTHLY';
   const unitShort = isFormMonthly ? 'Mo' : 'Wk';
   const unitPlural = isFormMonthly ? 'Months' : 'Weeks';
 
@@ -263,7 +245,7 @@ export const LoanTiers: React.FC = () => {
     if (statusFilter === 'ACTIVE' && t.isActive === false) return false;
     if (statusFilter === 'INACTIVE' && t.isActive !== false) return false;
     if (filterTab === 'ALL') return true;
-    const isTierMonthly = t.frequency ? t.frequency === 'MONTHLY' : t.code.startsWith('MONTHLY');
+    const isTierMonthly = t.frequency === 'MONTHLY';
     if (filterTab === 'WEEKLY') return !isTierMonthly && t.category !== 'SPECIAL';
     if (filterTab === 'MONTHLY') return isTierMonthly;
     if (filterTab === 'SPECIAL') return t.category === 'SPECIAL';
@@ -302,9 +284,9 @@ export const LoanTiers: React.FC = () => {
             <button
               type="button"
               onClick={handleOpenCreate}
-              className="px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+              className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer shadow-md shadow-emerald-950/20"
             >
-              <Plus className="w-4 h-4 text-amber-400" />
+              <Plus className="w-4 h-4 text-[#ecc26a]" />
               <span>Add Loan Tier</span>
             </button>
           </div>
@@ -348,7 +330,7 @@ export const LoanTiers: React.FC = () => {
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                 statusFilter === st.id
                   ? st.id === 'INACTIVE'
-                    ? 'bg-stone-800 text-stone-100 shadow-xs'
+                    ? 'bg-[#173122] text-white border border-[#244733] shadow-xs'
                     : 'bg-emerald-700 text-white shadow-xs'
                   : 'bg-white text-stone-600 border border-[#cde0d3] hover:bg-[#edf5ef]'
               }`}
@@ -369,12 +351,12 @@ export const LoanTiers: React.FC = () => {
           <table className="w-full min-w-[920px] xl:min-w-0 xl:table-fixed text-left text-xs">
             <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
               <tr>
-                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[22%] !px-2.5" />
+                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[21%] !px-2.5" />
                 <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
                 <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
                 <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[7%] !px-2" />
                 <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
-                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[9%] !px-2" />
+                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
                 <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
                 <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[7%] !px-2" />
                 <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
@@ -405,7 +387,7 @@ export const LoanTiers: React.FC = () => {
                 sortedTiers.map(tier => {
                   const isExpanded = expandedTierId === tier._id;
                   const intPercent = tier.principal > 0 ? ((tier.interestAmount / tier.principal) * 100).toFixed(1) : '0';
-                  const isTierMonthly = tier.frequency === 'MONTHLY' || tier.code.startsWith('MONTHLY');
+                  const isTierMonthly = tier.frequency === 'MONTHLY';
                   const tUnit = isTierMonthly ? 'Month' : 'Week';
                   const tPlural = isTierMonthly ? 'Months' : 'Weeks';
                   const tShort = isTierMonthly ? 'Mo' : 'Wk';
@@ -441,25 +423,25 @@ export const LoanTiers: React.FC = () => {
                           {tier.tenureWeeks} {tPlural}
                         </td>
                         <td className="px-2 py-3 font-black text-stone-900 whitespace-nowrap">
-                          ₹{tier.principal.toLocaleString('en-IN')}
+                          ₹{(tier.principal ?? 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-2 py-3 whitespace-nowrap">
                           <div className="leading-tight">
-                            <span className="font-bold text-amber-900 block">₹{tier.interestAmount.toLocaleString('en-IN')}</span>
+                            <span className="font-bold text-[#164b29] dark:!text-[#ecc26a] block">₹{(tier.interestAmount ?? 0).toLocaleString('en-IN')}</span>
                             <span className="text-[10px] text-stone-500 font-medium">({intPercent}%)</span>
                           </div>
                         </td>
                         <td className="px-2 py-3 font-bold text-stone-700 whitespace-nowrap">
-                          ₹{tier.docCharges.toLocaleString('en-IN')}
+                          ₹{(tier.docCharges ?? 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-2 py-3 font-bold text-emerald-700 whitespace-nowrap">
-                          ₹{tier.savingsAmount.toLocaleString('en-IN')}
+                          ₹{(tier.savingsAmount ?? 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-2 py-3 font-black text-[#164b29] text-xs whitespace-nowrap">
-                          ₹{tier.totalPayable.toLocaleString('en-IN')}
+                          ₹{(tier.totalPayable ?? 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-2 py-3 whitespace-nowrap">
-                          {tier.isActive ? (
+                          {tier.isActive !== false ? (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
                               Active ✓
                             </span>
@@ -492,15 +474,16 @@ export const LoanTiers: React.FC = () => {
                               </button>
                             )}
 
-                            {canDelete && !DEFAULT_TIER_CODES.has(tier.code) && (
+                            {canDelete && (
                               <button
                                 type="button"
+                                disabled={deleteMutation.isPending}
                                 onClick={() => {
                                   if (confirm(`Delete custom tier ${tier.name}?`)) {
                                     deleteMutation.mutate(tier._id);
                                   }
                                 }}
-                                className="p-1.5 bg-white border border-[#cde0d3] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs"
+                                className="p-1.5 bg-white border border-[#cde0d3] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs disabled:opacity-50"
                                 title="Delete Tier"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -540,9 +523,15 @@ export const LoanTiers: React.FC = () => {
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-[#dcebe0]">
-                                  {tier.slabs?.map((slab, idx) => {
-                                    const durationCount = slab.toWeek - slab.fromWeek + 1;
-                                    const subtotal = durationCount * slab.total;
+                                  {(tier.slabs || []).length === 0 ? (
+                                    <tr>
+                                      <td colSpan={7} className="px-4 py-4 text-center text-stone-500">
+                                        No slabs configured for this tier.
+                                      </td>
+                                    </tr>
+                                  ) : tier.slabs?.map((slab, idx) => {
+                                    const durationCount = Math.max(1, slab.toWeek - slab.fromWeek + 1);
+                                    const subtotal = durationCount * (slab.total || 0);
 
                                     return (
                                       <tr key={idx} className="hover:bg-[#edf5ef] transition font-medium">
@@ -555,16 +544,16 @@ export const LoanTiers: React.FC = () => {
                                           {durationCount} {durationCount === 1 ? tUnit : tPlural}
                                         </td>
                                         <td className="px-4 py-2.5 font-bold text-stone-800">
-                                          ₹{slab.principal.toLocaleString('en-IN')}
+                                          ₹{(slab.principal ?? 0).toLocaleString('en-IN')}
                                         </td>
                                         <td className="px-4 py-2.5 font-bold text-amber-900">
-                                          ₹{slab.interest.toLocaleString('en-IN')}
+                                          ₹{(slab.interest ?? 0).toLocaleString('en-IN')}
                                         </td>
                                         <td className="px-4 py-2.5 font-bold text-emerald-700">
-                                          ₹{slab.savings.toLocaleString('en-IN')}
+                                          ₹{(slab.savings ?? 0).toLocaleString('en-IN')}
                                         </td>
                                         <td className="px-4 py-2.5 font-black text-stone-950">
-                                          ₹{slab.total.toLocaleString('en-IN')}
+                                          ₹{(slab.total ?? 0).toLocaleString('en-IN')}
                                         </td>
                                         <td className="px-4 py-2.5 text-right font-black text-[#164b29]">
                                           ₹{subtotal.toLocaleString('en-IN')}
@@ -578,12 +567,12 @@ export const LoanTiers: React.FC = () => {
                                     <td className="px-4 py-2.5" colSpan={2}>
                                       TOTALS ({tier.tenureWeeks} {tPlural.toUpperCase()})
                                     </td>
-                                    <td className="px-4 py-2.5">₹{tier.principal.toLocaleString('en-IN')}</td>
-                                    <td className="px-4 py-2.5 text-amber-900">₹{tier.interestAmount.toLocaleString('en-IN')}</td>
-                                    <td className="px-4 py-2.5 text-emerald-800">₹{tier.savingsAmount.toLocaleString('en-IN')}</td>
+                                    <td className="px-4 py-2.5">₹{(tier.principal ?? 0).toLocaleString('en-IN')}</td>
+                                    <td className="px-4 py-2.5"><span className="text-amber-900 dark:!text-[#ecc26a]">₹{(tier.interestAmount ?? 0).toLocaleString('en-IN')}</span></td>
+                                    <td className="px-4 py-2.5"><span className="text-emerald-800 dark:!text-emerald-300">₹{(tier.savingsAmount ?? 0).toLocaleString('en-IN')}</span></td>
                                     <td className="px-4 py-2.5">-</td>
-                                    <td className="px-4 py-2.5 text-right text-emerald-900">
-                                      ₹{tier.totalPayable.toLocaleString('en-IN')}
+                                    <td className="px-4 py-2.5 text-right">
+                                      <span className="text-emerald-900 dark:!text-emerald-300">₹{(tier.totalPayable ?? 0).toLocaleString('en-IN')}</span>
                                     </td>
                                   </tr>
                                 </tfoot>
@@ -641,7 +630,7 @@ export const LoanTiers: React.FC = () => {
                     value={formData.code}
                     onChange={e => setFormData({ ...formData, code: e.target.value.toUpperCase() })}
                     required
-                    placeholder="e.g. TIER_30K_40W_BIZ"
+                    placeholder="e.g. VIGO_10K_17W"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-mono font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -688,8 +677,8 @@ export const LoanTiers: React.FC = () => {
                     value={formData.principal}
                     onChange={e => setFormData({ ...formData, principal: Number(e.target.value) })}
                     required
-                    min={1000}
-                    step={1000}
+                    min={1}
+                    step={1}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
                   />
                 </div>
@@ -701,7 +690,7 @@ export const LoanTiers: React.FC = () => {
                     value={formData.docCharges}
                     onChange={e => setFormData({ ...formData, docCharges: Number(e.target.value) })}
                     min={0}
-                    step={100}
+                    step={1}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
                   />
                 </div>
@@ -743,7 +732,7 @@ export const LoanTiers: React.FC = () => {
                   {formData.slabs.map((slab, idx) => (
                     <div 
                       key={idx} 
-                      className="grid grid-cols-7 gap-2 p-2.5 bg-[#edf5ef] rounded-xl border border-[#cde0d3] items-center text-xs"
+                      className="grid grid-cols-2 sm:grid-cols-7 gap-2 p-2.5 bg-[#edf5ef] rounded-xl border border-[#cde0d3] items-center text-xs"
                     >
                       <div className="col-span-1">
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">From {unitShort}</span>
@@ -829,7 +818,7 @@ export const LoanTiers: React.FC = () => {
                     <span>
                       Tenure: <strong>{calcTenure} {unitPlural}</strong> &bull; Total Principal Sum:{' '}
                       <strong>₹{calcPrincipalSum.toLocaleString('en-IN')}</strong>{' '}
-                      {isPrincipalMatched ? '✓ Matches' : `⚠️ Mismatch (Expected ₹${formData.principal})`}
+                      {isPrincipalMatched ? '✓ Matches' : `⚠️ Mismatch (Expected ₹${(formData.principal ?? 0).toLocaleString('en-IN')})`}
                     </span>
                   </div>
 
@@ -853,7 +842,7 @@ export const LoanTiers: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateMutation.isPending || createMutation.isPending}
-                  className="px-5 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold transition cursor-pointer shadow-xs"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold transition cursor-pointer shadow-md shadow-emerald-950/20"
                 >
                   {updateMutation.isPending || createMutation.isPending ? 'Saving...' : 'Save Tier Changes'}
                 </button>

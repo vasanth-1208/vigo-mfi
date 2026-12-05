@@ -31,26 +31,25 @@ import { useBranch } from '../context/BranchContext';
 import { useAuth } from '../context/AuthContext';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { ShowFilterBar } from '../components/ShowFilterBar';
+import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
   <>
     {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
       <tr key={rowIdx} className="border-b border-[#dcebe0]/70 dark:border-emerald-900/20 animate-pulse">
-        <td colSpan={7} className="px-4 py-3.5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="h-3.5 w-16 bg-stone-300 dark:bg-stone-700 rounded-md" />
-            <div className="space-y-1 flex-1 max-w-xs">
-              <div className="h-3.5 w-32 bg-stone-300 dark:bg-stone-700 rounded-md" />
-              <div className="h-2.5 w-24 bg-stone-200 dark:bg-stone-800 rounded" />
-            </div>
-            <div className="h-6 w-24 bg-emerald-500/10 rounded-lg" />
-            <div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md hidden md:block" />
-            <div className="h-3.5 w-20 bg-stone-200 dark:bg-stone-800 rounded-md hidden md:block" />
-            <div className="h-6 w-20 bg-amber-500/20 rounded-full" />
-            <div className="h-4 w-16 bg-stone-300 dark:bg-stone-700 rounded-md" />
-            <div className="h-7 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg" />
+        <td className="pl-3 pr-2 py-3.5"><div className="h-3.5 w-20 bg-stone-300 dark:bg-stone-700 rounded-md" /></td>
+        <td className="px-2 py-3.5">
+          <div className="space-y-1">
+            <div className="h-3.5 w-28 bg-stone-300 dark:bg-stone-700 rounded-md" />
+            <div className="h-2.5 w-20 bg-stone-200 dark:bg-stone-800 rounded" />
           </div>
         </td>
+        <td className="px-2 py-3.5"><div className="h-6 w-24 bg-emerald-500/10 rounded-lg" /></td>
+        <td className="px-2 py-3.5"><div className="h-3.5 w-20 bg-stone-200 dark:bg-stone-800 rounded-md" /></td>
+        <td className="px-2 py-3.5"><div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md" /></td>
+        <td className="px-2 py-3.5"><div className="h-6 w-20 bg-amber-500/20 rounded-full" /></td>
+        <td className="pl-2 pr-3 py-3.5 text-right"><div className="h-7 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg ml-auto" /></td>
       </tr>
     ))}
   </>
@@ -66,7 +65,6 @@ export const Customers: React.FC = () => {
   // Filters & Pagination State
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
-  const [area, setArea] = useState('');
   const [staffFilter, setStaffFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('id_asc');
@@ -168,13 +166,12 @@ export const Customers: React.FC = () => {
     staleTime: 5 * 60 * 1000
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['customers', selectedBranchId, debouncedSearch, area, page, pageSize, sortBy, statusFilter, staffFilter],
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['customers', selectedBranchId, debouncedSearch, page, pageSize, sortBy, statusFilter, staffFilter],
     queryFn: () =>
       api.getCustomers({
         branchId: selectedBranchId,
         search: debouncedSearch,
-        area,
         status: statusFilter !== 'ALL' ? statusFilter : undefined,
         staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
         page,
@@ -199,6 +196,7 @@ export const Customers: React.FC = () => {
   const handleSearchChange = (val: string) => {
     setSearch(val);
     setCustSortCol('');
+    setSortBy('id_asc');
     setPage(1);
   };
 
@@ -220,7 +218,12 @@ export const Customers: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateCustomer(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
+      queryClient.invalidateQueries({ queryKey: ['customersList'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
       setEditingCustomer(null);
+      setEditDuplicateWarning(null);
       setEditFormError('');
     },
     onError: (err: any) => {
@@ -257,6 +260,7 @@ export const Customers: React.FC = () => {
       notes: c.notes || ''
     });
     setEditFormError('');
+    setEditDuplicateWarning(null);
   };
 
   const handleEditSubmit = (e: React.FormEvent) => {
@@ -317,6 +321,14 @@ export const Customers: React.FC = () => {
       setPage(1);
       return;
     }
+    if (col === 'customerId' || col === 'name') {
+      const nextDir = custSortCol === col && custSortDir === 'asc' ? 'desc' : 'asc';
+      setCustSortCol(col);
+      setCustSortDir(nextDir);
+      setSortBy(col === 'customerId' ? (nextDir === 'asc' ? 'id_asc' : 'id_desc') : (nextDir === 'asc' ? 'name_asc' : 'name_desc'));
+      setPage(1);
+      return;
+    }
     if (custSortCol === col) {
       setCustSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
     } else {
@@ -327,39 +339,12 @@ export const Customers: React.FC = () => {
 
   const getCustomerNumericId = (id?: string) => parseInt((id || '').replace(/\D/g, ''), 10) || 0;
 
-  const getLoanStatusRank = (c: any, dir: 'asc' | 'desc') => {
-    const st = c.loan?.status;
-    const isActive = st === 'ACTIVE' || st === 'OVERDUE' || st === 'LIVE_OD' || st === 'CLOSED_OD' || st === 'BAD_DEBT';
-    const isClosed = Boolean(c.loan) && !isActive;
-    if (dir === 'asc') {
-      if (isActive) return 0;
-      if (isClosed) return 1;
-      return 2;
-    }
-    if (isClosed) return 0;
-    if (isActive) return 1;
-    return 2;
-  };
-
   const sortedCustomers = useMemo(() => {
-    if (!custSortCol) return customers;
+    if (!custSortCol || custSortCol === 'loan' || custSortCol === 'customerId' || custSortCol === 'name') return customers;
     return [...customers].sort((a: any, b: any) => {
-      if (custSortCol === 'customerId') {
-        const numA = getCustomerNumericId(a.customerId);
-        const numB = getCustomerNumericId(b.customerId);
-        return custSortDir === 'asc' ? numA - numB : numB - numA;
-      }
-      if (custSortCol === 'loan') {
-        const rankDiff = getLoanStatusRank(a, custSortDir) - getLoanStatusRank(b, custSortDir);
-        if (rankDiff !== 0) return rankDiff;
-        return getCustomerNumericId(a.customerId) - getCustomerNumericId(b.customerId);
-      }
       let valA = '';
       let valB = '';
-      if (custSortCol === 'name') {
-        valA = a.name || '';
-        valB = b.name || '';
-      } else if (custSortCol === 'phone') {
+      if (custSortCol === 'phone') {
         valA = a.phone || '';
         valB = b.phone || '';
       } else if (custSortCol === 'nomineePhone') {
@@ -373,7 +358,8 @@ export const Customers: React.FC = () => {
         valB = b.activeGroupId?.name || '';
       }
       const cmp = valA.localeCompare(valB);
-      return custSortDir === 'asc' ? cmp : -cmp;
+      if (cmp !== 0) return custSortDir === 'asc' ? cmp : -cmp;
+      return getCustomerNumericId(a.customerId) - getCustomerNumericId(b.customerId);
     });
   }, [customers, custSortCol, custSortDir]);
 
@@ -431,8 +417,8 @@ export const Customers: React.FC = () => {
             </div>
             <div>
               <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Borrowers</p>
-              <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeBorrowersCount ?? counts.activeLoansCount ?? 0).toLocaleString()}</p>
-              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">{(counts.activeLoansCount ?? 0).toLocaleString()} Active Loan Cycles</p>
+              <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeBorrowersCount ?? counts.activeLoansCount ?? 0).toLocaleString('en-IN')}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">{(counts.activeLoansCount ?? 0).toLocaleString('en-IN')} Active Loan Cycles</p>
             </div>
           </div>
 
@@ -441,9 +427,9 @@ export const Customers: React.FC = () => {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-300">Settled / Closed</p>
-              <p className="text-xl font-black text-amber-900 dark:text-amber-400 mt-0.5">{(counts.closedBorrowersCount ?? 0).toLocaleString()}</p>
-              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Ready for New Reloan • {(counts.closedLoansCount ?? 0).toLocaleString()} closed loans</p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#164b29] dark:text-amber-300">Settled / Closed</p>
+              <p className="text-xl font-black text-[#1f6337] dark:text-amber-400 mt-0.5">{(counts.closedBorrowersCount ?? 0).toLocaleString('en-IN')}</p>
+              <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Ready for New Reloan • {(counts.closedLoansCount ?? 0).toLocaleString('en-IN')} closed loans</p>
             </div>
           </div>
 
@@ -530,7 +516,7 @@ export const Customers: React.FC = () => {
       {/* Table */}
       <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] md:min-w-0 md:table-fixed text-left text-[11px]">
+          <table className="w-full min-w-[820px] xl:min-w-0 xl:table-fixed text-left text-[11px]">
             <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wide border-b border-[#cde0d3]">
               <tr>
                 <th className="w-[13%] pl-3 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('customerId')}>
@@ -654,10 +640,27 @@ export const Customers: React.FC = () => {
                     <td className="px-2 py-2.5 text-stone-800 whitespace-normal break-words">
                       {c.activeGroupId ? (
                         <div>
-                          <span className="font-bold text-stone-900 block leading-snug">{c.activeGroupId.name}</span>
-                          <span className="text-[10px] text-amber-800 font-bold uppercase">
-                            {c.activeGroupId.collectionDay}
-                          </span>
+                          <Link
+                            to={`/groups/${c.activeGroupId._id}`}
+                            className="font-bold text-stone-900 hover:text-[#1f6337] dark:hover:text-[#ecc26a] block leading-snug transition"
+                          >
+                            {c.activeGroupId.name}
+                          </Link>
+                          <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                            {Number(c.activeGroupId.groupCode) >= 9000 && (
+                              <span className="px-1 py-0.2 rounded text-[9px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:!text-indigo-200">
+                                BL
+                              </span>
+                            )}
+                            <span className="text-[10px] text-[#1f6337] dark:text-[#ecc26a] font-bold uppercase">
+                              {c.activeGroupId.collectionDay}
+                            </span>
+                            {formatMonthlyScheduleLabel(c.activeGroupId) && (
+                              <span className="text-[9px] font-bold text-indigo-700 dark:!text-indigo-300">
+                                • {formatMonthlyScheduleLabel(c.activeGroupId)}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ) : (
                         <span className="text-stone-400 italic text-[11px]">Unassigned</span>
@@ -665,48 +668,55 @@ export const Customers: React.FC = () => {
                     </td>
                     <td className="px-2 py-2.5">
                       {c.loan ? (
-                        c.loan.status === 'ACTIVE' || c.loan.status === 'LIVE_OD' || c.loan.status === 'CLOSED_OD' || c.loan.status === 'BAD_DEBT' ? (
+                        ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(c.loan.status) ? (
                           <div className="space-y-0.5">
                             <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              c.loan.status === 'CLOSED_OD'
-                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              c.loan.status === 'CLOSED_OD' || c.loan.status === 'OVERDUE'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300 dark:text-rose-300'
                                 : c.loan.status === 'LIVE_OD'
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                ? 'bg-amber-100 text-amber-900 border-amber-300 dark:text-amber-300'
                                 : c.loan.status === 'BAD_DEBT'
-                                ? 'bg-purple-100 text-purple-900 border-purple-300'
-                                : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                ? 'bg-purple-100 text-purple-900 border-purple-300 dark:text-purple-300'
+                                : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:text-emerald-300'
                             }`}>
                               {c.loan.status === 'ACTIVE' ? (
                                 <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600" />
                               ) : (
                                 <AlertCircle className={`w-2.5 h-2.5 ${
-                                  c.loan.status === 'CLOSED_OD' ? 'text-rose-600' :
+                                  c.loan.status === 'CLOSED_OD' || c.loan.status === 'OVERDUE' ? 'text-rose-600' :
                                   c.loan.status === 'BAD_DEBT' ? 'text-purple-700' : 'text-amber-700'
                                 }`} />
                               )}
-                              <span>
-                                {c.loan.status === 'ACTIVE' ? 'ACTIVE LOAN' :
-                                 c.loan.status === 'LIVE_OD' ? 'PENDING' :
-                                 c.loan.status === 'CLOSED_OD' ? 'OVERDUE' : 'BAD_DEBT'}
+                              <span className={
+                                c.loan.status === 'CLOSED_OD' || c.loan.status === 'OVERDUE' ? 'text-rose-800 dark:!text-rose-300' :
+                                c.loan.status === 'LIVE_OD' ? 'text-amber-900 dark:!text-amber-300' :
+                                c.loan.status === 'BAD_DEBT' ? 'text-purple-900 dark:!text-purple-300' :
+                                'text-emerald-800 dark:!text-emerald-300'
+                              }>
+                                {c.loan.status === 'ACTIVE' ? 'ACTIVE LOAN' : formatLoanStatusLabel(c.loan.status)}
                               </span>
                             </span>
                             <div className="font-mono text-[10px] text-stone-700">
-                              <span className="font-bold text-stone-900">₹{(c.loan.outstandingTotal ?? 0).toLocaleString()}</span>
-                              <span className="text-stone-400"> / ₹{((c.loan.totalPayable || c.loan.totalReceivable) ?? c.loan.principal ?? 0).toLocaleString()}</span>
+                              <span className="font-bold text-stone-900">₹{(c.loan.outstandingTotal ?? 0).toLocaleString('en-IN')}</span>
+                              <span className="text-stone-400"> / ₹{((c.loan.totalPayable || c.loan.totalReceivable) ?? c.loan.principal ?? 0).toLocaleString('en-IN')}</span>
                             </div>
                           </div>
-                        ) : (
+                        ) : c.loan.status === 'CLOSED' || c.loan.status === 'SETTLED' ? (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-stone-200 text-stone-800 border border-stone-300">
                               <ShieldCheck className="w-2.5 h-2.5 text-stone-600" />
-                              <span>{c.loan.status === 'CLOSED' ? 'CLOSED' : c.loan.status === 'SETTLED' ? 'SETTLED' : c.loan.status}</span>
+                              <span className="text-stone-800 dark:!text-stone-100">{formatLoanStatusLabel(c.loan.status)}</span>
                             </span>
                             <p className="text-[10px] text-stone-500 font-medium">Eligible for Reloan</p>
                           </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-300">
+                            <span className="text-sky-900 dark:!text-sky-200">{formatLoanStatusLabel(c.loan.status)}</span>
+                          </span>
                         )
                       ) : (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-300">
-                          <span>NO ACTIVE LOAN</span>
+                          <span className="text-stone-600 dark:!text-stone-300">NO ACTIVE LOAN</span>
                         </span>
                       )}
                     </td>
@@ -735,7 +745,8 @@ export const Customers: React.FC = () => {
                         {getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canDelete && (
                           <button
                             onClick={() => handleDeleteCustomer(c)}
-                            className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
+                            disabled={deleteCustomerMutation.isPending}
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer disabled:opacity-50"
                             title="Delete Customer"
                           >
                             <Trash2 className="w-3 h-3 text-rose-600" />
@@ -746,6 +757,12 @@ export const Customers: React.FC = () => {
                     </td>
                   </tr>
                 ))
+              ) : isError ? (
+                <tr>
+                  <td colSpan={7} className="text-center py-12 text-rose-600 font-bold">
+                    {(error as any)?.message || 'Failed to load customers. Please refresh or check your connection.'}
+                  </td>
+                </tr>
               ) : (
                 <tr>
                   <td colSpan={7} className="text-center py-12 text-stone-400 font-medium">
@@ -823,8 +840,8 @@ export const Customers: React.FC = () => {
 
       {/* New Customer Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
-          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="border-b border-[#cde0d3] pb-3">
               <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                 <Users className="w-5 h-5 text-amber-700" />
@@ -981,7 +998,11 @@ export const Customers: React.FC = () => {
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
                 <button
                   type="button"
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={() => {
+                    setIsModalOpen(false);
+                    setFormError('');
+                    setDuplicateWarning(null);
+                  }}
                   className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
                 >
                   Cancel
@@ -1014,8 +1035,12 @@ export const Customers: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setEditingCustomer(null)}
-                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition"
+                onClick={() => {
+                  setEditingCustomer(null);
+                  setEditDuplicateWarning(null);
+                  setEditFormError('');
+                }}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1153,6 +1178,7 @@ export const Customers: React.FC = () => {
                     <label className="block font-bold text-stone-800 mb-1">Aadhaar Card #</label>
                     <input
                       type="text"
+                      maxLength={14}
                       value={editFormData.aadharNumber}
                       onChange={(e) => {
                         setEditFormData({ ...editFormData, aadharNumber: e.target.value });
@@ -1179,6 +1205,7 @@ export const Customers: React.FC = () => {
                     <label className="block font-bold text-stone-800 mb-1">PAN Card #</label>
                     <input
                       type="text"
+                      maxLength={10}
                       value={editFormData.panNumber}
                       onChange={(e) => {
                         setEditFormData({ ...editFormData, panNumber: e.target.value.toUpperCase() });

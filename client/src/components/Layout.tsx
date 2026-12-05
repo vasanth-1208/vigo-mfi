@@ -89,7 +89,7 @@ export const Layout: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen bg-[#f6faf7] dark:bg-[#0b1710] text-[#102418] dark:text-emerald-50 overflow-hidden font-sans transition-colors duration-200">
+    <div className="flex h-dvh bg-[#f6faf7] dark:bg-[#0b1710] text-[#102418] dark:text-emerald-50 overflow-hidden font-sans transition-colors duration-200">
       <Sidebar />
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
         <Navbar />
@@ -106,14 +106,14 @@ export const Layout: React.FC = () => {
               className="flex items-center justify-center transition-all duration-150 overflow-hidden"
               style={{ height: isRefreshing ? 48 : pullDistance }}
             >
-              <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#112419] text-[#ecc26a] border border-emerald-700/60 shadow-lg text-xs font-bold animate-in fade-in zoom-in-95">
+              <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white dark:bg-[#112419] text-[#164b29] dark:text-[#ecc26a] border border-[#cde0d3] dark:border-emerald-700/60 shadow-lg text-xs font-bold animate-in fade-in zoom-in-95">
                 <RefreshCw
-                  className={`w-3.5 h-3.5 text-[#ecc26a] ${isRefreshing ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a] ${isRefreshing ? 'animate-spin' : ''}`}
                   style={{
                     transform: isRefreshing ? undefined : `rotate(${pullDistance * 4}deg)`
                   }}
                 />
-                <span className="text-emerald-50">
+                <span className="text-[#102418] dark:text-emerald-50">
                   {isRefreshing
                     ? 'Refreshing data...'
                     : pullDistance >= 55

@@ -48,6 +48,7 @@ const ALL_NAV_ITEMS: Record<string, NavItemConfig> = {
   'bad-debts': { key: 'bad-debts', path: '/bad-debts', label: 'Bad Debts', icon: AlertTriangle },
   'loan-tiers': { key: 'loan-tiers', path: '/loan-tiers', label: 'Loan Tiers', icon: Sliders },
   'master-data': { key: 'master-data', path: '/master-data', label: 'Master Data', icon: Database },
+  logs: { key: 'logs', path: '/logs', label: 'Audit Logs', icon: ClipboardList },
   branches: { key: 'branches', path: '/branches', label: 'Branches', icon: Building2 },
   staff: { key: 'staff', path: '/staff', label: 'Staff', icon: UserCheck }
 };
@@ -102,7 +103,7 @@ export const MobileBottomNav: React.FC = () => {
   }, [user, priorityOrder, selectedBranchId]);
 
   const baseTabClass =
-    'flex flex-col items-center justify-center flex-1 py-1 px-1 rounded-xl text-[10px] font-bold transition select-none cursor-pointer';
+    'flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-1 rounded-xl text-[10px] font-bold transition select-none cursor-pointer';
 
   const getTabClass = (path: string) => {
     const isActive = location.pathname === path || (path !== '/' && location.pathname.startsWith(path));
@@ -123,7 +124,7 @@ export const MobileBottomNav: React.FC = () => {
         return (
           <NavLink key={item.key} to={item.path} className={getTabClass(item.path)}>
             <IconComponent className="w-5 h-5 mb-0.5 shrink-0" />
-            <span className="truncate max-w-[64px] text-center font-bold">{item.label}</span>
+            <span className="truncate max-w-full px-0.5 text-center font-bold">{item.label}</span>
           </NavLink>
         );
       })}
@@ -132,6 +133,7 @@ export const MobileBottomNav: React.FC = () => {
       <button
         type="button"
         onClick={toggleMobile}
+        aria-label="Open full navigation menu"
         className={`${baseTabClass} text-emerald-100/75 hover:text-[#ecc26a] hover:bg-[#173122]`}
         title="Open Full Menu"
       >

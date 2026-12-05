@@ -76,6 +76,11 @@ interface DateRangeConfirmBarProps {
 
 const isIsoDateValid = (val: string) => /^\d{4}-\d{2}-\d{2}$/.test(val);
 
+const formatSignedInr = (val: number | undefined | null) => {
+  const num = Math.round(val || 0);
+  return `${num < 0 ? '-' : ''}₹${Math.abs(num).toLocaleString('en-IN')}`;
+};
+
 const DateRangeConfirmBar: React.FC<DateRangeConfirmBarProps> = ({
   startDate,
   endDate,
@@ -101,7 +106,14 @@ const DateRangeConfirmBar: React.FC<DateRangeConfirmBarProps> = ({
   };
 
   return (
-    <div className="flex items-center gap-2 flex-wrap">
+    <div
+      className="flex items-center gap-2 flex-wrap"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          commitIfValid();
+        }
+      }}
+    >
       <span className="text-xs font-bold text-stone-700">{fromLabel}</span>
       <input
         type="date"
@@ -185,7 +197,12 @@ export const Reports: React.FC = () => {
 
   const handleTabChange = (tab: ReportTab) => {
     setActiveTab(tab);
-    const searchStr = searchParams.toString();
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('tab');
+    if (tab !== 'DAILY') {
+      nextParams.delete('date');
+    }
+    const searchStr = nextParams.toString();
     navigate(`${tabToPath[tab]}${searchStr ? `?${searchStr}` : ''}`);
   };
   const [isDateRangeMode, setIsDateRangeMode] = useState<boolean>(false);
@@ -267,8 +284,13 @@ export const Reports: React.FC = () => {
         }
       }
 
+      const headers: Record<string, string> = {
+        'X-Branch-Id': selectedBranchId || 'ALL'
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
       const res = await fetch(`${API_BASE}/reports/${endpoint}?${searchParams.toString()}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+        headers
       });
 
       if (!res.ok) {
@@ -713,7 +735,7 @@ export const Reports: React.FC = () => {
             </div>
 
             <button
-              onClick={() => handleExport('weekly/export')}
+              onClick={() => handleExport('weekly/export', {}, 'weekly_report')}
               disabled={exportLoading === 'weekly/export'}
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
@@ -1014,7 +1036,13 @@ export const Reports: React.FC = () => {
                 onChange={(e) => setSelectedYear(Number(e.target.value))}
                 className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
               >
-                {[2025, 2026, 2027].map((y) => (
+                {Array.from(new Set([
+                  new Date().getFullYear() - 2,
+                  new Date().getFullYear() - 1,
+                  new Date().getFullYear(),
+                  new Date().getFullYear() + 1,
+                  selectedYear
+                ])).sort((a, b) => a - b).map((y) => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>
@@ -1337,7 +1365,7 @@ export const Reports: React.FC = () => {
                 collectionDay: pendingDayFilter !== 'ALL' ? pendingDayFilter : undefined,
                 startDate: pendingIsRangeMode ? pendingStartDate : undefined,
                 endDate: pendingIsRangeMode ? pendingEndDate : undefined
-              })}
+              }, 'pending_emi_report')}
               disabled={exportLoading === 'pending-emi/export'}
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
             >
@@ -1469,7 +1497,13 @@ export const Reports: React.FC = () => {
       {activeTab === 'PROFIT_LOSS' && (() => {
         // Calculate filtered PnL rows
         const filteredPnlRows = (plData?.pnlRows || []).filter((row: any) => {
-          if (plDayFilter !== 'ALL' && row.collectionDay !== plDayFilter) return false;
+          if (plDayFilter !== 'ALL') {
+            if (plDayFilter === 'MONTHLY') {
+              if (row.collectionDay !== 'MONTHLY' && !isMonthlyLoan(row)) return false;
+            } else if (row.collectionDay !== plDayFilter) {
+              return false;
+            }
+          }
           if (plSearch.trim()) {
             const q = plSearch.toLowerCase();
             return (
@@ -1785,11 +1819,11 @@ export const Reports: React.FC = () => {
                   <div className="glass-card p-4 rounded-2xl">
                     <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Net Operating Profit</p>
                     <p className={`text-xl font-black mt-0.5 ${(plData?.netProfit || 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                      ₹{(plData?.netProfit || 0).toLocaleString('en-IN')}
+                      {formatSignedInr(plData?.netProfit)}
                     </p>
                     <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold">
                       {(plData?.summary?.badDebtCount || 0) > 0
-                        ? `After Bad Debt (${plData.summary.badDebtCount}): ₹${(plData.summary.netProfitAfterBadDebt || 0).toLocaleString('en-IN')}`
+                        ? `After Bad Debt (${plData.summary.badDebtCount}): ${formatSignedInr(plData.summary.netProfitAfterBadDebt)}`
                         : 'Surplus after all overheads'}
                     </span>
                   </div>
@@ -1885,6 +1919,7 @@ export const Reports: React.FC = () => {
                           <option value="FRIDAY">FRIDAY</option>
                           <option value="SATURDAY">SATURDAY</option>
                           <option value="SUNDAY">SUNDAY</option>
+                          <option value="MONTHLY">MONTHLY</option>
                         </select>
                       </div>
 
@@ -1932,7 +1967,7 @@ export const Reports: React.FC = () => {
                   {/* Full Ledger Table with 2-Row Header */}
                   <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#173122] text-[#164b29] font-bold uppercase tracking-wider sticky top-0 z-20 shadow-xs">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#173122] text-[#164b29] dark:text-stone-100 font-bold uppercase tracking-wider sticky top-0 z-20 shadow-xs">
                         {/* Row 1 Headers */}
                         <tr className="border-b border-[#dcebe0]">
                           <th className="px-3 py-2 border-r border-[#dcebe0] sticky left-0 bg-[#f2f8f4] dark:bg-[#173122] z-30" rowSpan={2}>
@@ -2083,7 +2118,7 @@ export const Reports: React.FC = () => {
                         </tr>
 
                         {/* Row 2 Subheaders */}
-                        <tr className="text-[10px] text-stone-600 bg-[#edf5ef] dark:bg-[#163322] border-b border-[#cde0d3]">
+                        <tr className="text-[10px] text-stone-600 dark:text-stone-300 bg-[#edf5ef] dark:bg-[#163322] border-b border-[#cde0d3]">
                           {displayedWeeks.map(w => (
                             <React.Fragment key={`h2-w-${w}`}>
                               {([
@@ -2144,11 +2179,13 @@ export const Reports: React.FC = () => {
                         ) : (
                           visiblePnlRows.map((row: any, idx: number) => (
                             <tr key={row.loanId || idx} className="group hover:bg-amber-50/40 dark:hover:bg-[#173122] transition">
-                              <td className="px-3 py-2 text-stone-500 border-r border-[#dcebe0] sticky left-0 bg-white dark:bg-[#112419] group-hover:bg-amber-50 dark:group-hover:bg-[#173122]">
-                                {pnlSortCol === 'sNo' && pnlSortDir === 'desc' ? row.sNo : (safePnlPage - 1) * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize) + idx + 1}
+                              <td className="px-3 py-2 text-stone-500 border-r border-[#dcebe0] sticky left-0 z-10 bg-white dark:bg-[#112419] group-hover:bg-amber-50 dark:group-hover:bg-[#173122]">
+                                <span className="text-stone-500 dark:!text-stone-400">
+                                  {pnlSortCol === 'sNo' && pnlSortDir === 'desc' ? row.sNo : (safePnlPage - 1) * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize) + idx + 1}
+                                </span>
                               </td>
-                              <td className="px-2 py-2 text-center border-r border-[#dcebe0] font-bold text-amber-900 dark:text-amber-300 font-sans">
-                                {row.groupCode ? `#${row.groupCode}` : '-'}
+                              <td className="px-2 py-2 text-center border-r border-[#dcebe0] font-bold font-sans">
+                                <span className="text-amber-900 dark:!text-amber-300">{row.groupCode ? `#${row.groupCode}` : '-'}</span>
                               </td>
                               <td className="px-3 py-2 font-bold font-sans text-stone-900 border-r border-[#dcebe0] whitespace-nowrap">
                                 {row.customerName}
@@ -2168,17 +2205,17 @@ export const Reports: React.FC = () => {
                                 const wk = row.weeks?.[w];
                                 return (
                                   <React.Fragment key={`cell-${row.loanId}-w${w}`}>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0] text-stone-600">
-                                      {wk?.p ? wk.p.toLocaleString('en-IN') : '-'}
+                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0]">
+                                      <span className="text-stone-600 dark:!text-stone-300">{wk?.p ? wk.p.toLocaleString('en-IN') : '-'}</span>
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0] text-amber-800 dark:text-amber-300">
-                                      {wk?.i ? wk.i.toLocaleString('en-IN') : '-'}
+                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0]">
+                                      <span className="text-amber-800 dark:!text-amber-300">{wk?.i ? wk.i.toLocaleString('en-IN') : '-'}</span>
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0] text-emerald-700 dark:text-emerald-400">
-                                      {wk?.s ? wk.s.toLocaleString('en-IN') : '-'}
+                                    <td className="px-1.5 py-2 text-right border-r border-[#dcebe0]">
+                                      <span className="text-emerald-700 dark:!text-emerald-400">{wk?.s ? wk.s.toLocaleString('en-IN') : '-'}</span>
                                     </td>
-                                    <td className="px-1.5 py-2 text-right border-r border-[#cde0d3] font-bold text-amber-950 dark:text-amber-200 bg-amber-50/30 dark:bg-amber-950/25">
-                                      {wk?.tot ? wk.tot.toLocaleString('en-IN') : '-'}
+                                    <td className="px-1.5 py-2 text-right border-r border-[#cde0d3] font-bold bg-amber-50/30 dark:bg-amber-950/25">
+                                      <span className="text-amber-950 dark:!text-amber-200">{wk?.tot ? wk.tot.toLocaleString('en-IN') : '-'}</span>
                                     </td>
                                   </React.Fragment>
                                 );
@@ -2194,17 +2231,17 @@ export const Reports: React.FC = () => {
                               <td className="px-2 py-2 text-right border-r border-[#dcebe0] text-stone-800 bg-emerald-50/20 dark:bg-emerald-950/20">
                                 ₹{(row.totalPrincipal || 0).toLocaleString('en-IN')}
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#dcebe0] text-amber-900 dark:text-amber-300 font-bold bg-emerald-50/20 dark:bg-emerald-950/20">
-                                ₹{(row.totalInterest || 0).toLocaleString('en-IN')}
+                              <td className="px-2 py-2 text-right border-r border-[#dcebe0] font-bold bg-emerald-50/20 dark:bg-emerald-950/20">
+                                <span className="text-amber-900 dark:!text-amber-300">₹{(row.totalInterest || 0).toLocaleString('en-IN')}</span>
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#dcebe0] text-emerald-800 dark:text-emerald-300 bg-emerald-50/20 dark:bg-emerald-950/20">
-                                ₹{(row.totalSavings || 0).toLocaleString('en-IN')}
+                              <td className="px-2 py-2 text-right border-r border-[#dcebe0] bg-emerald-50/20 dark:bg-emerald-950/20">
+                                <span className="text-emerald-800 dark:!text-emerald-300">₹{(row.totalSavings || 0).toLocaleString('en-IN')}</span>
                               </td>
-                              <td className="px-2 py-2 text-right border-r border-[#cde0d3] font-black text-emerald-950 dark:text-emerald-200 bg-emerald-100/60 dark:bg-emerald-950/45">
-                                ₹{(row.totalCollected || 0).toLocaleString('en-IN')}
+                              <td className="px-2 py-2 text-right border-r border-[#cde0d3] font-black bg-emerald-100/60 dark:bg-emerald-950/45">
+                                <span className="text-emerald-950 dark:!text-emerald-200">₹{(row.totalCollected || 0).toLocaleString('en-IN')}</span>
                               </td>
-                              <td className="px-3 py-2 text-right font-black text-amber-900 dark:text-amber-300 bg-amber-50/60 dark:bg-amber-950/35">
-                                ₹{(row.docCharge || 0).toLocaleString('en-IN')}
+                              <td className="px-3 py-2 text-right font-black bg-amber-50/60 dark:bg-amber-950/35">
+                                <span className="text-amber-900 dark:!text-amber-300">₹{(row.docCharge || 0).toLocaleString('en-IN')}</span>
                               </td>
                             </tr>
                           ))
@@ -2212,9 +2249,9 @@ export const Reports: React.FC = () => {
                       </tbody>
 
                       {/* Grand Totals Footer */}
-                      <tfoot className="sticky bottom-0 bg-[#edf5ef] dark:bg-[#173122] border-t-2 border-[#cde0d3] font-black text-[#164b29] text-xs shadow-md">
+                      <tfoot className="sticky bottom-0 bg-[#edf5ef] dark:bg-[#173122] border-t-2 border-[#cde0d3] font-black text-[#164b29] dark:text-stone-100 text-xs shadow-md">
                         <tr>
-                          <td colSpan={6} className="px-4 py-3 border-r border-[#cde0d3] uppercase tracking-wider text-right sticky left-0 bg-[#edf5ef] dark:bg-[#173122] z-20">
+                          <td colSpan={6} className="px-4 py-3 border-r border-[#cde0d3] uppercase tracking-wider text-right bg-[#edf5ef] dark:bg-[#173122]">
                             GRAND TOTAL ({filteredPnlRows.length} Loans):
                           </td>
 
@@ -2226,11 +2263,11 @@ export const Reports: React.FC = () => {
                                 <td className="px-1.5 py-3 text-right border-r border-[#dcebe0] text-[10px]">
                                   {s.p ? s.p.toLocaleString('en-IN') : '-'}
                                 </td>
-                                <td className="px-1.5 py-3 text-right border-r border-[#dcebe0] text-[10px] text-amber-800 dark:text-amber-300">
-                                  {s.i ? s.i.toLocaleString('en-IN') : '-'}
+                                <td className="px-1.5 py-3 text-right border-r border-[#dcebe0] text-[10px]">
+                                  <span className="text-amber-800 dark:!text-amber-300">{s.i ? s.i.toLocaleString('en-IN') : '-'}</span>
                                 </td>
-                                <td className="px-1.5 py-3 text-right border-r border-[#dcebe0] text-[10px] text-emerald-700 dark:text-emerald-400">
-                                  {s.s ? s.s.toLocaleString('en-IN') : '-'}
+                                <td className="px-1.5 py-3 text-right border-r border-[#dcebe0] text-[10px]">
+                                  <span className="text-emerald-700 dark:!text-emerald-400">{s.s ? s.s.toLocaleString('en-IN') : '-'}</span>
                                 </td>
                                 <td className="px-1.5 py-3 text-right border-r border-[#cde0d3] text-[10px] font-black bg-amber-100/60 dark:bg-amber-950/45">
                                   {s.tot ? s.tot.toLocaleString('en-IN') : '-'}
@@ -2249,17 +2286,17 @@ export const Reports: React.FC = () => {
                           <td className="px-2 py-3 text-right border-r border-[#dcebe0] bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
                             ₹{pnlFilteredTotals.totalPrincipal.toLocaleString('en-IN')}
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#dcebe0] text-amber-900 dark:text-amber-300 bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
-                            ₹{pnlFilteredTotals.totalInterest.toLocaleString('en-IN')}
+                          <td className="px-2 py-3 text-right border-r border-[#dcebe0] bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
+                            <span className="text-amber-900 dark:!text-amber-300">₹{pnlFilteredTotals.totalInterest.toLocaleString('en-IN')}</span>
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#dcebe0] text-emerald-800 dark:text-emerald-300 bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
-                            ₹{pnlFilteredTotals.totalSavings.toLocaleString('en-IN')}
+                          <td className="px-2 py-3 text-right border-r border-[#dcebe0] bg-emerald-100/40 dark:bg-emerald-950/35 whitespace-nowrap">
+                            <span className="text-emerald-800 dark:!text-emerald-300">₹{pnlFilteredTotals.totalSavings.toLocaleString('en-IN')}</span>
                           </td>
-                          <td className="px-2 py-3 text-right border-r border-[#cde0d3] text-emerald-950 dark:text-emerald-200 bg-emerald-200/80 dark:bg-emerald-950/60 font-black whitespace-nowrap">
-                            ₹{pnlFilteredTotals.totalCollected.toLocaleString('en-IN')}
+                          <td className="px-2 py-3 text-right border-r border-[#cde0d3] bg-emerald-200/80 dark:bg-emerald-950/60 font-black whitespace-nowrap">
+                            <span className="text-emerald-950 dark:!text-emerald-200">₹{pnlFilteredTotals.totalCollected.toLocaleString('en-IN')}</span>
                           </td>
-                          <td className="px-3 py-3 text-right text-amber-900 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/55 font-black whitespace-nowrap">
-                            ₹{pnlFilteredTotals.docCharge.toLocaleString('en-IN')}
+                          <td className="px-3 py-3 text-right bg-amber-100/80 dark:bg-amber-950/55 font-black whitespace-nowrap">
+                            <span className="text-amber-900 dark:!text-amber-200">₹{pnlFilteredTotals.docCharge.toLocaleString('en-IN')}</span>
                           </td>
                         </tr>
                       </tfoot>
@@ -2412,8 +2449,8 @@ export const Reports: React.FC = () => {
                               <td className="px-4 py-2 font-black text-stone-900 border-r border-[#dcebe0]">
                                 {e.particulars}
                               </td>
-                              <td className="px-4 py-2 font-mono font-black text-right text-rose-700 dark:text-rose-400 border-r border-[#dcebe0]">
-                                ₹{(e.amount || 0).toLocaleString('en-IN')}
+                              <td className="px-4 py-2 font-mono font-black text-right border-r border-[#dcebe0]">
+                                <span className="text-rose-700 dark:!text-rose-400">₹{(e.amount || 0).toLocaleString('en-IN')}</span>
                               </td>
                               <td className="px-4 py-2 text-stone-600">
                                 {e.remarks || '-'}

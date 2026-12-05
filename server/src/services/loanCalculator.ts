@@ -1,36 +1,7 @@
 import { LoanTier } from '../models/LoanTier';
-import { LOAN_PRODUCT_PRESETS } from '../constants/loanProducts';
-
-let defaultTiersSeeded = false;
-
 export async function ensureDefaultTiers(): Promise<void> {
-  if (defaultTiersSeeded) return;
-  const oldCodes = ['MONTHLY_10K_5M', 'MONTHLY_20K_10M', 'MONTHLY_25K_10M', 'MONTHLY_30K_10M', 'MONTHLY_50K_10M'];
-  await LoanTier.deleteMany({ code: { $in: oldCodes } });
-
-  for (let idx = 0; idx < LOAN_PRODUCT_PRESETS.length; idx++) {
-    const p = LOAN_PRODUCT_PRESETS[idx];
-    const exists = await LoanTier.findOne({ code: p.code });
-    if (!exists) {
-      await LoanTier.create({
-        code: p.code,
-        name: p.name,
-        category: p.category,
-        frequency: p.frequency,
-        principal: p.principal,
-        interestAmount: p.interestAmount,
-        docCharges: p.docCharges,
-        savingsAmount: p.savingsAmount,
-        totalPayable: p.totalPayable,
-        tenureWeeks: p.tenureWeeks,
-        slabs: p.slabs,
-        schedule: p.schedule,
-        isActive: true,
-        sortOrder: idx + 1
-      });
-    }
-  }
-  defaultTiersSeeded = true;
+  // Loan tiers are managed solely in MongoDB LoanTier collection (no hardcoded defaults seeded from code).
+  return;
 }
 
 export interface ScheduleItem {
@@ -166,30 +137,25 @@ export function calculateInstallmentDueDate(
 
 export async function calculateLoanSchedule(input: LoanCalculationInput): Promise<LoanCalculationResult> {
   const { principal, startDate, collectionDay } = input;
-  let productType = input.productType || 'CUSTOM';
+  const productType = input.productType || 'CUSTOM';
   const isExplicitCustom = input.productType === 'CUSTOM';
-  if (!input.productType) {
-    if (principal === 20000) productType = 'TIER_A_20K';
-    else if (principal === 25000) productType = 'TIER_B_25K';
-    else if (principal === 30000) productType = 'TIER_C_30K';
-  }
 
-  // Always load active tiers from MongoDB LoanTier collection (skip preset matching for explicit CUSTOM loans)
+  // Always load active tiers strictly from MongoDB LoanTier collection
   let matchingPreset: any = undefined;
   if (!isExplicitCustom) {
-    await ensureDefaultTiers();
     const dbTiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
-    matchingPreset = dbTiers.find(p =>
-      (input.productType && (
-        p.code === input.productType ||
-        (input.productType === 'TIER_A_20K' && p.code === 'TIER_20K_32W') ||
-        (input.productType === 'TIER_B_25K' && p.code === 'TIER_25K_42W') ||
-        (input.productType === 'TIER_C_30K' && (
-          input.tenureWeeks === 40 ? p.code === 'TIER_30K_40W_BIZ' : p.code === 'TIER_30K_52W'
-        ))
-      )) ||
-      (p.principal === principal && (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true))
-    );
+    const reqFreq = input.frequency ? String(input.frequency).toUpperCase() : undefined;
+    if (input.productType) {
+      matchingPreset = dbTiers.find(p => p.code === input.productType);
+    }
+    if (!matchingPreset) {
+      matchingPreset = dbTiers.find(p =>
+        p.principal === principal &&
+        (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true) &&
+        (reqFreq ? p.frequency === reqFreq : true) &&
+        (input.savingsAmount !== undefined ? p.savingsAmount === input.savingsAmount : true)
+      );
+    }
   }
 
   if (matchingPreset) {

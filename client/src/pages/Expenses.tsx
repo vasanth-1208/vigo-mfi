@@ -71,6 +71,11 @@ export const Expenses: React.FC = () => {
     }
   });
 
+  const [search, setSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+
   const deleteCategoryMutation = useMutation({
     mutationFn: (name: string) => api.deleteExpenseCategory(name),
     onSuccess: (res: any, removedName: string) => {
@@ -254,7 +259,11 @@ export const Expenses: React.FC = () => {
       alert('Select a specific branch (not Consolidated) before recording an expense.');
       return;
     }
-    const rawAmt = parseFloat(formData.amount) || 0;
+    const rawAmt = parseFloat(formData.amount);
+    if (!Number.isFinite(rawAmt) || rawAmt === 0) {
+      alert('Please enter a non-zero expense amount.');
+      return;
+    }
     const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : formData.voucherType;
     const signedAmt = effectiveType === 'CR' ? -Math.abs(rawAmt) : Math.abs(rawAmt);
     createExpenseMutation.mutate({
@@ -318,11 +327,6 @@ export const Expenses: React.FC = () => {
     return 0;
   });
 
-  const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
-  const [currentPage, setCurrentPage] = useState<number>(1);
-
   const filteredExpenses = useMemo(() => {
     let list = sortedExpenses;
     if (dateFilter) {
@@ -332,7 +336,8 @@ export const Expenses: React.FC = () => {
       });
     }
     if (selectedCategory !== 'ALL') {
-      list = list.filter((e: any) => (e.category || '').toUpperCase() === selectedCategory);
+      const targetCat = selectedCategory.trim().toUpperCase();
+      list = list.filter((e: any) => (e.category || '').trim().toUpperCase() === targetCat);
     }
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -349,7 +354,14 @@ export const Expenses: React.FC = () => {
   }, [sortedExpenses, dateFilter, selectedCategory, search]);
 
   const totalCount = filteredExpenses.length;
-  const totalPages = pageSize === 'ALL' ? 1 : Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50));
+  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50)));
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
   const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
   const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
 
@@ -415,7 +427,12 @@ export const Expenses: React.FC = () => {
                   : 'Total Recorded Expenses'}
             </span>
             <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
-              ₹{(hasActiveFilter ? filteredTotal : totalAmount).toLocaleString('en-IN')}
+              {(() => {
+                const net = hasActiveFilter ? filteredTotal : totalAmount;
+                return net < 0
+                  ? `-₹${Math.abs(net).toLocaleString('en-IN')}`
+                  : `₹${net.toLocaleString('en-IN')}`;
+              })()}
             </p>
           </div>
           <div className="p-3 bg-rose-500/15 dark:bg-rose-950/40 rounded-2xl border border-rose-300/40 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
@@ -439,6 +456,7 @@ export const Expenses: React.FC = () => {
           <button
             onClick={() => {
               setDateFilter('');
+              setCurrentPage(1);
               const newParams = new URLSearchParams(searchParams);
               newParams.delete('date');
               setSearchParams(newParams);
@@ -612,19 +630,21 @@ export const Expenses: React.FC = () => {
               ) : pagedExpenses.length > 0 ? (
                 pagedExpenses.map((e: any) => (
                   <tr key={e._id} className="group hover:bg-[#f2f8f4] transition">
-                    <td className="px-4 py-3 font-mono font-bold text-[#164b29] dark:text-amber-200 whitespace-nowrap">
-                      <span>{e.voucherNumber || '-'}</span>
+                    <td className="px-4 py-3 font-mono whitespace-nowrap">
+                      <span className="text-[#164b29] dark:!text-amber-200 font-bold">{e.voucherNumber || '-'}</span>
                     </td>
-                    <td className="px-4 py-3 font-mono text-stone-700 dark:text-stone-300">
-                      {e.billRef || '-'}
+                    <td className="px-4 py-3 font-mono">
+                      <span className="text-stone-700 dark:!text-stone-300">{e.billRef || '-'}</span>
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-600">
-                      {new Date(e.expenseDate).toLocaleDateString('en-IN')}
+                    <td className="px-4 py-3 font-mono text-slate-600 whitespace-nowrap">
+                      {new Date(e.expenseDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                     </td>
                     <td className="px-4 py-3 font-semibold text-slate-900">{e.category}</td>
                     <td className="px-4 py-3 text-slate-700">{e.staffName || 'Staff'}</td>
-                    <td className={`px-4 py-3 font-bold text-sm ${e.amount < 0 ? 'text-emerald-700' : 'text-slate-900'}`}>
-                      {e.amount < 0 ? `-₹${Math.abs(e.amount).toLocaleString('en-IN')}` : `₹${e.amount?.toLocaleString('en-IN')}`}
+                    <td className={`px-4 py-3 font-bold text-sm`}>
+                      <span className={e.amount < 0 ? 'text-emerald-700 dark:!text-emerald-400' : 'text-slate-900 dark:!text-white'}>
+                        {e.amount < 0 ? `-₹${Math.abs(e.amount).toLocaleString('en-IN')}` : `₹${(e.amount ?? 0).toLocaleString('en-IN')}`}
+                      </span>
                     </td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${e.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
@@ -632,15 +652,15 @@ export const Expenses: React.FC = () => {
                         {e.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-stone-700 dark:text-stone-300 font-medium min-w-[200px]">
-                      <span className="bg-[#f5faf6] dark:bg-[#173122] px-2 py-1 rounded border border-[#cde0d3] dark:border-[#244733] text-[10px] leading-tight block whitespace-normal break-words">
+                    <td className="px-4 py-3 font-medium min-w-[200px]">
+                      <span className="bg-[#f5faf6] dark:bg-[#173122] text-stone-700 dark:!text-stone-300 px-2 py-1 rounded border border-[#cde0d3] dark:border-[#244733] text-[10px] leading-tight block whitespace-normal break-words">
                         {e.description || '-'}
                       </span>
                     </td>
                     {canAct && (() => {
                       const rowCaps = getPageCapabilities(user, 'expenses', extractBranchId(e.branchId) || selectedBranchId);
                       return (
-                        <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#ffffff] dark:bg-[#112419] group-hover:bg-[#f2f8f4] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
+                        <td className="px-4 py-3 text-right whitespace-nowrap sticky right-0 bg-[#ffffff] dark:bg-[#112419] group-hover:bg-[#f2f8f4] dark:group-hover:bg-[#1c3b29] z-10 shadow-[-6px_0_10px_-4px_rgba(0,0,0,0.1)] transition-colors">
                           <div className="flex items-center justify-end gap-1.5">
                             {rowCaps.canDelete && e.status === 'PENDING' && (
                               <button
@@ -844,11 +864,12 @@ export const Expenses: React.FC = () => {
                   step="any"
                   required
                   value={formData.amount}
+                  min="0.01"
                   onChange={(e) => {
                     const v = e.target.value;
                     setFormData({
                       ...formData,
-                      amount: v,
+                      amount: v.replace(/^-/, ''),
                       voucherType: parseFloat(v) < 0 ? 'CR' : formData.voucherType
                     });
                   }}
@@ -1088,6 +1109,9 @@ export const Expenses: React.FC = () => {
                   onChange={(e) => setEditExpenseForm({ ...editExpenseForm, category: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:outline-none focus:border-emerald-600"
                 >
+                  {editExpenseForm.category && !allCategories.includes(editExpenseForm.category) && (
+                    <option value={editExpenseForm.category}>{editExpenseForm.category}</option>
+                  )}
                   {allCategories.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}

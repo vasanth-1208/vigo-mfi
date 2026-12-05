@@ -60,7 +60,9 @@ export const Groups: React.FC = () => {
     staleTime: 5 * 60 * 1000
   });
 
-  const { data, isLoading } = useQuery({
+  const [createGroupError, setCreateGroupError] = useState('');
+
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['groups', selectedBranchId, selectedDay, search, staffFilter, user?.role, user?.username],
     queryFn: () => api.getGroups({
       branchId: selectedBranchId,
@@ -75,7 +77,11 @@ export const Groups: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       setIsModalOpen(false);
+      setCreateGroupError('');
       setFormData({ name: '', collectionDay: 'MONDAY', headName: '', headPhone: '', area: '', staffId: '', staffName: '', cycle: 1 });
+    },
+    onError: (err: any) => {
+      setCreateGroupError(err?.message || 'Failed to create group');
     }
   });
 
@@ -138,12 +144,19 @@ export const Groups: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setCreateGroupError('');
+    if (!formData.name.trim()) {
+      setCreateGroupError('Group name is required.');
+      return;
+    }
     if (isConsolidated) {
-      alert('Select a specific branch (not Consolidated) before creating a group.');
+      setCreateGroupError('Select a specific branch (not Consolidated) before creating a group.');
       return;
     }
     createGroupMutation.mutate({
       ...formData,
+      name: formData.name.trim(),
+      cycle: Math.max(1, Number(formData.cycle) || 1),
       branchId: selectedBranchId
     });
   };
@@ -199,11 +212,9 @@ export const Groups: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setShowClosed((prev) => {
-                  const next = !prev;
-                  setStatusFilter(next ? 'ALL' : 'LIVE');
-                  return next;
-                });
+                const next = !showClosed;
+                setShowClosed(next);
+                setStatusFilter(next ? 'ALL' : 'LIVE');
               }}
               className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border shrink-0 ${
                 showClosed || statusFilter === 'CLOSED' || statusFilter === 'ALL'
@@ -215,7 +226,7 @@ export const Groups: React.FC = () => {
               {showClosed ? <Eye className="w-3.5 h-3.5 text-amber-400" /> : <EyeOff className="w-3.5 h-3.5 text-stone-500" />}
               <span>{showClosed ? 'Closed Groups (Shown)' : 'Closed Groups (Hidden)'}</span>
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
-                showClosed ? 'bg-amber-400 text-stone-950' : 'bg-[#dcebe0] text-stone-700'
+                showClosed ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-700 dark:!text-emerald-100'
               }`}>
                 {totalClosedCount}
               </span>
@@ -254,7 +265,7 @@ export const Groups: React.FC = () => {
               <span>{day === 'ALL' ? 'All Routes' : day}</span>
               {isToday && (
                 <span className={`text-[9px] px-1.5 py-0.2 rounded-md font-black tracking-wide uppercase ${
-                  isSelected ? 'bg-amber-400 text-stone-950' : 'bg-amber-100 text-amber-900 border border-amber-300'
+                  isSelected ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-amber-100 text-amber-900 dark:!text-amber-300 border border-amber-300'
                 }`}>
                   Today Working
                 </span>
@@ -299,10 +310,17 @@ export const Groups: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {isLoading ? (
           <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium glass-skeleton rounded-2xl">
-            Loading assigned groups...
+            Loading groups...
+          </div>
+        ) : isError ? (
+          <div className="col-span-full py-12 text-center text-xs text-rose-600 font-bold bg-rose-50/70 dark:bg-rose-950/30 rounded-2xl border border-rose-300 dark:border-rose-800">
+            {(error as any)?.message || 'Failed to load groups. Please try again.'}
           </div>
         ) : renderedGroups.length > 0 ? (
-          renderedGroups.map((g: any) => (
+          renderedGroups.map((g: any) => {
+            const isBusinessLoanGroup = Number(g.groupCode) >= 9000;
+            const grpBranchCode = (g.branchId?.code || selectedBranch?.code || '').toUpperCase();
+            return (
             <div
               key={g._id}
               className="glass-card perf-list-card p-5 rounded-2xl space-y-3"
@@ -313,10 +331,14 @@ export const Groups: React.FC = () => {
                     title={g.cycle === 1 ? 'Cycle 1: Initial loan round' : `Cycle ${g.cycle}: Renewal loan round after successfully clearing previous cycle`}
                     className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs inline-flex items-center gap-1.5"
                   >
-                    <span>VIGO-{(g.branchId?.code || selectedBranch?.code || 'PP').toUpperCase()}-GRP-{String(g.groupCode).padStart(3, '0')}</span>
-                    <span className="text-amber-500/80">•</span>
-                    <span className="text-amber-200">
-                      {g.cycle === 1 ? 'Cycle 1 (Fresh)' : g.cycle === 2 ? 'Cycle 2 (Renewal)' : `Cycle ${g.cycle}`}
+                    <span>
+                      {isBusinessLoanGroup
+                        ? `${grpBranchCode ? `VIGO-${grpBranchCode}-` : ''}BL-${g.groupCode ?? ''}`
+                        : `${grpBranchCode ? `VIGO-${grpBranchCode}-` : ''}GRP-${String(g.groupCode ?? 0).padStart(3, '0')}`}
+                    </span>
+                    <span className="text-amber-300 dark:!text-amber-300">•</span>
+                    <span className="text-amber-200 dark:!text-amber-200">
+                      {isBusinessLoanGroup ? 'Business Loan' : (g.cycle === 1 ? 'Cycle 1 (Fresh)' : `Cycle ${g.cycle} (Renewal)`)}
                     </span>
                   </span>
                   <h3 className="text-base font-black text-stone-900 mt-2">{g.name}</h3>
@@ -335,7 +357,7 @@ export const Groups: React.FC = () => {
                     <span>Collection Day:</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                    <span className="font-bold text-amber-900 uppercase">{g.collectionDay}</span>
+                    <span className="font-bold text-[#164b29] dark:!text-[#ecc26a] uppercase">{g.collectionDay}</span>
                     {formatMonthlyScheduleLabel(g) && (
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
                         {formatMonthlyScheduleLabel(g)}
@@ -361,15 +383,23 @@ export const Groups: React.FC = () => {
                   <span className="text-stone-500 font-medium shrink-0">Group Head:</span>
                   <div className="font-bold text-stone-800 flex items-center gap-1.5 flex-wrap justify-end">
                     <span>{g.headName || '-'}</span>
-                    {g.headPhone && (
-                      <a
-                        href={`tel:${g.headPhone.replace(/[^0-9+]/g, '')}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#edf5ef] hover:bg-emerald-50 text-emerald-800 hover:text-emerald-900 font-mono text-[11px] font-bold rounded border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                        title={`Click to call ${g.headName} (${g.headPhone})`}
-                      >
-                        <Phone className="w-2.5 h-2.5 text-emerald-600" />
-                        <span>{g.headPhone}</span>
-                      </a>
+                    {g.headPhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(g.headPhone) && (
+                      g.headPhone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
+                        const trimmed = rawPh.trim();
+                        const digits = trimmed.replace(/[^0-9+]/g, '');
+                        if (!digits) return null;
+                        return (
+                          <a
+                            key={pIdx}
+                            href={`tel:${digits}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#edf5ef] hover:bg-emerald-50 text-emerald-800 hover:text-emerald-900 font-mono text-[11px] font-bold rounded border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
+                            title={`Click to call ${g.headName} (${trimmed})`}
+                          >
+                            <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                            <span>{trimmed}</span>
+                          </a>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -403,7 +433,8 @@ export const Groups: React.FC = () => {
                   {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canDelete && (
                     <button
                       onClick={() => handleDeleteGroup(g)}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer"
+                      disabled={deleteGroupMutation.isPending}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer disabled:opacity-50"
                       title="Delete Group (Admin Only)"
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-600" />
@@ -413,7 +444,8 @@ export const Groups: React.FC = () => {
                 </div>
               </div>
             </div>
-          ))
+            );
+          })
         ) : (
           <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#112419]/70 backdrop-blur-xs rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
             {isStaff
@@ -425,17 +457,33 @@ export const Groups: React.FC = () => {
 
       {/* New Group Modal - Requires DELETE permission (create) */}
       {isModalOpen && canCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
-          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30">
-            <div className="border-b border-[#cde0d3] pb-3">
-              <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
-                <FolderTree className="w-5 h-5 text-amber-700" />
-                <span>Create New Group</span>
-              </h3>
-              <p className="text-xs text-stone-500 font-medium mt-0.5">
-                Establish a new joint liability collection group.
-              </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <FolderTree className="w-5 h-5 text-amber-700" />
+                  <span>Create New Group</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Establish a new joint liability collection group.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setIsModalOpen(false); setCreateGroupError(''); }}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
+
+            {createGroupError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl font-medium">
+                {createGroupError}
+              </p>
+            )}
 
             <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
               <div>
@@ -472,10 +520,14 @@ export const Groups: React.FC = () => {
                   <label className="block font-bold text-stone-800 mb-1">Loan Cycle</label>
                   <input
                     type="number"
-                    min="1"
-                    max="10"
-                    value={formData.cycle}
-                    onChange={(e) => setFormData({ ...formData, cycle: parseInt(e.target.value) || 1 })}
+                    min={1}
+                    max={10}
+                    value={formData.cycle || ''}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      setFormData({ ...formData, cycle: Number.isNaN(v) ? 0 : v });
+                    }}
+                    onBlur={() => setFormData((prev) => ({ ...prev, cycle: Math.min(10, Math.max(1, prev.cycle || 1)) }))}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -560,7 +612,7 @@ export const Groups: React.FC = () => {
       {/* Edit Group Modal (Manager & Admin - All Fields) */}
       {editingGroup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
@@ -604,8 +656,12 @@ export const Groups: React.FC = () => {
                   <input
                     type="number"
                     required
-                    value={editGroupForm.groupCode}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, groupCode: parseInt(e.target.value) || 1 })}
+                    min={1}
+                    value={editGroupForm.groupCode || ''}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      setEditGroupForm({ ...editGroupForm, groupCode: Number.isNaN(v) ? 0 : v });
+                    }}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -691,8 +747,13 @@ export const Groups: React.FC = () => {
                   <input
                     type="number"
                     min={1}
-                    value={editGroupForm.cycle}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, cycle: parseInt(e.target.value) || 1 })}
+                    max={10}
+                    value={editGroupForm.cycle || ''}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      setEditGroupForm({ ...editGroupForm, cycle: Number.isNaN(v) ? 0 : v });
+                    }}
+                    onBlur={() => setEditGroupForm((prev) => ({ ...prev, cycle: Math.min(10, Math.max(1, prev.cycle || 1)) }))}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
