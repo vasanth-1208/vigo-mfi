@@ -407,7 +407,7 @@ export const Transfers: React.FC = () => {
             </div>
 
             <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-[#1f6337] dark:text-[#ecc26a] shrink-0">
                 <Coins className="w-5 h-5" />
               </div>
               <div>
@@ -484,7 +484,7 @@ export const Transfers: React.FC = () => {
                 onClick={() => setDirectionFilter('PENDING')}
                 className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
                   directionFilter === 'PENDING'
-                    ? 'bg-amber-700 text-white shadow-xs'
+                    ? 'bg-[#1f6337] text-white shadow-xs'
                     : 'text-amber-800 hover:text-[#164b29]'
                 }`}
               >
@@ -504,7 +504,7 @@ export const Transfers: React.FC = () => {
               onClick={() => { setPageSize(size); setCurrentPage(1); }}
               className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
                 pageSize === size
-                  ? 'bg-amber-600 text-white shadow-xs'
+                  ? 'bg-[#1f6337] text-white shadow-xs'
                   : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
               }`}
             >
@@ -533,7 +533,7 @@ export const Transfers: React.FC = () => {
               newParams.delete('date');
               setSearchParams(newParams);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#112419] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
           >
             <X className="w-3.5 h-3.5" />
             <span>Show All Dates</span>

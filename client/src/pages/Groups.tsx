@@ -415,7 +415,7 @@ export const Groups: React.FC = () => {
             </div>
           ))
         ) : (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#201712]/70 backdrop-blur-xs rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
+          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#112419]/70 backdrop-blur-xs rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
             {isStaff
               ? 'No active groups currently assigned to you matching this filter.'
               : 'No groups found matching filter.'}

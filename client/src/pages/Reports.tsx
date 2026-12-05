@@ -1733,7 +1733,7 @@ export const Reports: React.FC = () => {
                 <button
                   onClick={() => handleExport('expenses/export', plIsRangeMode ? { startDate: plStartDate, endDate: plEndDate } : {}, 'expenses_register')}
                   disabled={!plQueryReady || exportLoading === 'expenses/export'}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-[#173122] hover:bg-[#edf5ef] dark:hover:bg-[#382419] text-stone-800 dark:!text-amber-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-[#173122] hover:bg-[#edf5ef] dark:hover:bg-[#1f422e] text-stone-800 dark:!text-amber-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                   <span>{exportLoading === 'expenses/export' ? 'Exporting...' : 'Export Expenses (.xlsx)'}</span>
@@ -2083,7 +2083,7 @@ export const Reports: React.FC = () => {
                         </tr>
 
                         {/* Row 2 Subheaders */}
-                        <tr className="text-[10px] text-stone-600 bg-[#edf5ef] dark:bg-[#25170e] border-b border-[#cde0d3]">
+                        <tr className="text-[10px] text-stone-600 bg-[#edf5ef] dark:bg-[#163322] border-b border-[#cde0d3]">
                           {displayedWeeks.map(w => (
                             <React.Fragment key={`h2-w-${w}`}>
                               {([
@@ -2268,7 +2268,7 @@ export const Reports: React.FC = () => {
 
                   {/* Pagination Footer */}
                   {totalPnlPages > 1 && (
-                    <div className="p-3 bg-[#f2f8f4] dark:bg-[#1a110b] border-t border-[#cde0d3] flex items-center justify-between text-xs text-stone-600 dark:text-stone-300">
+                    <div className="p-3 bg-[#f2f8f4] dark:bg-[#0d1d14] border-t border-[#cde0d3] flex items-center justify-between text-xs text-stone-600 dark:text-stone-300">
                       <span>
                         Showing {((safePnlPage - 1) * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize)) + 1}–{Math.min(sortedPnlRows.length, safePnlPage * (pnlPageSize === 'ALL' ? sortedPnlRows.length : pnlPageSize))} of {sortedPnlRows.length} loans
                       </span>

@@ -443,7 +443,7 @@ export const Expenses: React.FC = () => {
               newParams.delete('date');
               setSearchParams(newParams);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#1e140d]/80 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/80 dark:bg-[#112419]/80 border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
           >
             <X className="w-3.5 h-3.5" />
             <span>Show All Dates</span>
@@ -465,7 +465,7 @@ export const Expenses: React.FC = () => {
                 setCurrentPage(1);
               }}
               placeholder="Search voucher, bill ref, staff, description..."
-              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1c140e] border border-[#cde0d3] dark:border-emerald-900/50 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 shadow-2xs"
+              className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-emerald-900/50 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 shadow-2xs"
             />
             {search && (
               <button
@@ -484,7 +484,7 @@ export const Expenses: React.FC = () => {
               setSelectedCategory(e.target.value);
               setCurrentPage(1);
             }}
-            className="px-3 py-2 bg-white dark:bg-[#1c140e] border border-[#cde0d3] dark:border-emerald-900/50 rounded-xl text-xs font-bold text-stone-700 dark:text-stone-200 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
+            className="px-3 py-2 bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-emerald-900/50 rounded-xl text-xs font-bold text-stone-700 dark:text-stone-200 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
           >
             <option value="ALL">All Categories</option>
             {allCategories.map(cat => (
@@ -503,7 +503,7 @@ export const Expenses: React.FC = () => {
               onClick={() => { setPageSize(size); setCurrentPage(1); }}
               className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
                 pageSize === size
-                  ? 'bg-amber-600 text-white shadow-xs'
+                  ? 'bg-[#1f6337] text-white shadow-xs'
                   : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
               }`}
             >
@@ -1221,7 +1221,7 @@ export const Expenses: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateExpenseMutation.isPending}
-                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 bg-[#1f6337] hover:bg-[#164b29] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {updateExpenseMutation.isPending ? 'Saving...' : 'Save Expense Changes'}
                 </button>

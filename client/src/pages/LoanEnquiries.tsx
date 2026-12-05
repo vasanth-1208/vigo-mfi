@@ -551,7 +551,7 @@ export const LoanEnquiries: React.FC = () => {
                 onClick={() => { setPageSize(size); setCurrentPage(1); }}
                 className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
                   pageSize === size
-                    ? 'bg-amber-600 text-white shadow-xs'
+                    ? 'bg-[#1f6337] text-white shadow-xs'
                     : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
                 }`}
               >
@@ -700,7 +700,7 @@ export const LoanEnquiries: React.FC = () => {
                   )}
 
                   {enquiry.remarks && (
-                    <div className="p-2.5 rounded-xl bg-[#edf5ef] border border-[#e8decb] text-[11px] text-stone-700 italic">
+                    <div className="p-2.5 rounded-xl bg-[#edf5ef] border border-[#cde0d3] text-[11px] text-stone-700 italic">
                       "{enquiry.remarks}"
                     </div>
                   )}
@@ -1448,7 +1448,7 @@ export const LoanEnquiries: React.FC = () => {
 
                                   <button
                                     type="button"
-                                    className="shrink-0 px-3 py-1.5 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 hover:from-emerald-600 hover:to-[#1f6337] font-bold text-[11px] rounded-lg shadow-2xs transition flex items-center gap-1 cursor-pointer"
+                                    className="shrink-0 px-3 py-1.5 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white hover:from-emerald-600 hover:to-[#1f6337] font-bold text-[11px] rounded-lg shadow-2xs transition flex items-center gap-1 cursor-pointer"
                                   >
                                     <span>Select & Fill</span>
                                     <span>➔</span>

@@ -411,7 +411,7 @@ export const Branches: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateBranchMutation.isPending}
-                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 bg-[#1f6337] hover:bg-[#164b29] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {updateBranchMutation.isPending ? 'Saving...' : 'Save Branch Changes'}
                 </button>

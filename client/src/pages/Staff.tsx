@@ -435,7 +435,7 @@ export const Staff: React.FC = () => {
               className={`px-3 py-1.5 rounded-xl font-semibold transition cursor-pointer text-xs ${
                 roleFilter === r
                   ? 'bg-[#163322] dark:bg-amber-500 text-amber-300 dark:text-stone-950 font-bold shadow-xs border border-emerald-800/60 dark:border-amber-400'
-                  : 'bg-[#edf5ef] dark:bg-[#2d1c12] text-stone-700 dark:text-stone-300 hover:bg-[#ece2d0] dark:hover:bg-[#382317] border border-[#cde0d3] dark:border-[#244733]'
+                  : 'bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-stone-300 hover:bg-[#dcebe0] dark:hover:bg-[#244733] border border-[#cde0d3] dark:border-[#244733]'
               }`}
             >
               {r === 'ALL' ? 'All Roles' : r.replace('_', ' ')}
@@ -450,7 +450,7 @@ export const Staff: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by name, username..."
-            className="w-full bg-[#fcfaf7] dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-emerald-500"
+            className="w-full bg-[#f9fcfa] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-emerald-500"
           />
         </div>
       </div>
@@ -459,7 +459,7 @@ export const Staff: React.FC = () => {
       <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-[#edf5ef] dark:bg-[#2c1d12] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+            <thead className="bg-[#edf5ef] dark:bg-[#173122] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
               <tr>
                 <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('name')}>
                   <div className="flex items-center gap-1">
@@ -525,7 +525,7 @@ export const Staff: React.FC = () => {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#dcebe0] dark:divide-[#3d2719]">
+            <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
               {isLoading ? (
                 <tr>
                   <td colSpan={8} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
@@ -555,7 +555,7 @@ export const Staff: React.FC = () => {
                   const hasAnyAction = canConfigurePermissions || canEditUser || canDeleteUser;
 
                   return (
-                    <tr key={u._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12] transition">
+                    <tr key={u._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition">
                       <td className="px-4 py-3 font-semibold text-slate-900 dark:text-stone-100">{u.name}</td>
                       <td className="px-4 py-3 font-mono text-slate-600 dark:text-stone-300">{u.username}</td>
                       <td className="px-4 py-3">
@@ -633,7 +633,7 @@ export const Staff: React.FC = () => {
                             {canEditUser && (
                               <button
                                 onClick={() => handleOpenEdit(u)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#edf5ef] dark:bg-[#2c1d12] hover:bg-[#ece2d0] dark:hover:bg-[#382317] text-stone-700 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold transition cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#244733] text-stone-700 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold transition cursor-pointer"
                               >
                                 <Edit3 className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
                                 <span>Edit / Reset</span>
@@ -689,7 +689,7 @@ export const Staff: React.FC = () => {
                   value={createForm.name}
                   onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
                   placeholder="Enter staff full name"
-                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -702,7 +702,7 @@ export const Staff: React.FC = () => {
                     value={createForm.username}
                     onChange={(e) => setCreateForm({ ...createForm, username: e.target.value.toLowerCase() })}
                     placeholder="Enter login username"
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
                   />
                 </div>
                 <div>
@@ -713,7 +713,7 @@ export const Staff: React.FC = () => {
                     value={createForm.password}
                     onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
                     placeholder="Enter password"
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
@@ -724,7 +724,7 @@ export const Staff: React.FC = () => {
                   <select
                     value={createForm.role}
                     onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as any })}
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500"
                   >
                     <option value="COLLECTION_STAFF" className="dark:bg-[#112419]">Collection Staff</option>
                     <option value="BRANCH_MANAGER" className="dark:bg-[#112419]">Branch Manager</option>
@@ -738,7 +738,7 @@ export const Staff: React.FC = () => {
                     disabled={!isAdmin || createForm.role === 'MAIN_ADMIN'}
                     value={isAdmin ? createForm.branchId : (myBranchId || createForm.branchId)}
                     onChange={(e) => setCreateForm({ ...createForm, branchId: e.target.value })}
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                   >
                     <option value="" className="dark:bg-[#112419]">-- Choose Branch --</option>
                     {branches.map((b) => (
@@ -757,13 +757,13 @@ export const Staff: React.FC = () => {
                   value={createForm.phone}
                   onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })}
                   placeholder="+91 9500485596"
-                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Page View</label>
-                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
                   {(['MODERN', 'CLASSIC'] as const).map((mode) => (
                     <button
                       key={mode}
@@ -820,7 +820,7 @@ export const Staff: React.FC = () => {
                     required
                     value={editForm.name}
                     onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-emerald-500"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
@@ -831,7 +831,7 @@ export const Staff: React.FC = () => {
                     value={editForm.username}
                     onChange={(e) => setEditForm({ ...editForm, username: e.target.value.replace(/\s+/g, '').toLowerCase() })}
                     placeholder="Enter login username"
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
                   />
                 </div>
               </div>
@@ -843,7 +843,7 @@ export const Staff: React.FC = () => {
                     disabled={!isAdmin}
                     value={editForm.role}
                     onChange={(e) => setEditForm({ ...editForm, role: e.target.value as any })}
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                   >
                     <option value="COLLECTION_STAFF" className="dark:bg-[#112419]">Collection Staff</option>
                     <option value="BRANCH_MANAGER" className="dark:bg-[#112419]">Branch Manager</option>
@@ -857,7 +857,7 @@ export const Staff: React.FC = () => {
                     disabled={!isAdmin || editForm.role === 'MAIN_ADMIN'}
                     value={editForm.branchId}
                     onChange={(e) => setEditForm({ ...editForm, branchId: e.target.value })}
-                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
                   >
                     <option value="" className="dark:bg-[#112419]">-- Choose Branch --</option>
                     {branches.map((b) => (
@@ -875,7 +875,7 @@ export const Staff: React.FC = () => {
                   type="text"
                   value={editForm.phone}
                   onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -889,7 +889,7 @@ export const Staff: React.FC = () => {
                   value={editForm.password}
                   onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
                   placeholder="Enter new password to reset"
-                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -908,7 +908,7 @@ export const Staff: React.FC = () => {
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Route View Mode</label>
-                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
                   {(['MODERN', 'CLASSIC'] as const).map((mode) => (
                     <button
                       key={mode}
@@ -1035,7 +1035,7 @@ export const Staff: React.FC = () => {
                       className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
                         isActive
                           ? 'bg-[#1f6337] text-white border-amber-700 shadow-sm'
-                          : 'bg-[#f6efe4] dark:bg-[#173122] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#efe4d2]'
+                          : 'bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#dcebe0]'
                       }`}
                     >
                       <Building2 className="w-3.5 h-3.5 shrink-0" />
@@ -1056,7 +1056,7 @@ export const Staff: React.FC = () => {
               </div>
 
               {/* Quick Actions Bar for Selected Branch */}
-              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f6efe4] dark:bg-[#173122] border border-emerald-800/20 dark:border-emerald-800/50 shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#edf5ef] dark:bg-[#173122] border border-emerald-800/20 dark:border-emerald-800/50 shrink-0">
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                   {(isCurrentTabOwnBranch || permissionsUser.role === 'MAIN_ADMIN') && (
                     <>
@@ -1104,7 +1104,7 @@ export const Staff: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAllForBranchTab(activePermBranchId, 'NONE')}
-                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-stone-700 dark:text-stone-300 font-bold rounded-lg border border-[#cde0d3] dark:border-[#523321] cursor-pointer text-[11px]"
+                    className="px-2 py-1 bg-white dark:bg-[#112419] hover:bg-stone-100 text-stone-700 dark:text-stone-300 font-bold rounded-lg border border-[#cde0d3] dark:border-[#244733] cursor-pointer text-[11px]"
                   >
                     Clear All
                   </button>
@@ -1125,7 +1125,7 @@ export const Staff: React.FC = () => {
                         [activePermBranchId]: getDefaultBranchMapForRole(permissionsUser.role, isCurrentTabOwnBranch)
                       }))
                     }
-                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-amber-900 dark:text-amber-200 font-bold rounded-lg border border-amber-300 dark:border-amber-700/60 cursor-pointer text-[11px]"
+                    className="px-2 py-1 bg-white dark:bg-[#112419] hover:bg-stone-100 text-amber-900 dark:text-amber-200 font-bold rounded-lg border border-amber-300 dark:border-amber-700/60 cursor-pointer text-[11px]"
                   >
                     Role Defaults
                   </button>
@@ -1146,7 +1146,7 @@ export const Staff: React.FC = () => {
 
                   return (
                     <div key={cat} className="space-y-2">
-                      <h4 className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-[#2d1b10] px-2 py-1 rounded-md border border-amber-200 dark:border-emerald-800/60 inline-block">
+                      <h4 className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-[#173122] px-2 py-1 rounded-md border border-amber-200 dark:border-emerald-800/60 inline-block">
                         {catLabels[cat]}
                       </h4>
                       <div className="space-y-1.5">
@@ -1161,8 +1161,8 @@ export const Staff: React.FC = () => {
                               key={p.key}
                               className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border transition ${
                                 currentLvl !== 'NONE'
-                                  ? 'bg-[#f5faf6] dark:bg-[#2a1a10] border-amber-300/80 dark:border-amber-700/50'
-                                  : 'bg-white dark:bg-[#19110a] border-[#cde0d3] dark:border-[#3d2618]'
+                                  ? 'bg-[#f5faf6] dark:bg-[#173122] border-amber-300/80 dark:border-amber-700/50'
+                                  : 'bg-white dark:bg-[#0d1d14] border-[#cde0d3] dark:border-[#244733]'
                               }`}
                             >
                               <div className="min-w-0 flex-1">
@@ -1174,7 +1174,7 @@ export const Staff: React.FC = () => {
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-1 shrink-0 bg-stone-100 dark:bg-[#140d08] p-1 rounded-xl border border-[#cde0d3] dark:border-[#3d2618]">
+                              <div className="flex items-center gap-1 shrink-0 bg-stone-100 dark:bg-[#09150e] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
                                 {LEVEL_OPTIONS.map((opt) => {
                                   const isOtherBranchRestricted =
                                     !isCurrentTabOwnBranch &&
@@ -1212,7 +1212,7 @@ export const Staff: React.FC = () => {
 
               {/* Bulk Role Option, Collections Layout Mode & Footer Submit */}
               <div className="pt-3 border-t border-[#cde0d3] dark:border-[#244733] shrink-0 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f5faf6] dark:bg-[#2a1a10] border border-[#cde0d3] dark:border-[#244733]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f5faf6] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733]">
                   <div>
                     <span className="font-bold text-stone-900 dark:text-stone-100 block text-xs">
                       Collections Page Layout Mode
@@ -1221,7 +1221,7 @@ export const Staff: React.FC = () => {
                       Modern starts groups collapsed with Pay / Paid; Classic keeps tables expanded with Collect Full Group.
                     </span>
                   </div>
-                  <div className="inline-flex items-center gap-1 bg-white dark:bg-[#19110a] p-1 rounded-xl border border-[#cde0d3] dark:border-[#523321] shrink-0">
+                  <div className="inline-flex items-center gap-1 bg-white dark:bg-[#0d1d14] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] shrink-0">
                     {(['MODERN', 'CLASSIC'] as const).map((mode) => (
                       <button
                         key={mode}
@@ -1231,7 +1231,7 @@ export const Staff: React.FC = () => {
                           permCollectionsViewMode === mode
                             ? mode === 'MODERN'
                               ? 'bg-emerald-700 text-white shadow-xs'
-                              : 'bg-amber-600 text-stone-950 shadow-xs'
+                              : 'bg-[#1f6337] text-white shadow-xs'
                             : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-[#173122]'
                         }`}
                       >
@@ -1241,7 +1241,7 @@ export const Staff: React.FC = () => {
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#2c180e] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#173122] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={applyToAllRole}

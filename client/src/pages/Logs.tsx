@@ -170,7 +170,7 @@ export const Logs: React.FC = () => {
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold self-start sm:self-auto ${
             canDeleteLog
               ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-              : 'bg-amber-50 dark:bg-[#241911] border-[#cde0d3] dark:border-[#244733] text-amber-900 dark:text-amber-300'
+              : 'bg-amber-50 dark:bg-[#13291c] border-[#cde0d3] dark:border-[#244733] text-amber-900 dark:text-amber-300'
           }`}
         >
           {canDeleteLog ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
@@ -199,8 +199,8 @@ export const Logs: React.FC = () => {
                 onClick={() => setReqStatusFilter(st)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                   reqStatusFilter === st
-                    ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
-                    : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#2e2017]'
+                    ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
+                    : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
                 }`}
               >
                 {st}
@@ -236,7 +236,7 @@ export const Logs: React.FC = () => {
                         <span className="text-xs font-black text-rose-700 dark:text-rose-400">
                           ₹{Number(r.amount || 0).toLocaleString('en-IN')}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-[#2d2016] text-stone-700 dark:text-stone-300">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 dark:bg-[#173122] text-stone-700 dark:text-stone-300">
                           {r.paymentMethod || 'CASH'}
                         </span>
                       </div>
@@ -303,7 +303,7 @@ export const Logs: React.FC = () => {
                           setReviewNotes('');
                           setReviewingReq({ item: r, action: 'REJECT' });
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-[#1a120b] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-xs font-bold cursor-pointer transition"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-white dark:bg-[#0d1d14] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-xs font-bold cursor-pointer transition"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         <span>Reject</span>
@@ -389,7 +389,7 @@ export const Logs: React.FC = () => {
                         <span className="text-xs font-black text-stone-900 dark:text-amber-100">
                           ₹{Number(log.amount || 0).toLocaleString('en-IN')}
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#edf5ef] dark:bg-[#2d2016] text-stone-700 dark:text-amber-300">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-amber-300">
                           {log.branchName || log.branchCode || 'Branch'}
                         </span>
                         <span className="text-[11px] text-stone-500 dark:text-stone-400">{logTime}</span>
@@ -443,7 +443,7 @@ export const Logs: React.FC = () => {
                       {log.installmentDetails.map((inst: any, i: number) => (
                         <span
                           key={i}
-                          className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 dark:bg-[#2a1d14] text-amber-950 dark:text-amber-300 border border-[#cde0d3] dark:border-[#244733]"
+                          className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 dark:bg-[#173122] text-amber-950 dark:text-amber-300 border border-[#cde0d3] dark:border-[#244733]"
                         >
                           {inst.installmentNumber ? `Inst. #${inst.installmentNumber}` : 'Installment'} • Reverted ₹
                           {Number(inst.revertedAmount || 0).toLocaleString('en-IN')} → {inst.restoredStatus || 'PENDING'}
@@ -503,7 +503,7 @@ export const Logs: React.FC = () => {
                 value={reviewNotes}
                 onChange={(e) => setReviewNotes(e.target.value)}
                 placeholder="Optional note for staff..."
-                className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
               />
             </div>
             <div className="flex items-center justify-end gap-2 pt-2">

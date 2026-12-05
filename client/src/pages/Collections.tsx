@@ -1416,7 +1416,7 @@ export const Collections: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setEntryCollectionDate(getTodayDateString())}
-                className="text-[10px] bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded-md font-bold cursor-pointer transition shadow-xs whitespace-nowrap"
+                className="text-[10px] bg-[#1f6337] hover:bg-[#164b29] text-white px-2 py-0.5 rounded-md font-bold cursor-pointer transition shadow-xs whitespace-nowrap"
                 title="Reset collection entry date to Today"
               >
                 Reset Today
@@ -1569,7 +1569,7 @@ export const Collections: React.FC = () => {
           <button
             type="button"
             onClick={() => setEntryCollectionDate(getTodayDateString())}
-            className="px-3 py-1 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0 shadow-xs"
+            className="px-3 py-1 bg-[#1f6337] hover:bg-[#164b29] text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0 shadow-xs"
           >
             Reset to Today
           </button>
@@ -1626,7 +1626,7 @@ export const Collections: React.FC = () => {
               className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
                 collectionMode === 'LIVE'
                   ? 'bg-[#1f6337] text-white border-amber-700 shadow-sm'
-                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#1a120b] dark:text-stone-200 dark:border-[#244733]'
+                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#0d1d14] dark:text-stone-200 dark:border-[#244733]'
               }`}
               title="Loans within regular route schedule (last installment date not crossed)"
             >
@@ -1643,7 +1643,7 @@ export const Collections: React.FC = () => {
               className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
                 collectionMode === 'OVERDUE'
                   ? 'bg-rose-800 text-white border-rose-900 shadow-sm'
-                  : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-50 dark:bg-[#1a120b] dark:text-rose-300 dark:border-rose-900/50'
+                  : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-50 dark:bg-[#0d1d14] dark:text-rose-300 dark:border-rose-900/50'
               }`}
               title="Loans whose final installment date has passed (CLOSED_OD)"
             >
@@ -1659,14 +1659,14 @@ export const Collections: React.FC = () => {
               onClick={() => setCollectionMode('ALL')}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
                 collectionMode === 'ALL'
-                  ? 'bg-amber-700 text-white border-amber-800 shadow-sm'
-                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#1a120b] dark:text-stone-200 dark:border-[#244733]'
+                  ? 'bg-[#1f6337] text-white border-[#164b29] shadow-sm'
+                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#0d1d14] dark:text-stone-200 dark:border-[#244733]'
               }`}
               title="Combined view of both Live and Overdue (CLOSED_OD) accounts"
             >
               <span>All</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                collectionMode === 'ALL' ? 'bg-amber-200 text-amber-950' : 'bg-[#dcebe0] text-stone-900'
+                collectionMode === 'ALL' ? 'bg-[#ecc26a] text-[#0c2215]' : 'bg-[#dcebe0] text-stone-900'
               }`}>
                 {modeCounts.all}
               </span>
@@ -1703,7 +1703,7 @@ export const Collections: React.FC = () => {
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
                   isSelected
                     ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                    : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-600 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#163322]'
+                    : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-600 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#163322]'
                 }`}
               >
                 <Calendar className="w-3.5 h-3.5 text-amber-500" />
@@ -1711,7 +1711,7 @@ export const Collections: React.FC = () => {
                 {isToday && (
                   <span
                     className="inline-flex items-center text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
-                    style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                    style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#112419' }}
                   >
                     TODAY
                   </span>
@@ -1756,7 +1756,7 @@ export const Collections: React.FC = () => {
                   <div
                     key={day}
                     onClick={() => handleDaySelect(day)}
-                    className="bg-[#ffffff] dark:bg-[#201712] p-3.5 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs cursor-pointer hover:border-amber-600/50 transition group"
+                    className="bg-[#ffffff] dark:bg-[#112419] p-3.5 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs cursor-pointer hover:border-amber-600/50 transition group"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-black uppercase text-[#164b29] dark:text-amber-200 flex items-center gap-1.5">
@@ -1764,7 +1764,7 @@ export const Collections: React.FC = () => {
                         {isToday && (
                           <span
                             className="inline-flex items-center text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
-                            style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                            style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#112419' }}
                           >
                             TODAY
                           </span>
@@ -1917,14 +1917,14 @@ export const Collections: React.FC = () => {
                             <div className="inline-flex items-center gap-1.5">
                               <span
                                 className="inline-flex items-center text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border shadow-2xs"
-                                style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                                style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#112419' }}
                               >
                                 {item.collectionDay}
                               </span>
                               {item.collectionDay === todayWeekday && (
                                 <span
                                   className="inline-flex items-center text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
-                                  style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                                  style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#112419' }}
                                 >
                                   TODAY
                                 </span>
@@ -1939,7 +1939,7 @@ export const Collections: React.FC = () => {
                       </div>
 
                       {/* Group Totals */}
-                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-semibold bg-[#f5faf6] dark:bg-[#1a120b] px-3.5 py-2 rounded-xl border border-[#dcebe0] dark:border-[#244733]">
+                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-semibold bg-[#f5faf6] dark:bg-[#0d1d14] px-3.5 py-2 rounded-xl border border-[#dcebe0] dark:border-[#244733]">
                         <div>
                           <span className="text-stone-500 dark:text-stone-400 text-[10px] uppercase block font-bold">Expected Due</span>
                           <strong className="text-stone-900 dark:text-white font-black text-sm">₹{grpExpected.toLocaleString('en-IN')}</strong>
@@ -1968,7 +1968,7 @@ export const Collections: React.FC = () => {
                               }
                               className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer border ${
                                 isGroupExpanded
-                                  ? 'bg-[#163322] hover:bg-[#342419] text-amber-300 border-amber-700/70'
+                                  ? 'bg-[#163322] hover:bg-[#1f422e] text-amber-300 border-amber-700/70'
                                   : isGroupPaid
                                   ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-300 dark:border-emerald-700'
                                   : 'bg-gradient-to-r from-emerald-700 to-teal-800 hover:from-emerald-600 hover:to-teal-700 text-white border-emerald-800'
@@ -2348,7 +2348,7 @@ export const Collections: React.FC = () => {
                                           <button
                                             onClick={() => handleOpenActionModal(m, undefined, item.group)}
                                             disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
-                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#342419] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] transition cursor-pointer disabled:opacity-50"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#1f422e] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] transition cursor-pointer disabled:opacity-50"
                                             title="Record recovery payment or account actions"
                                           >
                                             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
@@ -2372,7 +2372,7 @@ export const Collections: React.FC = () => {
                                           <button
                                             onClick={() => handleOpenActionModal(m, undefined, item.group)}
                                             disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
-                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#342419] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#1f422e] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
                                             title="Record partial repayment, mark advance due, or request collection reversal"
                                           >
                                             <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
@@ -2410,7 +2410,7 @@ export const Collections: React.FC = () => {
                                         <button
                                           onClick={() => handleOpenActionModal(m, undefined, item.group)}
                                           disabled={isOffline && !canUseOfflineOutbox}
-                                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-[#1a120b] hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12] text-stone-700 dark:text-stone-300 font-bold rounded-lg text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-[#0d1d14] hover:bg-[#edf5ef] dark:hover:bg-[#173122] text-stone-700 dark:text-stone-300 font-bold rounded-lg text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
                                           title="Record advance due or request collection reversal"
                                         >
                                           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
@@ -2437,7 +2437,7 @@ export const Collections: React.FC = () => {
                 );
               })
             ) : (
-              <div className="bg-white/70 dark:bg-[#201712]/70 backdrop-blur-xs p-12 text-center text-xs text-stone-500 font-medium rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs space-y-3">
+              <div className="bg-white/70 dark:bg-[#112419]/70 backdrop-blur-xs p-12 text-center text-xs text-stone-500 font-medium rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs space-y-3">
                 {user?.role === 'COLLECTION_STAFF' ? (
                   <div className="space-y-2 max-w-md mx-auto py-4">
                     <p className="text-sm font-black text-stone-900">
@@ -2473,7 +2473,7 @@ export const Collections: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsActionModalOpen(false)}
-                className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-[#2c1d12] text-stone-400 hover:text-stone-700 dark:hover:text-amber-200 transition"
+                className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-[#173122] text-stone-400 hover:text-stone-700 dark:hover:text-amber-200 transition"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2523,7 +2523,7 @@ export const Collections: React.FC = () => {
             </div>
 
             {/* Segmented Mode Tabs */}
-            <div className="flex items-center gap-1 bg-[#ede4d3] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+            <div className="flex items-center gap-1 bg-[#d9e8de] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
               <button
                 type="button"
                 onClick={() => {
@@ -2532,7 +2532,7 @@ export const Collections: React.FC = () => {
                 }}
                 className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
                   actionTab === 'COLLECT'
-                    ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
                     : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
                 }`}
               >
@@ -2549,7 +2549,7 @@ export const Collections: React.FC = () => {
                 }}
                 className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
                   actionTab === 'ADVANCE'
-                    ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
                     : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
                 }`}
               >
@@ -2595,7 +2595,7 @@ export const Collections: React.FC = () => {
                         const nextInst = actionMember.upcomingInstallments?.[0];
                         setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || ''));
                       }}
-                      className="inline-flex items-center gap-1 px-3 py-1 bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1 bg-[#1f6337] hover:bg-[#164b29] text-white font-bold rounded-lg text-xs transition cursor-pointer"
                     >
                       <span>Switch to Mark Advance Due</span>
                       <ArrowRight className="w-3.5 h-3.5" />
@@ -2616,7 +2616,7 @@ export const Collections: React.FC = () => {
                     value={actionAmount}
                     onChange={(e) => setActionAmount(e.target.value)}
                     placeholder="Enter received amount..."
-                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
                   />
 
                   {/* Quick Presets */}
@@ -2628,8 +2628,8 @@ export const Collections: React.FC = () => {
                         onClick={() => setActionAmount(String(amt))}
                         className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                           String(actionAmount) === String(amt)
-                            ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
-                            : 'bg-white dark:bg-[#1a120b] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12]'
+                            ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border-emerald-700 dark:border-[#ecc26a]/40'
+                            : 'bg-white dark:bg-[#0d1d14] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
                         }`}
                       >
                         {amt === actionMember.totalOverdueDue && actionMember.overdueWeeks > 1 
@@ -2702,7 +2702,7 @@ export const Collections: React.FC = () => {
                     required
                     value={modalCollectionDate}
                     onChange={(e) => setModalCollectionDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
                   />
                 </div>
 
@@ -2720,7 +2720,7 @@ export const Collections: React.FC = () => {
                     value={isOffline ? 'CASH' : paymentMethod}
                     disabled={isOffline}
                     onChange={(e) => setPaymentMethod(e.target.value as any)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
                   >
                     <option value="CASH">CASH (Field / Hand Collection)</option>
                     {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
@@ -2736,7 +2736,7 @@ export const Collections: React.FC = () => {
                     value={remarks}
                     onChange={(e) => setRemarks(e.target.value)}
                     placeholder="e.g. Paid in morning / will clear balance tomorrow"
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
 
@@ -2779,7 +2779,7 @@ export const Collections: React.FC = () => {
                         return (
                           <div
                             key={idx}
-                            className="flex items-center justify-between p-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-lg text-xs"
+                            className="flex items-center justify-between p-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-lg text-xs"
                           >
                             <span className="font-bold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
                               <FastForward className="w-3.5 h-3.5 text-amber-600" />
@@ -2809,7 +2809,7 @@ export const Collections: React.FC = () => {
                     value={actionAmount}
                     onChange={(e) => setActionAmount(e.target.value)}
                     placeholder="Enter advance amount..."
-                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
                   />
 
                   {/* Quick Advance Week Presets */}
@@ -2827,8 +2827,8 @@ export const Collections: React.FC = () => {
                             onClick={() => setActionAmount(String(sumWks))}
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
                               String(actionAmount) === String(sumWks)
-                                ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
-                                : 'bg-white dark:bg-[#1a120b] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12]'
+                                ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border-emerald-700 dark:border-[#ecc26a]/40'
+                                : 'bg-white dark:bg-[#0d1d14] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
                             }`}
                           >
                             +{numWks} {numWks === 1 ? actionUnits.singular : actionUnits.plural} Advance (₹{sumWks.toLocaleString('en-IN')})
@@ -2907,7 +2907,7 @@ export const Collections: React.FC = () => {
                     required
                     value={modalCollectionDate}
                     onChange={(e) => setModalCollectionDate(e.target.value)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
                   />
                 </div>
 
@@ -2925,7 +2925,7 @@ export const Collections: React.FC = () => {
                     value={isOffline ? 'CASH' : paymentMethod}
                     disabled={isOffline}
                     onChange={(e) => setPaymentMethod(e.target.value as any)}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
                   >
                     <option value="CASH">CASH (Field / Hand Collection)</option>
                     {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
@@ -2941,7 +2941,7 @@ export const Collections: React.FC = () => {
                     value={remarks}
                     onChange={(e) => setRemarks(e.target.value)}
                     placeholder={`e.g. Borrower traveling next ${actionUnits.lowerSingular} / paid in advance`}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
 
@@ -3022,7 +3022,7 @@ export const Collections: React.FC = () => {
                         value={reversalReason}
                         onChange={(e) => setReversalReason(e.target.value)}
                         placeholder="e.g. Wrong borrower marked paid / incorrect amount entered"
-                        className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                        className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
                       />
                     </div>
                   </>
@@ -3119,7 +3119,7 @@ export const Collections: React.FC = () => {
                       onClick={() => setModalStaffTab('ALL')}
                       className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                         modalStaffTab === 'ALL'
-                          ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 shadow-xs'
+                          ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] shadow-xs'
                           : 'text-stone-700 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
                       }`}
                     >
@@ -3134,7 +3134,7 @@ export const Collections: React.FC = () => {
                           onClick={() => setModalStaffTab(sKey)}
                           className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
                             modalStaffTab === sKey
-                              ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 shadow-xs'
+                              ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] shadow-xs'
                               : 'text-stone-700 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
                           }`}
                         >
@@ -3156,13 +3156,13 @@ export const Collections: React.FC = () => {
 
                 return (
                   <div key={sKey} className="bg-white dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-sm overflow-hidden">
-                    <div className="p-3 bg-gradient-to-r from-[#2a1c12] via-[#1e140d] to-[#2a1c12] border-b border-emerald-900/50 text-center">
+                    <div className="p-3 bg-gradient-to-r from-[#173122] via-[#112419] to-[#173122] border-b border-emerald-900/50 text-center">
                       <h4 className="text-xs font-black text-amber-300 tracking-widest uppercase flex items-center justify-center gap-2">
                         <Users className="w-3.5 h-3.5 text-amber-400" />
                         <span>{staffObj.name}</span>
                       </h4>
                     </div>
-                    <div className="p-3 bg-[#edf5ef]/50 dark:bg-[#1a110a] overflow-x-auto">
+                    <div className="p-3 bg-[#edf5ef]/50 dark:bg-[#0d1d14] overflow-x-auto">
                       <table className="w-full min-w-[320px] text-center text-xs font-semibold">
                         <thead className="bg-[#edf5ef] dark:bg-[#173122] text-[#164b29] dark:text-amber-300 border-b border-[#cde0d3] dark:border-[#244733] text-[11px] font-bold uppercase tracking-wider">
                           <tr>
@@ -3252,11 +3252,11 @@ export const Collections: React.FC = () => {
                           </tr>
                         </tbody>
                         <tfoot>
-                          <tr className="border-t-2 border-amber-600/70 bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-amber-500/10 dark:from-amber-950/40 dark:via-amber-900/30 dark:to-amber-950/40 font-black text-xs text-stone-950 dark:text-white">
-                            <td colSpan={2} className="py-2.5 px-3 text-center tracking-wider text-[#164b29] dark:text-amber-300 font-bold uppercase">
+                          <tr className="border-t-2 border-emerald-600/70 bg-gradient-to-r from-emerald-500/10 via-emerald-500/20 to-emerald-500/10 dark:from-emerald-950/50 dark:via-emerald-900/40 dark:to-emerald-950/50 font-black text-xs text-stone-950 dark:text-white">
+                            <td colSpan={2} className="py-2.5 px-3 text-center tracking-wider text-[#164b29] dark:text-[#ecc26a] font-bold uppercase">
                               TOTAL
                             </td>
-                            <td className="py-2.5 px-3 text-right font-black font-mono text-sm text-stone-950 dark:text-amber-300">
+                            <td className="py-2.5 px-3 text-right font-black font-mono text-sm text-[#164b29] dark:text-[#ecc26a]">
                               ₹{staffTotal.toLocaleString('en-IN')}
                             </td>
                           </tr>
@@ -3413,7 +3413,7 @@ export const Collections: React.FC = () => {
                                   );
                                 }
                               }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-stone-950 font-black shadow-xs cursor-pointer"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1f6337] hover:bg-[#164b29] text-white font-black shadow-xs cursor-pointer"
                             >
                               <FastForward className="w-3.5 h-3.5" />
                               <span>Apply as Next {item.weekday === 'MONTHLY' ? 'Month' : 'Week'} Advance</span>

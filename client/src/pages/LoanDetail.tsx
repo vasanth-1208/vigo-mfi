@@ -902,8 +902,8 @@ export const LoanDetail: React.FC = () => {
       {/* Assign / Transfer Staff Modal */}
       {isAssignModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#38251b] my-auto">
-            <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#38251b] pb-3">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] my-auto">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <h3 className="text-base font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
                 <UserCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                 <span>Transfer / Assign Collection Staff</span>
@@ -942,7 +942,7 @@ export const LoanDetail: React.FC = () => {
                 </select>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#38251b]">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
                 <button
                   type="button"
                   onClick={() => setIsAssignModalOpen(false)}

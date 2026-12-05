@@ -135,7 +135,7 @@ export const Notifications: React.FC = () => {
             type="button"
             disabled={markAllMutation.isPending || unreadCount === 0}
             onClick={() => markAllMutation.mutate()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#163322] hover:bg-amber-900 dark:bg-amber-600 dark:hover:bg-amber-500 text-amber-200 dark:text-stone-950 rounded-xl text-xs font-black cursor-pointer transition disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] hover:bg-[#164b29] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white rounded-xl text-xs font-black cursor-pointer transition disabled:opacity-50"
           >
             <CheckCheck className="w-3.5 h-3.5" />
             <span>Mark All Read</span>
@@ -180,7 +180,7 @@ export const Notifications: React.FC = () => {
             onClick={() => setFilter(tab.key)}
             className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               filter === tab.key
-                ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
                 : 'text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
             }`}
           >
@@ -218,12 +218,12 @@ export const Notifications: React.FC = () => {
                 key={id}
                 className={`rounded-2xl border p-4 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                   !n.isRead
-                    ? 'bg-[#f2f8f4] dark:bg-[#241810] border-amber-400/70 dark:border-amber-600/60 shadow-xs'
+                    ? 'bg-[#f2f8f4] dark:bg-[#13291c] border-amber-400/70 dark:border-amber-600/60 shadow-xs'
                     : 'bg-white/80 dark:bg-[#0d1d14] border-[#cde0d3] dark:border-[#244733]'
                 }`}
               >
                 <div className="flex items-start gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-[#edf5ef] dark:bg-[#2a1d14] border border-[#cde0d3] dark:border-[#244733] flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] flex items-center justify-center shrink-0 mt-0.5">
                     {renderIcon(n.type)}
                   </div>
                   <div className="min-w-0 space-y-1">
@@ -254,7 +254,7 @@ export const Notifications: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleOpen(n)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#163322] hover:bg-amber-900 dark:bg-amber-600 dark:hover:bg-amber-500 text-amber-200 dark:text-stone-950 rounded-xl text-xs font-bold cursor-pointer transition"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#1f6337] hover:bg-[#164b29] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white rounded-xl text-xs font-bold cursor-pointer transition"
                     >
                       <span>Open</span>
                       <ExternalLink className="w-3 h-3" />

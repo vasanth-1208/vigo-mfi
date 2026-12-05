@@ -309,7 +309,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
               onClick={() => { setPageSize(size); setCurrentPage(1); }}
               className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
                 pageSize === size
-                  ? 'bg-amber-600 text-white shadow-xs'
+                  ? 'bg-[#1f6337] text-white shadow-xs'
                   : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
               }`}
             >
@@ -326,7 +326,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             key={day}
             onClick={() => setSelectedDay(day)}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${selectedDay === day
-                ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-white shadow-xs border border-emerald-800/60 dark:border-amber-500'
+                ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] shadow-xs border border-emerald-800/60 dark:border-amber-500'
                 : 'bg-white dark:bg-[#112419] border border-slate-200 dark:border-[#244733] text-slate-600 dark:text-stone-300 hover:bg-slate-50 dark:hover:bg-[#173122]'
               }`}
           >
@@ -822,7 +822,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                 <button
                   type="submit"
                   disabled={followUpMutation.isPending}
-                  className="px-4 py-2 bg-gradient-to-r from-amber-700 to-amber-600 hover:from-amber-600 hover:to-amber-500 text-white rounded-lg font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-lg font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {followUpMutation.isPending ? 'Saving...' : 'Save Follow-Up'}
                 </button>

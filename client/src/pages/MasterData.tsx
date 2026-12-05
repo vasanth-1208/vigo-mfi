@@ -182,7 +182,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
             }}
             disabled={isSaving}
             rows={2}
-            className="w-full px-2 py-1 bg-white border-2 border-amber-600 rounded-lg text-xs font-medium text-stone-900 shadow-md outline-none resize-y min-w-[200px]"
+            className="w-full px-2 py-1 bg-white border-2 border-emerald-600 rounded-lg text-xs font-medium text-stone-900 shadow-md outline-none resize-y min-w-[200px]"
           />
         ) : (
           <input
@@ -193,7 +193,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
             onBlur={handleCommit}
             onKeyDown={handleKeyDown}
             disabled={isSaving}
-            className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none min-w-[70px] max-w-[280px]"
+            className="px-2 py-0.5 bg-white border-2 border-emerald-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none min-w-[70px] max-w-[280px]"
           />
         )}
         {isSaving && <Loader2 className="w-3 h-3 text-amber-700 animate-spin shrink-0" />}
@@ -314,7 +314,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
           onChange={(e) => handleChange(e.target.value)}
           onBlur={() => setIsEditing(false)}
           disabled={isSaving}
-          className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
+          className="px-2 py-0.5 bg-white border-2 border-emerald-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
         >
           {options.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -462,7 +462,7 @@ const InlineDateCell: React.FC<{
             }
           }}
           disabled={isSaving}
-          className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
+          className="px-2 py-0.5 bg-white border-2 border-emerald-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
         />
         <button
           type="button"
@@ -1230,7 +1230,7 @@ export const MasterData: React.FC = () => {
         </div>
 
         <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-[#1f6337] dark:text-[#ecc26a] shrink-0">
             <FileSpreadsheet className="w-5 h-5" />
           </div>
           <div>
@@ -1329,7 +1329,7 @@ export const MasterData: React.FC = () => {
 
       {/* Helpful Hint / Read-Only Warning */}
       {!canEdit ? (
-        <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#2a1b11] dark:via-[#342215] dark:to-[#2a1b11] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-[#164b29] dark:text-amber-200 shadow-xs">
+        <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#173122] dark:via-[#1f422e] dark:to-[#173122] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-[#164b29] dark:text-amber-200 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-500/25 border border-amber-400/40 dark:border-amber-600/40 flex items-center justify-center shrink-0">
               <AlertTriangle className="w-4 h-4 text-amber-800 dark:text-amber-400 shrink-0" />
@@ -1353,11 +1353,11 @@ export const MasterData: React.FC = () => {
           </span>
         </div>
       ) : (
-        <div className="bg-amber-50/80 dark:bg-[#251810] border border-amber-200/80 dark:border-[#244733] rounded-2xl p-3 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shadow-xs">
+        <div className="bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-2xl p-3 flex items-center justify-between text-xs text-[#164b29] dark:text-emerald-100 shadow-xs">
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-[#1f6337] dark:text-[#ecc26a] shrink-0" />
             <span>
-              <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-amber-200/60 dark:bg-amber-900/60 rounded text-[10px] font-mono border border-amber-300/60 dark:border-amber-700/60">Enter</kbd> or click outside to save instantly.
+              <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-[#dcebe0] dark:bg-emerald-900/60 rounded text-[10px] font-mono border border-[#cde0d3] dark:border-emerald-700/60">Enter</kbd> or click outside to save instantly.
             </span>
           </div>
         </div>
@@ -3494,7 +3494,7 @@ export const MasterData: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateCustMutation.isPending}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {updateCustMutation.isPending ? 'Saving...' : 'Save Customer Changes'}
                 </button>
@@ -3666,7 +3666,7 @@ export const MasterData: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateLoanMutation.isPending}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {updateLoanMutation.isPending ? 'Saving...' : 'Save Loan Changes'}
                 </button>
@@ -3825,7 +3825,7 @@ export const MasterData: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateInstMutation.isPending}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {updateInstMutation.isPending ? 'Saving...' : `Save ${getInstallmentUnits(scheduleLoan).singular} Changes`}
                 </button>
@@ -3936,7 +3936,7 @@ export const MasterData: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateGroupMutation.isPending}
-                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
                 >
                   {updateGroupMutation.isPending ? 'Saving...' : 'Save Group Changes'}
                 </button>

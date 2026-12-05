@@ -660,7 +660,7 @@ export const Cashbook: React.FC = () => {
                   {ledgerData?.credits?.length > 0 ? (
                     ledgerData.credits.map((cr: any, idx: number) => {
                       return (
-                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#1a120b] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
                           <div className="flex-1 pr-3">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{cr.particulars}</span>
@@ -709,7 +709,7 @@ export const Cashbook: React.FC = () => {
                   {ledgerData?.debits?.length > 0 ? (
                     ledgerData.debits.map((db: any, idx: number) => {
                       return (
-                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#1a120b] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
+                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
                           <div className="flex-1 pr-3">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{db.particulars}</span>
@@ -761,7 +761,7 @@ export const Cashbook: React.FC = () => {
           {/* ======================================================== */}
           <div className="space-y-4 pt-2">
             {/* Registers Header & Filter Bar */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-[#f2f8f4] dark:bg-[#201712] rounded-2xl border border-[#cde0d3] dark:border-[#244733]">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-[#f2f8f4] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733]">
               <div>
                 <h3 className="text-sm font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
                   <Layers className="w-4 h-4 text-amber-700" />
@@ -780,7 +780,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
                     detailTab === 'ALL'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   All Records
@@ -791,7 +791,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                     detailTab === 'COLLECTIONS'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   <Coins className="w-3.5 h-3.5 text-emerald-600" />
@@ -803,7 +803,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                     detailTab === 'DISBURSEMENTS'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   <HandCoins className="w-3.5 h-3.5 text-amber-600" />
@@ -815,7 +815,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                     detailTab === 'EXPENSES'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-rose-600" />
@@ -827,7 +827,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                     detailTab === 'TRANSFERS'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   <Layers className="w-3.5 h-3.5 text-sky-600" />
@@ -839,7 +839,7 @@ export const Cashbook: React.FC = () => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
                     detailTab === 'PARTNER'
                       ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                      : 'bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
                   }`}
                 >
                   <HandCoins className="w-3.5 h-3.5 text-amber-500" />
@@ -857,7 +857,7 @@ export const Cashbook: React.FC = () => {
                   value={detailSearch}
                   onChange={(e) => setDetailSearch(e.target.value)}
                   placeholder="Search borrower, receipt #, group name, collector, or voucher..."
-                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                  className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 shadow-2xs"
                 />
                 {detailSearch && (
                   <button
@@ -950,7 +950,7 @@ export const Cashbook: React.FC = () => {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#1a120b] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
                           <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
@@ -1043,7 +1043,7 @@ export const Cashbook: React.FC = () => {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#1a120b] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Account #" sortKey="loanNumber" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
                           <SortableTh label="Borrower / Phone" sortKey="customerName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
@@ -1139,7 +1139,7 @@ export const Cashbook: React.FC = () => {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#1a120b] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Voucher / Ref #" sortKey="voucherNumber" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
                           <SortableTh label="Category" sortKey="category" sortState={expSort} onSort={(k, d) => toggleLedgerSort('expenses', k, d)} className="py-2.5" />
@@ -1228,7 +1228,7 @@ export const Cashbook: React.FC = () => {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#1a120b] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Transfer Ref #" sortKey="transferNumber" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" />
                           <SortableTh label="Transfer Date" sortKey="transferDate" sortState={trfSort} onSort={(k, d) => toggleLedgerSort('transfers', k, d)} className="py-2.5" defaultDir="desc" />
@@ -1332,7 +1332,7 @@ export const Cashbook: React.FC = () => {
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-[#f2f8f4] dark:bg-[#1a120b] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                      <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="PTS / PTR #" sortKey="vNo" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
                           <SortableTh label="Partner / Owner Name" sortKey="partnerName" sortState={partSort} onSort={(k, d) => toggleLedgerSort('partner', k, d)} className="py-2.5" />
@@ -1414,7 +1414,7 @@ export const Cashbook: React.FC = () => {
                     type="button"
                     onClick={handleSaveDenominations}
                     disabled={saveDenomMutation.isPending}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] text-white font-bold rounded-xl text-xs hover:bg-[#322319] transition cursor-pointer shadow-xs disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] text-white font-bold rounded-xl text-xs hover:bg-[#1c3b29] transition cursor-pointer shadow-xs disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Tally'}</span>
@@ -1750,7 +1750,7 @@ export const Cashbook: React.FC = () => {
       {/* Partner Cash Flow / Capital Adjustment Modal */}
       {isEntryModalOpen && (
         <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-[#ffffff] dark:bg-[#1f1712] rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#cde0d3] dark:border-[#244733] space-y-5 animate-in fade-in duration-200">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#cde0d3] dark:border-[#244733] space-y-5 animate-in fade-in duration-200">
             <div className="flex items-center justify-between border-b border-[#dcebe0] dark:border-[#244733] pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400">
@@ -1827,7 +1827,7 @@ export const Cashbook: React.FC = () => {
                   placeholder="Enter partner name"
                   value={partnerFormData.partnerName}
                   onChange={(e) => setPartnerFormData({ ...partnerFormData, partnerName: e.target.value })}
-                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                  className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
                 />
               </div>
 
@@ -1839,7 +1839,7 @@ export const Cashbook: React.FC = () => {
                 <select
                   value={partnerFormData.reasonPreset}
                   onChange={(e) => setPartnerFormData({ ...partnerFormData, reasonPreset: e.target.value })}
-                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs cursor-pointer"
+                  className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs cursor-pointer"
                 >
                   {partnerFormData.type === 'CREDIT' ? (
                     <>
@@ -1870,7 +1870,7 @@ export const Cashbook: React.FC = () => {
                     placeholder="Enter custom description..."
                     value={partnerFormData.customCategory}
                     onChange={(e) => setPartnerFormData({ ...partnerFormData, customCategory: e.target.value.toUpperCase() })}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
                   />
                 </div>
               )}
@@ -1889,7 +1889,7 @@ export const Cashbook: React.FC = () => {
                     placeholder="0"
                     value={partnerFormData.amount}
                     onChange={(e) => setPartnerFormData({ ...partnerFormData, amount: e.target.value })}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-sm font-black text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-sm font-black text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
                   />
                 </div>
                 <div>
@@ -1901,7 +1901,7 @@ export const Cashbook: React.FC = () => {
                     placeholder="e.g. PTR-101"
                     value={partnerFormData.vNo}
                     onChange={(e) => setPartnerFormData({ ...partnerFormData, vNo: e.target.value })}
-                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
                   />
                 </div>
               </div>
@@ -1916,7 +1916,7 @@ export const Cashbook: React.FC = () => {
                   placeholder="Additional notes about partner transaction or settlement agreement..."
                   value={partnerFormData.description}
                   onChange={(e) => setPartnerFormData({ ...partnerFormData, description: e.target.value })}
-                  className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                  className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
                 />
               </div>
 
@@ -1941,7 +1941,7 @@ export const Cashbook: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsEntryModalOpen(false)}
-                  className="px-4 py-2 bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#322319] text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                  className="px-4 py-2 bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#1c3b29] text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition cursor-pointer"
                 >
                   Cancel
                 </button>

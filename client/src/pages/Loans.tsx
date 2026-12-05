@@ -1339,7 +1339,7 @@ export const Loans: React.FC = () => {
                   onClick={() => { setPageSize(size); setCurrentPage(1); }}
                   className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
                     pageSize === size
-                      ? 'bg-amber-600 text-white shadow-xs'
+                      ? 'bg-[#1f6337] text-white shadow-xs'
                       : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
                   }`}
                 >
@@ -1362,7 +1362,7 @@ export const Loans: React.FC = () => {
         </div>
 
         {/* Day-Wise Route Filters & Controls (2-Line Balanced Layout) */}
-        <div className="bg-[#edf5ef] dark:bg-[#1f1712] p-2.5 rounded-2xl border border-[#cde0d3] dark:border-emerald-900/40 space-y-2">
+        <div className="bg-[#edf5ef] dark:bg-[#112419] p-2.5 rounded-2xl border border-[#cde0d3] dark:border-emerald-900/40 space-y-2">
           {/* Line 1: Route Day (Mon-Fri) on Left | Customer-Wise / Group-Wise on Right */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
@@ -1486,7 +1486,7 @@ export const Loans: React.FC = () => {
               newParams.delete('date');
               setSearchParams(newParams);
             }}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#1e140d] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#112419] border border-stone-200 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:text-stone-950 font-semibold cursor-pointer transition text-[11px]"
           >
             <X className="w-3.5 h-3.5" />
             <span>Show All Loans</span>
@@ -2174,7 +2174,7 @@ export const Loans: React.FC = () => {
                         {/* Expanded Group Members Rows */}
                         {isExpanded && (
                           <tr>
-                            <td colSpan={canMutate ? 9 : 8} className="p-0 bg-[#fbf9f4]">
+                            <td colSpan={canMutate ? 9 : 8} className="p-0 bg-[#f6faf7]">
                               <div className="p-3 pl-4 md:pl-12 border-y border-[#cde0d3] overflow-x-auto">
                                 <table className="w-full min-w-[680px] text-left text-xs bg-white rounded-xl border border-[#cde0d3] overflow-hidden">
                                   <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider text-[10px]">
@@ -3453,7 +3453,7 @@ export const Loans: React.FC = () => {
                         onClick={() => handleSelectPreset(p.code)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                           managerLoanForm.selectedPresetCode === p.code
-                            ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
+                            ? 'bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white shadow-md font-black'
                             : 'bg-[#173122] text-stone-300 hover:text-amber-200 border border-emerald-950/60'
                         }`}
                       >
@@ -3465,7 +3465,7 @@ export const Loans: React.FC = () => {
                     onClick={() => handleSelectPreset('CUSTOM')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
                       managerLoanForm.selectedPresetCode === 'CUSTOM'
-                        ? 'bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 shadow-md font-black'
+                        ? 'bg-gradient-to-r from-[#1f6337] to-[#2d7d46] text-white shadow-md font-black'
                         : 'bg-[#173122] text-stone-300 hover:text-amber-200 border border-emerald-950/60'
                     }`}
                   >
