@@ -1,0 +1,141 @@
+/**
+ * Synthesizes non-persistent display receipt rows for historical paid installments
+ * that were imported from branch ledgers without individual `Payment` documents,
+ * so Repayment Collections tables show accurate installment dates & amounts
+ * without altering Cashbook ledgers or daily snapshots.
+ */
+export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments: any[]): any[] {
+  const realPayments = (rawPayments || []).map((p: any) =>
+    p && typeof p.toObject === 'function' ? p.toObject() : { ...p }
+  );
+
+  const realTotal = realPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const instPaidTotal = (installments || []).reduce((sum, i) => sum + (Number(i.paidAmount) || 0), 0);
+
+  if (instPaidTotal <= 0) {
+    return realPayments;
+  }
+
+  // If unallocated real payments already cover all paid installments (e.g. legacy imported Payment rows), keep them as-is.
+  const hasAnyAllocations = realPayments.some((p) => Array.isArray(p.allocations) && p.allocations.length > 0);
+  if (!hasAnyAllocations && realTotal >= instPaidTotal) {
+    return realPayments;
+  }
+
+  const instNumberById = new Map<string, number>();
+  for (const inst of installments || []) {
+    if (inst?._id) {
+      instNumberById.set(String(inst._id), Number(inst.installmentNumber));
+    }
+  }
+
+  const coveredByInst = new Map<number, number>();
+  let unallocatedRealAmount = 0;
+
+  for (const p of realPayments) {
+    const allocs = Array.isArray(p.allocations) ? p.allocations : [];
+    if (allocs.length > 0) {
+      let allocSum = 0;
+      for (const a of allocs) {
+        const instNo = Number(
+          a.installmentNumber || (a.installmentId ? instNumberById.get(String(a.installmentId)) : 0)
+        );
+        const amt = Number(a.amount || 0);
+        if (instNo > 0 && amt > 0) {
+          coveredByInst.set(instNo, (coveredByInst.get(instNo) || 0) + amt);
+          allocSum += amt;
+        }
+      }
+      if (allocSum === 0 && (Number(p.amount) || 0) > 0) {
+        unallocatedRealAmount += Number(p.amount) || 0;
+      }
+    } else if ((Number(p.amount) || 0) > 0) {
+      unallocatedRealAmount += Number(p.amount) || 0;
+    }
+  }
+
+  // Attribute any unallocated real payments from newest paid installment backwards so we never double-count.
+  if (unallocatedRealAmount > 0) {
+    const paidInstsDesc = [...(installments || [])]
+      .filter((i) => (Number(i.paidAmount) || 0) > 0)
+      .sort((a, b) => Number(b.installmentNumber) - Number(a.installmentNumber));
+
+    for (const inst of paidInstsDesc) {
+      if (unallocatedRealAmount <= 0) break;
+      const instNo = Number(inst.installmentNumber);
+      const already = coveredByInst.get(instNo) || 0;
+      const paid = Number(inst.paidAmount) || 0;
+      const uncovered = Math.max(0, paid - already);
+      if (uncovered > 0) {
+        const take = Math.min(uncovered, unallocatedRealAmount);
+        coveredByInst.set(instNo, already + take);
+        unallocatedRealAmount = Math.round((unallocatedRealAmount - take) * 100) / 100;
+      }
+    }
+  }
+
+  const fallbackCollector =
+    loan?.assignedStaffName ||
+    loan?.assignedStaffId?.name ||
+    loan?.groupId?.staffName ||
+    'Branch Staff';
+
+  const isMonthly =
+    String(loan?.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
+    String(loan?.collectionDay || loan?.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+  const unitLabel = isMonthly ? 'Month' : 'Week';
+  const shortPrefix = isMonthly ? 'M' : 'W';
+
+  const syntheticReceipts: any[] = [];
+  for (const inst of installments || []) {
+    const paidAmt = Number(inst.paidAmount) || 0;
+    if (paidAmt <= 0) continue;
+
+    const instNo = Number(inst.installmentNumber);
+    const covered = coveredByInst.get(instNo) || 0;
+    const remaining = Math.round((paidAmt - covered) * 100) / 100;
+    if (remaining <= 0) continue;
+
+    const payDate = inst.paidDate || inst.dueDate || loan?.loanDate || loan?.createdAt || new Date();
+    const isDiscount = inst.status === 'DISCOUNT';
+    const isWaived = inst.status === 'WAIVED';
+    const method = isDiscount ? 'DISCOUNT' : 'CASH';
+    const customRemark = typeof inst.remarks === 'string' ? inst.remarks.trim() : '';
+    const hasCustomRemark = customRemark.length > 0 && customRemark !== 'Collected as per schedule';
+
+    syntheticReceipts.push({
+      _id: `ledger-${String(loan?._id || 'loan')}-w${instNo}`,
+      loanId: loan?._id,
+      customerId: loan?.customerId,
+      groupId: loan?.groupId,
+      paymentDate: payDate,
+      createdAt: payDate,
+      amount: remaining,
+      paymentMethod: method,
+      receiptNumber: `LEDGER-${shortPrefix}${instNo}`,
+      collectorName: fallbackCollector,
+      collectorId: null,
+      remarks: hasCustomRemark
+        ? customRemark
+        : inst.status === 'PARTIAL'
+          ? `Master Ledger Partial Collection (${unitLabel} ${instNo})`
+          : isDiscount
+            ? `Discount Applied (${unitLabel} ${instNo})`
+            : isWaived
+              ? `Waived (${unitLabel} ${instNo})`
+              : `Master Ledger Collection (${unitLabel} ${instNo})`,
+      isReversed: false,
+      isSyntheticLedger: true,
+    });
+  }
+
+  const combined = [...realPayments, ...syntheticReceipts];
+  combined.sort((a, b) => {
+    const tA = new Date(a.paymentDate || a.createdAt || 0).getTime();
+    const tB = new Date(b.paymentDate || b.createdAt || 0).getTime();
+    if (tB !== tA) return tB - tA;
+    return String(b.receiptNumber || '').localeCompare(String(a.receiptNumber || ''), undefined, { numeric: true });
+  });
+
+  return combined;
+}

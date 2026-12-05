@@ -1,0 +1,56 @@
+# Dependencies
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Production builds
+dist/
+dist-ssr/
+client/dist/
+server/dist/
+build/
+*.local
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+server/.env
+client/.env
+
+# Temporary / Scratch scripts & inspection logs
+scratch/
+scripts/
+server/scripts/
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Sensitive baseline / business records
+server/src/services/ledgerBaselineData.json
+server/src/services/mdLedgerBaselineData.json
+backups/
+
+# Deployment overrides
+client/public/_redirects
+
+# Excel workbooks & source spreadsheets
+files/
+*.xlsx
+*.xls
+data/source_files/
+excel_files/
+mdkm_branch/
+
+# Operating System & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+

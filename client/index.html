@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+    <meta name="description" content="VIGO Microfinance Management System - Core Banking, Collections, Loan Amortization, and Ledger" />
+    <title>VIGO Microfinance | Core Banking System</title>
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem('vigo_theme');
+          var root = document.documentElement;
+          if (theme === 'dark') {
+            root.classList.add('dark');
+            root.classList.remove('light');
+            root.style.colorScheme = 'dark';
+            root.style.backgroundColor = '#0b1710';
+          } else {
+            root.classList.remove('dark');
+            root.classList.add('light');
+            root.style.colorScheme = 'light';
+            root.style.backgroundColor = '#f6faf7';
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html.dark, html.dark body {
+        background-color: #0b1710;
+        color: #ffffff;
+      }
+      html.light, html.light body {
+        background-color: #f6faf7;
+        color: #112419;
+      }
+    </style>
+    
+    <!-- PWA Web App Manifest & Mobile Capability Tags -->
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="theme-color" content="#13311f" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#13311f" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1710" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="VIGO MFI" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="application-name" content="VIGO MFI" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

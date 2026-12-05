@@ -1,0 +1,1284 @@
+import React, { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { 
+  UserCheck, 
+  Plus, 
+  ShieldCheck, 
+  CheckCircle2, 
+  XCircle, 
+  Edit3, 
+  Trash2,
+  Search, 
+  Users, 
+  Building2, 
+  KeyRound,
+  Filter,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown
+} from 'lucide-react';
+import { api } from '../services/api';
+import { useBranch } from '../context/BranchContext';
+import { useAuth } from '../context/AuthContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { BranchPermissionsMap, PermissionLevel } from '../types';
+import {
+  ALL_PAGE_PERMISSIONS,
+  buildEditableBranchPermissions,
+  getDefaultBranchMapForRole,
+  getPageCapabilities
+} from '../utils/permissions';
+
+const extractId = (val: any): string => {
+  if (!val) return '';
+  if (typeof val === 'object') {
+    const id = val._id || val.id;
+    return id ? String(id).trim() : '';
+  }
+  const str = String(val).trim();
+  if (str === '[object Object]' || str === 'undefined' || str === 'null') return '';
+  return str;
+};
+
+export const Staff: React.FC = () => {
+  const { branches } = useBranch();
+  const { user, isAdmin, updateUserLocally, refreshUser } = useAuth();
+  const { canCreate, canEdit, canDelete, isReadOnly } = usePagePermission('staff');
+  const currentUserId = extractId(user?._id || (user as any)?.id);
+  const myBranchId = extractId(user?.branchId) || extractId((user as any)?.branch);
+  const queryClient = useQueryClient();
+
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF'>('ALL');
+  const [sortCol, setSortCol] = useState<string>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  const handleSort = (col: string) => {
+    if (sortCol === col) {
+      setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortCol(col);
+      setSortDir('asc');
+    }
+  };
+  
+  // Create Modal State
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    username: '',
+    password: '',
+    name: '',
+    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
+    branchId: '',
+    phone: '',
+    collectionsViewMode: 'MODERN' as 'MODERN' | 'CLASSIC'
+  });
+
+  // Edit / Reset Password Modal State
+  const [editingUser, setEditingUser] = useState<any | null>(null);
+  const [editForm, setEditForm] = useState({
+    username: '',
+    name: '',
+    role: 'COLLECTION_STAFF' as 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF',
+    branchId: '',
+    phone: '',
+    password: '',
+    active: true,
+    collectionsViewMode: 'MODERN' as 'MODERN' | 'CLASSIC'
+  });
+
+  // Dynamic Per-Branch 4-Level Permissions Modal State
+  const [permissionsUser, setPermissionsUser] = useState<any | null>(null);
+  const [branchPermsMap, setBranchPermsMap] = useState<BranchPermissionsMap>({});
+  const [activePermBranchId, setActivePermBranchId] = useState<string>('');
+  const [applyToAllRole, setApplyToAllRole] = useState<boolean>(false);
+  const [permCollectionsViewMode, setPermCollectionsViewMode] = useState<'MODERN' | 'CLASSIC'>('MODERN');
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['usersDirectory'],
+    queryFn: () => api.getUsers({ includeInactive: true })
+  });
+
+  const createUserMutation = useMutation({
+    mutationFn: (newU: any) => api.createUser(newU),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      setIsCreateOpen(false);
+      setCreateForm({ username: '', password: '', name: '', role: 'COLLECTION_STAFF', branchId: '', phone: '', collectionsViewMode: 'MODERN' });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to create staff account');
+    }
+  });
+
+  const updateUserMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateUser(id, data),
+    onSuccess: (_res, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      if (currentUserId && String(variables.id) === String(currentUserId)) {
+        if (variables.data?.collectionsViewMode) {
+          updateUserLocally({ collectionsViewMode: variables.data.collectionsViewMode });
+        }
+        refreshUser();
+      }
+      setEditingUser(null);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to update staff account');
+    }
+  });
+
+  const toggleViewModeMutation = useMutation({
+    mutationFn: ({ id, mode }: { id: string; mode: 'MODERN' | 'CLASSIC' }) =>
+      api.updateUser(id, { collectionsViewMode: mode }),
+    onSuccess: (_res, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+      if (currentUserId && String(variables.id) === String(currentUserId)) {
+        updateUserLocally({ collectionsViewMode: variables.mode });
+        refreshUser();
+      }
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to switch collections view mode');
+    }
+  });
+
+  const deleteUserMutation = useMutation({
+    mutationFn: (id: string) => api.deleteUser(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['staffList'] });
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to delete user account');
+    }
+  });
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!createForm.username || !createForm.password || !createForm.name) return;
+    const effectiveBranchId = isAdmin
+      ? (createForm.role === 'MAIN_ADMIN' ? null : createForm.branchId)
+      : myBranchId;
+    if (isAdmin && createForm.role !== 'MAIN_ADMIN' && !effectiveBranchId) {
+      alert('Please select a branch for this staff account.');
+      return;
+    }
+    createUserMutation.mutate({ ...createForm, branchId: effectiveBranchId });
+  };
+
+  const handleOpenEdit = (user: any) => {
+    setEditingUser(user);
+    setEditForm({
+      username: user.username || '',
+      name: user.name || '',
+      role: user.role || 'COLLECTION_STAFF',
+      branchId: user.branchId ? (user.branchId._id || user.branchId) : '',
+      phone: user.phone || '',
+      password: '',
+      active: user.active !== false,
+      collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN'
+    });
+  };
+
+  const handleEditSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    const cleanUsername = editForm.username.trim().toLowerCase();
+    if (!cleanUsername || /\s/.test(cleanUsername)) {
+      alert('Please enter a valid username without spaces.');
+      return;
+    }
+    const effectiveRole = isAdmin ? editForm.role : editingUser.role;
+    const effectiveBranchId = isAdmin ? (effectiveRole === 'MAIN_ADMIN' ? null : editForm.branchId) : (editingUser.branchId?._id || editingUser.branchId);
+    if (isAdmin && effectiveRole !== 'MAIN_ADMIN' && !effectiveBranchId) {
+      alert('Please select a branch for this staff account.');
+      return;
+    }
+    const payload: any = {
+      username: cleanUsername,
+      name: editForm.name,
+      role: effectiveRole,
+      branchId: effectiveBranchId,
+      phone: editForm.phone,
+      active: editForm.active,
+      collectionsViewMode: editForm.collectionsViewMode
+    };
+    if (editForm.password.trim()) {
+      payload.password = editForm.password.trim();
+    }
+    updateUserMutation.mutate({ id: editingUser._id, data: payload });
+  };
+
+  const handleOpenPermissions = (u: any) => {
+    const matrix = buildEditableBranchPermissions(u, branches);
+    const targetOwnBranch = extractId(u.branchId) || extractId(u.branch);
+    const firstTab = (targetOwnBranch && matrix[targetOwnBranch]) ? targetOwnBranch : (branches[0]?._id || Object.keys(matrix)[0] || '');
+    setPermissionsUser(u);
+    setBranchPermsMap(matrix);
+    setActivePermBranchId(firstTab);
+    setApplyToAllRole(false);
+    setPermCollectionsViewMode(u.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN');
+  };
+
+  const setPagePermissionLevel = (branchId: string, pageKey: string, level: PermissionLevel) => {
+    setBranchPermsMap((prev) => ({
+      ...prev,
+      [branchId]: {
+        ...(prev[branchId] || {}),
+        [pageKey]: level
+      }
+    }));
+  };
+
+  const setAllForBranchTab = (branchId: string, level: PermissionLevel) => {
+    if (!permissionsUser || !branchId) return;
+    setBranchPermsMap((prev) => {
+      const nextMap: Record<string, PermissionLevel> = {};
+      for (const p of ALL_PAGE_PERMISSIONS) {
+        if (!isAdmin && p.key === 'branches') {
+          nextMap[p.key] = 'NONE';
+        } else if (permissionsUser.role === 'MAIN_ADMIN' && (p.key === 'staff' || p.key === 'branches')) {
+          nextMap[p.key] = 'DELETE';
+        } else {
+          nextMap[p.key] = level;
+        }
+      }
+      return { ...prev, [branchId]: nextMap };
+    });
+  };
+
+  const copyFromOwnBranchTab = (targetBranchId: string) => {
+    if (!permissionsUser || !targetBranchId) return;
+    const targetOwn = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
+    const sourceMap = (targetOwn && branchPermsMap[targetOwn]) || null;
+    if (!sourceMap) return;
+    const isTargetOwn = targetBranchId === targetOwn;
+    const mapped: Record<string, PermissionLevel> = {};
+    for (const p of ALL_PAGE_PERMISSIONS) {
+      let lvl = sourceMap[p.key] || 'NONE';
+      if (!isTargetOwn && permissionsUser.role !== 'MAIN_ADMIN' && (lvl === 'EDIT' || lvl === 'DELETE')) {
+        lvl = 'VIEW';
+      }
+      mapped[p.key] = lvl;
+    }
+    setBranchPermsMap((prev) => ({
+      ...prev,
+      [targetBranchId]: mapped
+    }));
+  };
+
+  const savePermissionsMutation = useMutation({
+    mutationFn: async () => {
+      if (!permissionsUser) return;
+      if (applyToAllRole) {
+        const targetUserBranch = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
+        return api.updateRolePermissions({
+          role: permissionsUser.role,
+          branchPermissions: branchPermsMap,
+          collectionsViewMode: permCollectionsViewMode,
+          ...(targetUserBranch ? { branchId: targetUserBranch } : {})
+        });
+      }
+      return api.updateUser(permissionsUser._id, {
+        branchPermissions: branchPermsMap,
+        collectionsViewMode: permCollectionsViewMode
+      });
+    },
+    onSuccess: (res: any) => {
+      if (permissionsUser) {
+        const curUserId = user?._id || (user as any)?.id;
+        const targetUserId = permissionsUser._id || permissionsUser.id;
+        const isCurrent = curUserId && targetUserId && String(curUserId) === String(targetUserId);
+        const isSameRole = applyToAllRole && user?.role === permissionsUser.role;
+
+        if (isCurrent || isSameRole) {
+          updateUserLocally({ branchPermissions: branchPermsMap, collectionsViewMode: permCollectionsViewMode });
+        }
+        refreshUser();
+      }
+      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
+      queryClient.invalidateQueries({ queryKey: ['users'] });
+      setPermissionsUser(null);
+      alert(res?.message || 'Per-branch permissions updated successfully!');
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to update permissions');
+    }
+  });
+
+  const users: any[] = data?.users || [];
+
+  // Filtered users
+  const filteredUsers = users.filter((u) => {
+    const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
+    const matchesSearch = 
+      search === '' || 
+      u.name?.toLowerCase().includes(search.toLowerCase()) || 
+      u.username?.toLowerCase().includes(search.toLowerCase()) ||
+      u.phone?.includes(search);
+    return matchesRole && matchesSearch;
+  });
+
+  // Role stats
+  const totalUsers = users.length;
+  const adminCount = users.filter(u => u.role === 'MAIN_ADMIN').length;
+  const branchAdminCount = users.filter(u => u.role === 'BRANCH_ADMIN').length;
+  const managerCount = users.filter(u => u.role === 'BRANCH_MANAGER').length;
+  const staffCount = users.filter(u => u.role === 'COLLECTION_STAFF').length;
+
+  const sortedUsers = [...filteredUsers].sort((a: any, b: any) => {
+    let valA = '';
+    let valB = '';
+    if (sortCol === 'name') {
+      valA = a.name || '';
+      valB = b.name || '';
+    } else if (sortCol === 'username') {
+      valA = a.username || '';
+      valB = b.username || '';
+    } else if (sortCol === 'role') {
+      valA = a.role || '';
+      valB = b.role || '';
+    } else if (sortCol === 'branch') {
+      valA = a.branchId?.name || '';
+      valB = b.branchId?.name || '';
+    } else if (sortCol === 'phone') {
+      valA = a.phone || '';
+      valB = b.phone || '';
+    } else if (sortCol === 'status') {
+      valA = a.active ? 'ACTIVE' : 'INACTIVE';
+      valB = b.active ? 'ACTIVE' : 'INACTIVE';
+    }
+    const cmp = valA.localeCompare(valB);
+    return sortDir === 'asc' ? cmp : -cmp;
+  });
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-black text-slate-900 dark:text-stone-100 tracking-tight">User Management & Staff Roles</h2>
+          <p className="text-xs text-slate-500 dark:text-stone-400">
+            Create, manage, and configure role-based permissions and passwords for all administrators, managers, and field staff
+          </p>
+        </div>
+        {canCreate && (
+          <button
+            onClick={() => setIsCreateOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create New User</span>
+          </button>
+        )}
+      </div>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="bg-[#ffffff] dark:bg-[#112419] p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs">
+          <div className="flex items-center justify-between text-stone-500 dark:text-stone-400">
+            <span className="text-[11px] font-semibold uppercase">Total Users</span>
+            <Users className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+          </div>
+          <p className="text-2xl font-black text-slate-900 dark:text-stone-100 mt-1">{totalUsers}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">All registered accounts</p>
+        </div>
+        <div className="bg-[#ffffff] dark:bg-[#112419] p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs">
+          <div className="flex items-center justify-between text-purple-600 dark:text-purple-400">
+            <span className="text-[11px] font-semibold uppercase">Main Admins</span>
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-purple-900 dark:text-purple-200 mt-1">{adminCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Cross-branch & approvals</p>
+        </div>
+        <div className="bg-[#ffffff] dark:bg-[#112419] p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs">
+          <div className="flex items-center justify-between text-indigo-600 dark:text-indigo-400">
+            <span className="text-[11px] font-semibold uppercase">Branch Admins</span>
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-indigo-900 dark:text-indigo-200 mt-1">{branchAdminCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Branch admins & controls</p>
+        </div>
+        <div className="bg-[#ffffff] dark:bg-[#112419] p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs">
+          <div className="flex items-center justify-between text-blue-600 dark:text-blue-400">
+            <span className="text-[11px] font-semibold uppercase">Branch Managers</span>
+            <Building2 className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-blue-900 dark:text-blue-200 mt-1">{managerCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Branch operations heads</p>
+        </div>
+        <div className="bg-[#ffffff] dark:bg-[#112419] p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs col-span-2 sm:col-span-1">
+          <div className="flex items-center justify-between text-teal-600 dark:text-teal-400">
+            <span className="text-[11px] font-semibold uppercase">Collection Staff</span>
+            <UserCheck className="w-4 h-4" />
+          </div>
+          <p className="text-2xl font-black text-teal-900 dark:text-teal-200 mt-1">{staffCount}</p>
+          <p className="text-[10px] text-slate-400 dark:text-stone-500">Route field officers</p>
+        </div>
+      </div>
+
+      {/* Filter and Search Bar */}
+      <div className="bg-[#ffffff] dark:bg-[#112419] p-3.5 sm:p-4 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-stone-500 dark:text-stone-400 font-semibold mr-1 flex items-center gap-1">
+            <Filter className="w-3.5 h-3.5" />
+            <span>Role:</span>
+          </span>
+          {(['ALL', 'MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF'] as const).map((r) => (
+            <button
+              key={r}
+              onClick={() => setRoleFilter(r)}
+              className={`px-3 py-1.5 rounded-xl font-semibold transition cursor-pointer text-xs ${
+                roleFilter === r
+                  ? 'bg-[#163322] dark:bg-amber-500 text-amber-300 dark:text-stone-950 font-bold shadow-xs border border-emerald-800/60 dark:border-amber-400'
+                  : 'bg-[#edf5ef] dark:bg-[#2d1c12] text-stone-700 dark:text-stone-300 hover:bg-[#ece2d0] dark:hover:bg-[#382317] border border-[#cde0d3] dark:border-[#244733]'
+              }`}
+            >
+              {r === 'ALL' ? 'All Roles' : r.replace('_', ' ')}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full md:w-64">
+          <Search className="w-4 h-4 text-stone-400 dark:text-stone-500 absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search by name, username..."
+            className="w-full bg-[#fcfaf7] dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-emerald-500"
+          />
+        </div>
+      </div>
+
+      {/* Users Table */}
+      <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#edf5ef] dark:bg-[#2c1d12] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+              <tr>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('name')}>
+                  <div className="flex items-center gap-1">
+                    <span>Full Name</span>
+                    {sortCol === 'name' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('username')}>
+                  <div className="flex items-center gap-1">
+                    <span>Username</span>
+                    {sortCol === 'username' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('role')}>
+                  <div className="flex items-center gap-1">
+                    <span>Role</span>
+                    {sortCol === 'role' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('branch')}>
+                  <div className="flex items-center gap-1">
+                    <span>Assigned Branch</span>
+                    {sortCol === 'branch' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 cursor-pointer select-none" onClick={() => handleSort('phone')}>
+                  <div className="flex items-center gap-1">
+                    <span>Phone</span>
+                    {sortCol === 'phone' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 text-center cursor-pointer select-none" onClick={() => handleSort('status')}>
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Status</span>
+                    {sortCol === 'status' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
+                <th className="px-4 py-3 text-center">Collections UI</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#dcebe0] dark:divide-[#3d2719]">
+              {isLoading ? (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
+                </tr>
+              ) : sortedUsers.length > 0 ? (
+                sortedUsers.map((u: any) => {
+                  const targetUserId = extractId(u._id || u.id);
+                  const isSelf = Boolean(currentUserId && targetUserId && currentUserId === targetUserId);
+                  const targetBranchId = extractId(u.branchId) || extractId(u.branch);
+                  const rowCaps = getPageCapabilities(user, 'staff', targetBranchId || myBranchId);
+
+                  const canConfigurePermissions = !isReadOnly && canEdit && rowCaps.canEdit && (
+                    isAdmin
+                    || (!isSelf && u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
+                  );
+
+                  const canEditUser = !isReadOnly && canEdit && rowCaps.canEdit && (
+                    isAdmin
+                    || (isSelf || (u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN'))
+                  );
+
+                  const canDeleteUser = !isReadOnly && canDelete && rowCaps.canDelete && !isSelf && u.role !== 'MAIN_ADMIN' && (
+                    isAdmin
+                    || u.role !== 'BRANCH_ADMIN'
+                  );
+
+                  const hasAnyAction = canConfigurePermissions || canEditUser || canDeleteUser;
+
+                  return (
+                    <tr key={u._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12] transition">
+                      <td className="px-4 py-3 font-semibold text-slate-900 dark:text-stone-100">{u.name}</td>
+                      <td className="px-4 py-3 font-mono text-slate-600 dark:text-stone-300">{u.username}</td>
+                      <td className="px-4 py-3">
+                        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          u.role === 'MAIN_ADMIN' ? 'bg-purple-100 dark:bg-purple-950/70 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60' :
+                          u.role === 'BRANCH_ADMIN' ? 'bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60' :
+                          u.role === 'BRANCH_MANAGER' ? 'bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60' :
+                          'bg-teal-100 dark:bg-teal-950/70 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800/60'
+                        }`}>
+                          <ShieldCheck className="w-3 h-3" />
+                          <span>{u.role?.replace('_', ' ')}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-700 dark:text-stone-300 font-medium">
+                        {u.branchId ? u.branchId.name : <span className="text-slate-400 dark:text-stone-500 font-mono italic">Global (All Branches)</span>}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-slate-600 dark:text-stone-400">{u.phone || '-'}</td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          u.active ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800/60' : 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60'
+                        }`}>
+                          {u.active ? <CheckCircle2 className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
+                          <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        {(() => {
+                          const viewMode: 'MODERN' | 'CLASSIC' = u.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+                          const canToggleView = !isReadOnly && canEdit && rowCaps.canEdit && (
+                            isAdmin
+                            || isSelf
+                            || (u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
+                          );
+                          const nextMode: 'MODERN' | 'CLASSIC' = viewMode === 'CLASSIC' ? 'MODERN' : 'CLASSIC';
+                          return canToggleView ? (
+                            <button
+                              type="button"
+                              disabled={toggleViewModeMutation.isPending}
+                              onClick={() => toggleViewModeMutation.mutate({ id: u._id, mode: nextMode })}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition cursor-pointer disabled:opacity-50 ${
+                                viewMode === 'MODERN'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-200'
+                              }`}
+                              title={`Click to switch Collections UI to ${nextMode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Expanded Tables + Batch Pay)'}`}
+                            >
+                              <span>{viewMode === 'MODERN' ? 'Modern' : 'Classic'}</span>
+                            </button>
+                          ) : (
+                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              viewMode === 'MODERN'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-200'
+                            }`}>
+                              {viewMode === 'MODERN' ? 'Modern' : 'Classic'}
+                            </span>
+                          );
+                        })()}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {!hasAnyAction ? (
+                          <span className="text-stone-400 dark:text-stone-500 font-mono text-[11px]">Read-Only</span>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1.5">
+                            {canConfigurePermissions && (
+                              <button
+                                onClick={() => handleOpenPermissions(u)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60 rounded-xl text-xs font-bold transition cursor-pointer"
+                                title="Configure Dynamic Page Access Permissions"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                <span>Permissions</span>
+                              </button>
+                            )}
+                            {canEditUser && (
+                              <button
+                                onClick={() => handleOpenEdit(u)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#edf5ef] dark:bg-[#2c1d12] hover:bg-[#ece2d0] dark:hover:bg-[#382317] text-stone-700 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+                                <span>Edit / Reset</span>
+                              </button>
+                            )}
+                            {canDeleteUser && (
+                              <button
+                                onClick={() => {
+                                  if (window.confirm(`Are you sure you want to permanently delete user account "${u.name}" (${u.username})? This action cannot be undone.`)) {
+                                    deleteUserMutation.mutate(u._id);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold rounded-xl text-xs border border-rose-300 dark:border-rose-800/60 transition cursor-pointer"
+                                title="Delete User Account"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              ) : (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 text-slate-400 dark:text-stone-500">
+                    No matching users found
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* CREATE USER MODAL */}
+      {isCreateOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733]">
+            <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
+              <UserCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <span>Create New User Account</span>
+            </h3>
+
+            <form onSubmit={handleCreateSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={createForm.name}
+                  onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })}
+                  placeholder="Enter staff full name"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Username *</label>
+                  <input
+                    type="text"
+                    required
+                    value={createForm.username}
+                    onChange={(e) => setCreateForm({ ...createForm, username: e.target.value.toLowerCase() })}
+                    placeholder="Enter login username"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Password *</label>
+                  <input
+                    type="password"
+                    required
+                    value={createForm.password}
+                    onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
+                    placeholder="Enter password"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">System Role *</label>
+                  <select
+                    value={createForm.role}
+                    onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="COLLECTION_STAFF" className="dark:bg-[#112419]">Collection Staff</option>
+                    <option value="BRANCH_MANAGER" className="dark:bg-[#112419]">Branch Manager</option>
+                    {isAdmin && <option value="BRANCH_ADMIN" className="dark:bg-[#112419]">Branch Administrator</option>}
+                    {isAdmin && <option value="MAIN_ADMIN" className="dark:bg-[#112419]">Main Administrator</option>}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Assigned Branch</label>
+                  <select
+                    disabled={!isAdmin || createForm.role === 'MAIN_ADMIN'}
+                    value={isAdmin ? createForm.branchId : (myBranchId || createForm.branchId)}
+                    onChange={(e) => setCreateForm({ ...createForm, branchId: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  >
+                    <option value="" className="dark:bg-[#112419]">-- Choose Branch --</option>
+                    {branches.map((b) => (
+                      <option key={b._id} value={b._id} className="dark:bg-[#112419]">
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Contact Phone</label>
+                <input
+                  type="text"
+                  value={createForm.phone}
+                  onChange={(e) => setCreateForm({ ...createForm, phone: e.target.value })}
+                  placeholder="+91 9500485596"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Page View</label>
+                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                  {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setCreateForm({ ...createForm, collectionsViewMode: mode })}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        createForm.collectionsViewMode === mode
+                          ? 'bg-[#1f6337] text-white shadow-xs'
+                          : 'text-stone-600 dark:text-stone-300 hover:bg-white/60'
+                      }`}
+                    >
+                      {mode === 'MODERN' ? 'Modern (Default)' : 'Classic View'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateOpen(false)}
+                  className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-semibold text-slate-600 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createUserMutation.isPending}
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {createUserMutation.isPending ? 'Saving...' : 'Create Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT USER & RESET PASSWORD MODAL */}
+      {editingUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733]">
+            <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
+              <KeyRound className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+              <span>Edit User: {editingUser.username}</span>
+            </h3>
+
+            <form onSubmit={handleEditSubmit} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Username *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.username}
+                    onChange={(e) => setEditForm({ ...editForm, username: e.target.value.replace(/\s+/g, '').toLowerCase() })}
+                    placeholder="Enter login username"
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500 lowercase font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">System Role *</label>
+                  <select
+                    disabled={!isAdmin}
+                    value={editForm.role}
+                    onChange={(e) => setEditForm({ ...editForm, role: e.target.value as any })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  >
+                    <option value="COLLECTION_STAFF" className="dark:bg-[#112419]">Collection Staff</option>
+                    <option value="BRANCH_MANAGER" className="dark:bg-[#112419]">Branch Manager</option>
+                    {isAdmin && <option value="BRANCH_ADMIN" className="dark:bg-[#112419]">Branch Administrator</option>}
+                    {isAdmin && <option value="MAIN_ADMIN" className="dark:bg-[#112419]">Main Administrator</option>}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Assigned Branch</label>
+                  <select
+                    disabled={!isAdmin || editForm.role === 'MAIN_ADMIN'}
+                    value={editForm.branchId}
+                    onChange={(e) => setEditForm({ ...editForm, branchId: e.target.value })}
+                    className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                  >
+                    <option value="" className="dark:bg-[#112419]">-- Choose Branch --</option>
+                    {branches.map((b) => (
+                      <option key={b._id} value={b._id} className="dark:bg-[#112419]">
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Contact Phone</label>
+                <input
+                  type="text"
+                  value={editForm.phone}
+                  onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-[#cde0d3] dark:border-[#244733]">
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1 flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Reset Password (leave empty to keep current password)</span>
+                </label>
+                <input
+                  type="password"
+                  value={editForm.password}
+                  onChange={(e) => setEditForm({ ...editForm, password: e.target.value })}
+                  placeholder="Enter new password to reset"
+                  className="w-full px-3 py-2 bg-[#fcfaf7] dark:bg-[#150e09] border border-[#cde0d3] dark:border-[#244733] text-slate-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-2">
+                <input
+                  type="checkbox"
+                  id="userActiveToggle"
+                  checked={editForm.active}
+                  onChange={(e) => setEditForm({ ...editForm, active: e.target.checked })}
+                  className="rounded text-amber-600 focus:ring-emerald-500 accent-amber-600 w-4 h-4 cursor-pointer"
+                />
+                <label htmlFor="userActiveToggle" className="font-semibold text-slate-700 dark:text-stone-300 cursor-pointer">
+                  Account is Active (uncheck to deactivate access)
+                </label>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-stone-300 mb-1">Collections Route View Mode</label>
+                <div className="inline-flex items-center gap-1 bg-[#edf5ef] dark:bg-[#2a1a10] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                  {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setEditForm({ ...editForm, collectionsViewMode: mode })}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        editForm.collectionsViewMode === mode
+                          ? 'bg-[#1f6337] text-white shadow-xs'
+                          : 'text-stone-600 dark:text-stone-300 hover:bg-white/60'
+                      }`}
+                    >
+                      {mode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Open Tables)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-semibold text-slate-600 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateUserMutation.isPending}
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {updateUserMutation.isPending ? 'Updating...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* DYNAMIC PER-BRANCH 4-LEVEL PERMISSIONS MODAL */}
+      {permissionsUser && (() => {
+        const targetOwnBranchId = extractId(permissionsUser.branchId) || extractId(permissionsUser.branch);
+        const currentTabMap = branchPermsMap[activePermBranchId] || {};
+        const isCurrentTabOwnBranch = Boolean(targetOwnBranchId && activePermBranchId === targetOwnBranchId);
+        const countLevel = (lvl: PermissionLevel) =>
+          ALL_PAGE_PERMISSIONS.filter((p) => (currentTabMap[p.key] || 'NONE') === lvl).length;
+
+        const LEVEL_OPTIONS: { value: PermissionLevel; label: string; hint: string; activeCls: string }[] = [
+          {
+            value: 'NONE',
+            label: 'None',
+            hint: 'Hidden & Blocked',
+            activeCls: 'bg-stone-700 text-white border-stone-800 dark:bg-stone-600'
+          },
+          {
+            value: 'VIEW',
+            label: 'View',
+            hint: 'Read Only',
+            activeCls: 'bg-amber-500 text-stone-950 border-amber-600'
+          },
+          {
+            value: 'EDIT',
+            label: 'Edit',
+            hint: 'Edit Only (No Create/Del)',
+            activeCls: 'bg-sky-600 text-white border-sky-700'
+          },
+          {
+            value: 'DELETE',
+            label: 'Full / Del',
+            hint: 'Create, Edit & Delete',
+            activeCls: 'bg-emerald-600 text-white border-emerald-700'
+          }
+        ];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/65 dark:bg-black/80 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+            <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] text-xs max-h-[94vh] flex flex-col">
+              {/* Header */}
+              <div className="flex items-start justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3 shrink-0">
+                <div>
+                  <h3 className="text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-amber-700 dark:text-amber-500" />
+                    <span>Branch & Action Permissions: {permissionsUser.name}</span>
+                  </h3>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
+                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Edit existing records only, <strong>Full / Del</strong> = Create, Edit & Delete (like Admin).
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60">
+                      Role: {permissionsUser.role}
+                    </span>
+                    <span className="text-[11px] text-stone-600 dark:text-stone-400 font-medium">
+                      Username: <strong className="font-mono text-stone-900 dark:text-amber-200">{permissionsUser.username}</strong>
+                    </span>
+                    {permissionsUser.branchId?.name && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                        Home Branch: {permissionsUser.branchId.name} ({permissionsUser.branchId.code})
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPermissionsUser(null)}
+                  className="text-stone-400 hover:text-stone-700 dark:text-stone-400 dark:hover:text-stone-200 text-xl font-bold p-1 cursor-pointer"
+                >
+                  &times;
+                </button>
+              </div>
+
+              {/* Per-Branch Tabs */}
+              <div className="flex flex-wrap items-center gap-2 border-b border-[#cde0d3] dark:border-[#244733] pb-3 shrink-0">
+                {branches.map((b) => {
+                  const bid = String(b._id);
+                  const isOwn = Boolean(targetOwnBranchId && bid === targetOwnBranchId);
+                  const isActive = activePermBranchId === bid;
+                  const tabMap = branchPermsMap[bid] || {};
+                  const activeCount = ALL_PAGE_PERMISSIONS.filter((p) => (tabMap[p.key] || 'NONE') !== 'NONE').length;
+
+                  return (
+                    <button
+                      key={bid}
+                      type="button"
+                      onClick={() => setActivePermBranchId(bid)}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#1f6337] text-white border-amber-700 shadow-sm'
+                          : 'bg-[#f6efe4] dark:bg-[#173122] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#efe4d2]'
+                      }`}
+                    >
+                      <Building2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{b.name} ({b.code})</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                          isOwn
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {isOwn ? 'Own Branch' : 'Other Branch'}
+                      </span>
+                      <span className="text-[10px] opacity-75">({activeCount})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Actions Bar for Selected Branch */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f6efe4] dark:bg-[#173122] border border-emerald-800/20 dark:border-emerald-800/50 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  {(isCurrentTabOwnBranch || permissionsUser.role === 'MAIN_ADMIN') && (
+                    <>
+                      <span className="text-emerald-800 dark:text-emerald-300">{countLevel('DELETE')} Full/Del</span>
+                      <span className="text-stone-400">•</span>
+                      <span className="text-sky-800 dark:text-sky-300">{countLevel('EDIT')} Edit</span>
+                      <span className="text-stone-400">•</span>
+                    </>
+                  )}
+                  <span className="text-amber-800 dark:text-amber-300">{countLevel('VIEW')} View</span>
+                  <span className="text-stone-400">•</span>
+                  <span className="text-stone-500 dark:text-stone-400">{countLevel('NONE')} None</span>
+                  {!isCurrentTabOwnBranch && permissionsUser.role !== 'MAIN_ADMIN' && (
+                    <span className="ml-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">
+                      Other Branch: View-Only Permitted
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAllForBranchTab(activePermBranchId, 'VIEW')}
+                    className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-lg border border-amber-300 cursor-pointer text-[11px]"
+                  >
+                    All View
+                  </button>
+                  {(isCurrentTabOwnBranch || permissionsUser.role === 'MAIN_ADMIN') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setAllForBranchTab(activePermBranchId, 'EDIT')}
+                        className="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-sky-950 font-bold rounded-lg border border-sky-300 cursor-pointer text-[11px]"
+                      >
+                        All Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAllForBranchTab(activePermBranchId, 'DELETE')}
+                        className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-950 font-bold rounded-lg border border-emerald-300 cursor-pointer text-[11px]"
+                      >
+                        All Full/Del
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAllForBranchTab(activePermBranchId, 'NONE')}
+                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-stone-700 dark:text-stone-300 font-bold rounded-lg border border-[#cde0d3] dark:border-[#523321] cursor-pointer text-[11px]"
+                  >
+                    Clear All
+                  </button>
+                  {!isCurrentTabOwnBranch && targetOwnBranchId && (
+                    <button
+                      type="button"
+                      onClick={() => copyFromOwnBranchTab(activePermBranchId)}
+                      className="px-2 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-bold rounded-lg border border-purple-300 cursor-pointer text-[11px]"
+                    >
+                      Mirror Allowed as View
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBranchPermsMap((prev) => ({
+                        ...prev,
+                        [activePermBranchId]: getDefaultBranchMapForRole(permissionsUser.role, isCurrentTabOwnBranch)
+                      }))
+                    }
+                    className="px-2 py-1 bg-white dark:bg-[#1e140d] hover:bg-stone-100 text-amber-900 dark:text-amber-200 font-bold rounded-lg border border-amber-300 dark:border-amber-700/60 cursor-pointer text-[11px]"
+                  >
+                    Role Defaults
+                  </button>
+                </div>
+              </div>
+
+              {/* Scrollable Page Rows Grouped by Category */}
+              <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+                {(['OPERATIONS', 'FINANCE', 'ADMINISTRATION'] as const).map((cat) => {
+                  const catPages = ALL_PAGE_PERMISSIONS.filter((p) => p.category === cat);
+                  if (catPages.length === 0) return null;
+
+                  const catLabels: Record<string, string> = {
+                    OPERATIONS: 'Operations & Field Collections',
+                    FINANCE: 'Finance & Cashbook Ledger',
+                    ADMINISTRATION: 'System Administration & Master DB'
+                  };
+
+                  return (
+                    <div key={cat} className="space-y-2">
+                      <h4 className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300 bg-amber-50 dark:bg-[#2d1b10] px-2 py-1 rounded-md border border-amber-200 dark:border-emerald-800/60 inline-block">
+                        {catLabels[cat]}
+                      </h4>
+                      <div className="space-y-1.5">
+                        {catPages.map((p) => {
+                          const currentLvl: PermissionLevel = currentTabMap[p.key] || 'NONE';
+                          const isLockedForRole =
+                            (!isAdmin && p.key === 'branches') ||
+                            (permissionsUser.role === 'MAIN_ADMIN' && (p.key === 'staff' || p.key === 'branches'));
+
+                          return (
+                            <div
+                              key={p.key}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border transition ${
+                                currentLvl !== 'NONE'
+                                  ? 'bg-[#f5faf6] dark:bg-[#2a1a10] border-amber-300/80 dark:border-amber-700/50'
+                                  : 'bg-white dark:bg-[#19110a] border-[#cde0d3] dark:border-[#3d2618]'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-bold block text-stone-900 dark:text-stone-100 text-xs">
+                                  {p.label}
+                                </span>
+                                <span className="text-[10px] text-stone-500 dark:text-stone-400 block leading-tight mt-0.5">
+                                  {p.description}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0 bg-stone-100 dark:bg-[#140d08] p-1 rounded-xl border border-[#cde0d3] dark:border-[#3d2618]">
+                                {LEVEL_OPTIONS.map((opt) => {
+                                  const isOtherBranchRestricted =
+                                    !isCurrentTabOwnBranch &&
+                                    permissionsUser.role !== 'MAIN_ADMIN' &&
+                                    (opt.value === 'EDIT' || opt.value === 'DELETE');
+                                  if (isOtherBranchRestricted) return null;
+
+                                  const isSelected = currentLvl === opt.value;
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      disabled={isLockedForRole}
+                                      title={isLockedForRole ? 'Locked for this role' : opt.hint}
+                                      onClick={() => setPagePermissionLevel(activePermBranchId, p.key, opt.value)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        isSelected
+                                          ? `${opt.activeCls} shadow-xs`
+                                          : 'bg-transparent border-transparent text-stone-600 dark:text-stone-400 hover:bg-white/70 dark:hover:bg-[#173122]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Bulk Role Option, Collections Layout Mode & Footer Submit */}
+              <div className="pt-3 border-t border-[#cde0d3] dark:border-[#244733] shrink-0 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f5faf6] dark:bg-[#2a1a10] border border-[#cde0d3] dark:border-[#244733]">
+                  <div>
+                    <span className="font-bold text-stone-900 dark:text-stone-100 block text-xs">
+                      Collections Page Layout Mode
+                    </span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400">
+                      Modern starts groups collapsed with Pay / Paid; Classic keeps tables expanded with Collect Full Group.
+                    </span>
+                  </div>
+                  <div className="inline-flex items-center gap-1 bg-white dark:bg-[#19110a] p-1 rounded-xl border border-[#cde0d3] dark:border-[#523321] shrink-0">
+                    {(['MODERN', 'CLASSIC'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPermCollectionsViewMode(mode)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          permCollectionsViewMode === mode
+                            ? mode === 'MODERN'
+                              ? 'bg-emerald-700 text-white shadow-xs'
+                              : 'bg-amber-600 text-stone-950 shadow-xs'
+                            : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-[#173122]'
+                        }`}
+                      >
+                        {mode === 'MODERN' ? 'Modern (Default)' : 'Classic'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50/70 dark:bg-[#2c180e] border border-orange-300 dark:border-amber-700/60 text-orange-950 dark:text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={applyToAllRole}
+                    onChange={(e) => setApplyToAllRole(e.target.checked)}
+                    className="rounded text-amber-600 focus:ring-emerald-500 accent-amber-600 w-4 h-4 cursor-pointer"
+                  />
+                  <span className="font-bold text-[11px]">
+                    Apply this branch permission matrix to ALL users with role "{permissionsUser.role}" in {permissionsUser.branchId?.name || 'their home scope'}
+                  </span>
+                </label>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPermissionsUser(null)}
+                    className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savePermissionsMutation.isPending}
+                    onClick={() => savePermissionsMutation.mutate()}
+                    className="px-5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                  >
+                    {savePermissionsMutation.isPending
+                      ? 'Saving Permissions...'
+                      : applyToAllRole
+                      ? `Save & Apply to All ${permissionsUser.role} Users`
+                      : 'Save Per-Branch Permissions'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+};

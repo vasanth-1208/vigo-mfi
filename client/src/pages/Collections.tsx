@@ -1,0 +1,3443 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { 
+  Calendar, 
+  CheckCircle2, 
+  Search, 
+  HandCoins, 
+  Coins, 
+  AlertCircle, 
+  Clock, 
+  User, 
+  Phone, 
+  ArrowRight, 
+  TrendingUp, 
+  FolderTree, 
+  Filter, 
+  Users, 
+  ChevronDown, 
+  ChevronUp, 
+  Building2, 
+  CalendarDays, 
+  Target, 
+  ArrowUpRight, 
+  Wallet, 
+  Save, 
+  X,
+  Edit3,
+  SlidersHorizontal,
+  RotateCcw,
+  Undo2,
+  FastForward,
+  WifiOff,
+  Wifi,
+  CloudUpload,
+  CloudDownload,
+  AlertTriangle,
+  Trash2
+} from 'lucide-react';
+import { api, isOfflineOrNetworkError } from '../services/api';
+import { useBranch } from '../context/BranchContext';
+import { useAuth } from '../context/AuthContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { SortableTh } from '../components/SortableTh';
+import { useProgressiveRender } from '../utils/useProgressiveRender';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import {
+  addManyToOutbox,
+  addToOutbox,
+  generateClientMutationId,
+  getOfflineMeta,
+  getOutboxItems,
+  OfflineCollectionItem,
+  OUTBOX_CHANGED_EVENT,
+  PREFETCH_UPDATED_EVENT,
+  removeOutboxItem
+} from '../utils/offlineDb';
+import { getLocalDateString } from '../utils/dateUtils';
+import { formatMonthlyScheduleLabel, getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
+import {
+  prefetchStaffRoutesForOffline,
+  resolveConflictApplyNextWeek,
+  resolveConflictDiscard,
+  syncOfflineOutbox
+} from '../utils/offlineSync';
+
+const WEEKLY_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const DAYS = [...WEEKLY_DAYS, 'MONTHLY'];
+
+const getTodayWeekday = (): string => {
+  const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+  const todayName = dayNames[new Date().getDay()];
+  if (DAYS.includes(todayName)) {
+    return todayName;
+  }
+  return 'MONDAY';
+};
+
+const getTodayDateString = () => {
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const GlassGroupSkeleton: React.FC = () => (
+  <div className="glass-skeleton rounded-2xl overflow-hidden p-6 space-y-4">
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="h-4 w-36 bg-stone-300 dark:bg-stone-700 rounded-md" />
+          <div className="h-5 w-20 bg-amber-500/20 rounded-full" />
+        </div>
+        <div className="h-3 w-48 bg-stone-200 dark:bg-stone-800 rounded-md" />
+      </div>
+      <div className="flex items-center gap-4 bg-white/40 dark:bg-black/20 px-3.5 py-2 rounded-xl border border-white/40 dark:border-emerald-900/20">
+        <div className="space-y-1">
+          <div className="h-2.5 w-16 bg-stone-300 dark:bg-stone-700 rounded" />
+          <div className="h-4 w-20 bg-stone-300 dark:bg-stone-700 rounded" />
+        </div>
+        <div className="space-y-1">
+          <div className="h-2.5 w-16 bg-stone-300 dark:bg-stone-700 rounded" />
+          <div className="h-4 w-20 bg-emerald-500/30 rounded" />
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
+export const Collections: React.FC = () => {
+  const { selectedBranchId } = useBranch();
+  const { user, isAdmin, isBranchAdmin, isManager, isOnline } = useAuth();
+  const { canEdit } = usePagePermission('collections');
+  const isManagerOrAdmin = isAdmin || isBranchAdmin || isManager;
+  const isCollectionStaffRole = user?.role === 'COLLECTION_STAFF';
+  const canUseOfflineOutbox = isCollectionStaffRole && canEdit;
+  const isOffline = !isOnline;
+  const queryClient = useQueryClient();
+
+  const [outboxItems, setOutboxItems] = useState<OfflineCollectionItem[]>([]);
+  const [lastPrefetchAt, setLastPrefetchAt] = useState<number | null>(null);
+  const [isPrefetchingRoutes, setIsPrefetchingRoutes] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [isConflictModalOpen, setIsConflictModalOpen] = useState(false);
+  const [offlineBannerMsg, setOfflineBannerMsg] = useState<string | null>(null);
+  const [reversalReason, setReversalReason] = useState('');
+  const [reversalFeedbackMsg, setReversalFeedbackMsg] = useState<string | null>(null);
+
+  const requestReversalMutation = useMutation({
+    mutationFn: (payload: { paymentId: string; reason: string }) => api.requestCollectionReversal(payload),
+    onSuccess: (res: any) => {
+      setIsActionModalOpen(false);
+      setReversalReason('');
+      setReversalFeedbackMsg(res?.message || 'Collection deletion request submitted for manager/admin approval.');
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['collectionReversalRequests'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      setTimeout(() => setReversalFeedbackMsg(null), 6000);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to submit reversal request');
+    }
+  });
+
+  const activeUserId = String(user?._id || user?.id || '');
+  const activeBranchId = selectedBranchId || String(user?.branchId || '');
+
+  useEffect(() => {
+    const loadOutboxAndMeta = async () => {
+      if (!activeUserId) {
+        setOutboxItems([]);
+        return;
+      }
+      const items = await getOutboxItems(activeUserId, activeBranchId || undefined);
+      setOutboxItems(items);
+      if (activeBranchId) {
+        const meta = await getOfflineMeta<{ syncedAt: number }>(`routePrefetch_${activeUserId}_${activeBranchId}`);
+        setLastPrefetchAt(meta?.value?.syncedAt || null);
+      }
+    };
+    void loadOutboxAndMeta();
+    window.addEventListener(OUTBOX_CHANGED_EVENT, loadOutboxAndMeta);
+    window.addEventListener(PREFETCH_UPDATED_EVENT, loadOutboxAndMeta);
+    return () => {
+      window.removeEventListener(OUTBOX_CHANGED_EVENT, loadOutboxAndMeta);
+      window.removeEventListener(PREFETCH_UPDATED_EVENT, loadOutboxAndMeta);
+    };
+  }, [activeUserId, activeBranchId]);
+
+  const todayWeekday = getTodayWeekday();
+  const [searchParams] = useSearchParams();
+  const urlDate = searchParams.get('date');
+
+  const getDayNameFromDate = (dateStr: string): string => {
+    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+    const parts = dateStr.split('-');
+    if (parts.length === 3) {
+      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+      return dayNames[d.getDay()] || 'MONDAY';
+    }
+    return 'MONDAY';
+  };
+
+  const initialRouteDate = urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate) ? urlDate : getTodayDateString();
+  const initialDay = urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate) ? getDayNameFromDate(urlDate) : todayWeekday;
+
+  // selectedDate & selectedDay control which weekday and route is currently viewed
+  const [collectionMode, setCollectionMode] = useState<'LIVE' | 'OVERDUE' | 'ALL'>('LIVE');
+  const [selectedDay, setSelectedDay] = useState<string>(initialDay);
+  const [selectedDate, setSelectedDate] = useState<string>(initialRouteDate);
+
+  const outboxByLoanId = useMemo(() => {
+    const map: Record<string, OfflineCollectionItem[]> = {};
+    for (const item of outboxItems) {
+      // Index all non-synced active outbox items by loanId across route dates to prevent double-queueing
+      if (item.status !== 'PENDING' && item.status !== 'SYNCING' && item.status !== 'CONFLICT' && item.status !== 'FAILED') {
+        continue;
+      }
+      if (!map[item.loanId]) map[item.loanId] = [];
+      map[item.loanId].push(item);
+    }
+    return map;
+  }, [outboxItems]);
+
+  const pendingOutboxItems = useMemo(
+    () => outboxItems.filter((i) => i.status === 'PENDING' || i.status === 'SYNCING' || i.status === 'FAILED'),
+    [outboxItems]
+  );
+  const conflictOutboxItems = useMemo(
+    () => outboxItems.filter((i) => i.status === 'CONFLICT'),
+    [outboxItems]
+  );
+  const offlineCollectedCashTotal = useMemo(
+    () => pendingOutboxItems.reduce((sum, i) => sum + (i.amount || 0), 0),
+    [pendingOutboxItems]
+  );
+
+  // entryCollectionDate & modalCollectionDate control recording of collections - ALWAYS default to today
+  const [entryCollectionDate, setEntryCollectionDate] = useState<string>(getTodayDateString());
+  const [modalCollectionDate, setModalCollectionDate] = useState<string>(getTodayDateString());
+
+  useEffect(() => {
+    if (urlDate && /^\d{4}-\d{2}-\d{2}$/.test(urlDate)) {
+      setSelectedDate(urlDate);
+      setSelectedDay(getDayNameFromDate(urlDate));
+      // Route date updated for viewing; collection recording date remains today
+    }
+  }, [urlDate]);
+
+  // Helper to synchronize date when day of the week is changed
+  const getDateForDayInSameWeek = (currentDateStr: string, targetDayName: string): string => {
+    const dayIndexMap: Record<string, number> = {
+      'SUNDAY': 0,
+      'MONDAY': 1,
+      'TUESDAY': 2,
+      'WEDNESDAY': 3,
+      'THURSDAY': 4,
+      'FRIDAY': 5,
+      'SATURDAY': 6
+    };
+    const targetDayIdx = dayIndexMap[targetDayName.toUpperCase()];
+    if (targetDayIdx === undefined) return currentDateStr;
+
+    const parts = currentDateStr.split('-');
+    const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+    
+    // Calculate Monday as the start of the week (ISO week: Monday=1 ... Sunday=7)
+    const currentDayIdx = d.getDay();
+    const currentIsoDay = currentDayIdx === 0 ? 7 : currentDayIdx;
+    const targetIsoDay = targetDayIdx === 0 ? 7 : targetDayIdx;
+    
+    const diffDays = targetIsoDay - currentIsoDay;
+    d.setDate(d.getDate() + diffDays);
+    
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const handleDaySelect = (day: string) => {
+    setSelectedDay(day);
+    if (day !== 'WEEKLY') {
+      const newDate = getDateForDayInSameWeek(selectedDate, day);
+      setSelectedDate(newDate);
+      setDenomDate(newDate);
+    }
+  };
+  const [selectedStaffId, setSelectedStaffId] = useState<string>('ALL');
+  const [search, setSearch] = useState('');
+  const [payingLoanIds, setPayingLoanIds] = useState<Record<string, boolean>>({});
+  const [payingGroupId, setPayingGroupId] = useState<string | null>(null);
+  const [memberSort, setMemberSort] = useState<SortState<'customerName' | 'loanNumber' | 'installmentNumber' | 'expectedAmount' | 'status'> | null>(null);
+
+  const toggleMemberSort = (
+    key: 'customerName' | 'loanNumber' | 'installmentNumber' | 'expectedAmount' | 'status',
+    defaultDir: SortDirection = 'asc'
+  ) => {
+    setMemberSort(prev =>
+      prev && prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: defaultDir }
+    );
+  };
+
+  // Optimistic tracking for instant zero-latency updates without waiting for server refetch
+  const [optimisticPaidLoans, setOptimisticPaidLoans] = useState<Record<string, { amount: number; time: number }>>({});
+
+  useEffect(() => {
+    setOptimisticPaidLoans({});
+  }, [selectedDate, selectedDay]);
+
+  // Action Modal State (Current Collection, Advance Due, Payment Reversal)
+  const [isActionModalOpen, setIsActionModalOpen] = useState(false);
+  const [actionMember, setActionMember] = useState<any | null>(null);
+  const [actionTab, setActionTab] = useState<'COLLECT' | 'ADVANCE' | 'REVERSE'>('COLLECT');
+  const [actionAmount, setActionAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [remarks, setRemarks] = useState('');
+
+  const isCollectionStaff = user?.role === 'COLLECTION_STAFF';
+
+  // Staff Denominations Handover Modal State
+  const [isStaffDenomModalOpen, setIsStaffDenomModalOpen] = useState(false);
+  const [modalStaffTab, setModalStaffTab] = useState<string>('ALL');
+  const [denomDate, setDenomDate] = useState<string>(getTodayDateString());
+
+  // Staff List Query (Enabled for all roles to discover branch collection staff)
+  const { data: staffListData } = useQuery({
+    queryKey: ['staffList', selectedBranchId],
+    queryFn: () => api.getStaffList({ branchId: selectedBranchId }),
+  });
+  const staffList = staffListData?.staff || [];
+
+  // Denominations Query for Handover Modal (syncs with denomDate / selectedDate)
+  const { data: denomData } = useQuery({
+    queryKey: ['denominations', selectedBranchId, denomDate],
+    queryFn: () => api.getDenominations({ branchId: selectedBranchId, date: denomDate }),
+    enabled: isStaffDenomModalOpen
+  });
+
+  // Dynamic Staff Handover Form State: Map of staffKey (uppercase trimmed name) -> counts
+  interface StaffDenomForm {
+    notes500: number;
+    notes200: number;
+    notes100: number;
+    notes50: number;
+    notes20: number;
+    notes10: number;
+    coins: number;
+    sbAcc: number;
+    caAcc: number;
+  }
+
+  const emptyStaffForm: StaffDenomForm = {
+    notes500: 0,
+    notes200: 0,
+    notes100: 0,
+    notes50: 0,
+    notes20: 0,
+    notes10: 0,
+    coins: 0,
+    sbAcc: 0,
+    caAcc: 0
+  };
+
+  const calcStaffTotal = (form?: StaffDenomForm) => {
+    if (!form) return 0;
+    return (
+      (form.notes500 * 500) +
+      (form.notes200 * 200) +
+      (form.notes100 * 100) +
+      (form.notes50 * 50) +
+      (form.notes20 * 20) +
+      (form.notes10 * 10) +
+      (form.coins || 0) +
+      (form.sbAcc || 0) +
+      (form.caAcc || 0)
+    );
+  };
+
+  const [staffDenomForms, setStaffDenomForms] = useState<Record<string, StaffDenomForm>>({});
+
+  // Helper to match staff names without creating duplicate entries
+  const findStaffMatch = (rawName: string, candidates: Array<{ id?: string; name: string }>) => {
+    const rawClean = (rawName || '').toUpperCase().trim();
+    if (!rawClean) return null;
+    return candidates.find(candidate => {
+      const cClean = candidate.name.toUpperCase().trim();
+      if (cClean === rawClean) return true;
+      const cParts = cClean.split(/\s+/);
+      const rParts = rawClean.split(/\s+/);
+      if (cParts.some(p => p === rawClean) || rParts.some(p => p === cClean)) return true;
+      if (cClean.includes(rawClean) || rawClean.includes(cClean)) return true;
+      return false;
+    });
+  };
+
+  // Compute active collection staff dynamically for this branch without duplicates
+  const activeStaffList = useMemo(() => {
+    const list: Array<{ id?: string; name: string }> = [];
+
+    // 1. Staff from branch user database (source of truth)
+    staffList.forEach((s: any) => {
+      if (s.name && !list.some(item => item.name.toUpperCase().trim() === s.name.toUpperCase().trim())) {
+        list.push({ id: s._id, name: s.name });
+      }
+    });
+
+    // 2. Staff from saved denomination records if any (only add if not matched to existing staff!)
+    if (denomData?.denomination?.staffDenominations) {
+      denomData.denomination.staffDenominations.forEach((s: any) => {
+        if (s.staffName) {
+          const match = findStaffMatch(s.staffName, list);
+          if (!match) {
+            list.push({ name: s.staffName });
+          }
+        }
+      });
+    }
+
+    // 3. Logged-in collection staff if not in list
+    if (isCollectionStaff && user?.name) {
+      const match = findStaffMatch(user.name, list);
+      if (!match) {
+        list.push({ id: user.id || user._id, name: user.name });
+      }
+    }
+
+    return list;
+  }, [staffList, denomData, isCollectionStaff, user]);
+
+  // Populate dynamic forms from fetched denomination records
+  useEffect(() => {
+    if (denomData?.denomination?.staffDenominations && denomData.denomination.staffDenominations.length > 0) {
+      const nextForms: Record<string, StaffDenomForm> = {};
+      denomData.denomination.staffDenominations.forEach((s: any) => {
+        const match = findStaffMatch(s.staffName, activeStaffList);
+        const targetKey = match ? match.name.toUpperCase().trim() : s.staffName?.toUpperCase().trim();
+        if (targetKey) {
+          const hasVals = (s.notes500 || s.notes200 || s.notes100 || s.notes50 || s.notes20 || s.notes10 || s.sbAcc || s.caAcc);
+          const existing = nextForms[targetKey];
+          if (!existing || hasVals) {
+            nextForms[targetKey] = {
+              notes500: s.notes500 || 0,
+              notes200: s.notes200 || 0,
+              notes100: s.notes100 || 0,
+              notes50: s.notes50 || 0,
+              notes20: s.notes20 || 0,
+              notes10: s.notes10 || 0,
+              coins: s.coins || 0,
+              sbAcc: s.sbAcc || 0,
+              caAcc: s.caAcc || 0
+            };
+          }
+        }
+      });
+      setStaffDenomForms(prev => ({ ...prev, ...nextForms }));
+    }
+  }, [denomData, activeStaffList]);
+
+  const handleOpenStaffDenomModal = () => {
+    if (isCollectionStaff) {
+      const myStaffObj = activeStaffList.find((s: any) => 
+        s.name.toUpperCase().trim() === user?.name?.toUpperCase().trim() ||
+        (user?.name && s.name.toUpperCase().includes(user.name.toUpperCase().trim())) ||
+        (s.id && (s.id === user?.id || s.id === user?._id))
+      );
+      setModalStaffTab(myStaffObj?.name?.toUpperCase().trim() || activeStaffList[0]?.name?.toUpperCase().trim() || 'ALL');
+    } else if (selectedStaffId !== 'ALL') {
+      const selectedStaffObj = staffList.find((s: any) => s._id === selectedStaffId);
+      const stKey = selectedStaffObj?.name?.toUpperCase().trim();
+      if (stKey && activeStaffList.some((s: any) => s.name.toUpperCase().trim() === stKey)) {
+        setModalStaffTab(stKey);
+      } else {
+        setModalStaffTab('ALL');
+      }
+    } else {
+      setModalStaffTab('ALL');
+    }
+    setDenomDate(selectedDate);
+    setIsStaffDenomModalOpen(true);
+  };
+
+  const handleUpdateStaffField = (staffKey: string, field: keyof StaffDenomForm, value: number) => {
+    setStaffDenomForms(prev => ({
+      ...prev,
+      [staffKey]: {
+        ...(prev[staffKey] || emptyStaffForm),
+        [field]: value
+      }
+    }));
+  };
+
+  const grandCombinedTotal = useMemo(() => {
+    return activeStaffList.reduce((sum: number, s: any) => {
+      const key = s.name.toUpperCase().trim();
+      return sum + calcStaffTotal(staffDenomForms[key]);
+    }, 0);
+  }, [activeStaffList, staffDenomForms]);
+
+  const saveDenomMutation = useMutation({
+    mutationFn: (payload: any) => api.saveDenominations(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      alert('Staff denomination handover tally successfully saved.');
+      setIsStaffDenomModalOpen(false);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to save staff denominations');
+    }
+  });
+
+  const handleSaveStaffDenominations = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    let payloadStaffDenoms: any[] = [];
+    if (modalStaffTab !== 'ALL') {
+      const targetStaff = activeStaffList.find((s: any) => s.name.toUpperCase().trim() === modalStaffTab);
+      const form = staffDenomForms[modalStaffTab] || emptyStaffForm;
+      payloadStaffDenoms = [{
+        staffName: targetStaff?.name || modalStaffTab,
+        ...form,
+        total: calcStaffTotal(form)
+      }];
+    } else {
+      payloadStaffDenoms = activeStaffList.map((s: any) => {
+        const key = s.name.toUpperCase().trim();
+        const form = staffDenomForms[key] || emptyStaffForm;
+        return {
+          staffName: s.name,
+          ...form,
+          total: calcStaffTotal(form)
+        };
+      });
+    }
+
+    saveDenomMutation.mutate({
+      branchId: selectedBranchId,
+      date: denomDate,
+      staffOnly: true,
+      staffDenominations: payloadStaffDenoms
+    });
+  };
+
+  // Daily Sheet Query (dynamically filtered by selected staff, date, collectionDate, and collection mode LIVE/OVERDUE/ALL)
+  const { data: dailySheetData, isLoading: isDailyLoading, isFetching: isDailyFetching, dataUpdatedAt: dailySheetUpdatedAt } = useQuery({
+    queryKey: ['dailySheet', selectedBranchId, selectedDay, selectedStaffId, selectedDate, entryCollectionDate, collectionMode],
+    queryFn: () => api.getDailySheet({ 
+      branchId: selectedBranchId, 
+      weekday: selectedDay,
+      staffId: selectedStaffId !== 'ALL' ? selectedStaffId : undefined,
+      date: selectedDate,
+      collectionDate: entryCollectionDate,
+      mode: collectionMode
+    }),
+    enabled: selectedDay !== 'WEEKLY',
+    placeholderData: (previousData) => previousData,
+    staleTime: 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
+  });
+
+  // Weekly Sheet Query (Manager & Admin - dynamically filtered by selected staff, date, and collection mode)
+  const { data: weeklySheetData, isLoading: isWeeklyLoading, isFetching: isWeeklyFetching } = useQuery({
+    queryKey: ['weeklySheet', selectedBranchId, selectedStaffId, selectedDate, collectionMode],
+    queryFn: () => api.getWeeklySheet({ 
+      branchId: selectedBranchId,
+      staffId: selectedStaffId !== 'ALL' ? selectedStaffId : undefined,
+      date: selectedDate,
+      mode: collectionMode
+    }),
+    enabled: isManagerOrAdmin && selectedDay === 'WEEKLY',
+    placeholderData: (previousData) => previousData,
+    staleTime: 60 * 1000,
+    gcTime: 24 * 60 * 60 * 1000,
+  });
+
+  const registerBgSync = () => {
+    try {
+      if ('serviceWorker' in navigator && 'SyncManager' in window) {
+        void navigator.serviceWorker.ready.then((reg: any) => {
+          reg?.sync?.register('vigo-sync-collections').catch(() => {});
+        });
+      }
+    } catch {
+      // ignore unsupported browsers
+    }
+  };
+
+  const buildOfflineOutboxItem = (variables: any): OfflineCollectionItem => {
+    const m = variables._offlineMeta?.member || {};
+    const groupObj = variables._offlineMeta?.group || {};
+    const parsedAmt = parseFloat(variables.amount);
+    return {
+      clientMutationId: variables.clientMutationId || generateClientMutationId(),
+      userId: activeUserId,
+      userName: user?.name || 'Staff',
+      branchId: activeBranchId,
+      groupId: String(groupObj._id || m.groupId || ''),
+      groupName: groupObj.name || variables._offlineMeta?.groupName || 'Route Group',
+      loanId: String(variables.loanId),
+      loanNumber: m.loanNumber || variables._offlineMeta?.loanNumber || '',
+      customerId: m.customer?._id ? String(m.customer._id) : undefined,
+      customerName: m.customer?.name || variables._offlineMeta?.customerName || 'Borrower',
+      installmentId: variables.installmentId ? String(variables.installmentId) : undefined,
+      installmentNumber: variables._offlineMeta?.installmentNumber ?? m.installmentNumber,
+      expectedInstallmentBalance:
+        variables._offlineMeta?.expectedInstallmentBalance ?? (m.expectedAmount || undefined),
+      amount: isNaN(parsedAmt) ? 0 : parsedAmt,
+      paymentMethod: 'CASH',
+      weekday: variables.weekday || selectedDay,
+      collectionDate: variables.collectionDate || entryCollectionDate,
+      actionType: variables._offlineMeta?.actionType || 'COLLECT',
+      remarks: variables.remarks || '',
+      recordedAtClient: Date.now(),
+      syncedSnapshotAt: dailySheetUpdatedAt || Date.now(),
+      status: 'PENDING'
+    };
+  };
+
+  const recordMutation = useMutation({
+    mutationFn: async (payData: any) => {
+      if (!navigator.onLine) {
+        if (!canUseOfflineOutbox) {
+          throw new Error('Internet connection required to record collections.');
+        }
+        if (payData.paymentMethod !== 'CASH') {
+          throw new Error('Offline mode strictly allows CASH collections only.');
+        }
+        const outboxItem = buildOfflineOutboxItem(payData);
+        await addToOutbox(outboxItem);
+        registerBgSync();
+        return { offlineQueued: true, outboxItem };
+      }
+
+      // Strip internal _offlineMeta before sending over HTTP
+      const { _offlineMeta, ...apiPayload } = payData;
+      return api.recordCollection(apiPayload);
+    },
+    onSuccess: async (data: any, variables: any) => {
+      if (variables?.loanId) {
+        setPayingLoanIds(prev => {
+          const next = { ...prev };
+          delete next[variables.loanId];
+          return next;
+        });
+      }
+
+      if (data?.offlineQueued) {
+        // Clear temporary optimistic override since IndexedDB outbox now owns the optimistic row state cleanly
+        if (variables?.loanId) {
+          setOptimisticPaidLoans(prev => {
+            const next = { ...prev };
+            delete next[variables.loanId];
+            return next;
+          });
+        }
+        setOfflineBannerMsg(`Saved ₹${Number(variables.amount).toLocaleString('en-IN')} offline for ${variables._offlineMeta?.customerName || 'borrower'}. Will sync automatically when internet returns.`);
+        setIsActionModalOpen(false);
+        setActionMember(null);
+        setActionAmount('');
+        setRemarks('');
+        return;
+      }
+
+      setIsActionModalOpen(false);
+      setActionMember(null);
+      setActionAmount('');
+      setRemarks('');
+
+      // Patch cached route sheets in memory so UI reflects the payment immediately without waiting on refetch
+      const paidAmt = Number(data?.payment?.amount ?? variables?.amount ?? 0);
+      const isAdvance = variables?._offlineMeta?.actionType === 'ADVANCE';
+      if (variables?.loanId && paidAmt > 0) {
+        const patchGroupMembers = (grpItem: any) => {
+          if (!grpItem?.members?.some((m: any) => String(m.loanId) === String(variables.loanId))) {
+            return grpItem;
+          }
+          let appliedToDue = 0;
+          const nextMembers = grpItem.members.map((m: any) => {
+            if (String(m.loanId) !== String(variables.loanId)) return m;
+            const prevExp = m.expectedAmount || 0;
+            const nextExp = isAdvance ? prevExp : Math.max(0, prevExp - paidAmt);
+            appliedToDue = isAdvance ? 0 : Math.min(prevExp, paidAmt);
+            const clearedCurrent = !isAdvance && nextExp === 0;
+            return {
+              ...m,
+              todayPaid: (m.todayPaid || 0) + paidAmt,
+              outstandingTotal: data?.updatedLoan?.outstandingTotal ?? Math.max(0, (m.outstandingTotal || 0) - paidAmt),
+              expectedAmount: nextExp,
+              isPaidToday: clearedCurrent ? true : m.isPaidToday,
+              isCurrentPeriodPaid: clearedCurrent ? true : m.isCurrentPeriodPaid,
+              overdueWeeks: clearedCurrent ? Math.max(0, (m.overdueWeeks || 0) - 1) : m.overdueWeeks,
+              installmentStatus:
+                clearedCurrent && Math.max(0, (m.overdueWeeks || 0) - 1) === 0
+                  ? 'PAID'
+                  : (paidAmt > 0 && !isAdvance && m.installmentStatus === 'PENDING' ? 'PARTIAL' : m.installmentStatus),
+              lastPaymentId: data?.payment?._id || m.lastPaymentId,
+              lastReceiptNumber: data?.payment?.receiptNumber || m.lastReceiptNumber,
+              lastPaymentAmount: paidAmt,
+              lastPaymentDate: data?.payment?.paymentDate || m.lastPaymentDate,
+              lastPaymentMethod: data?.payment?.paymentMethod || m.lastPaymentMethod
+            };
+          });
+          return {
+            ...grpItem,
+            collectedToday: (grpItem.collectedToday || 0) + paidAmt,
+            remainingDue: Math.max(0, (grpItem.remainingDue ?? 0) - appliedToDue),
+            members: nextMembers
+          };
+        };
+
+        queryClient.setQueriesData({ queryKey: ['dailySheet'] }, (old: any) =>
+          old?.groups
+            ? {
+                ...old,
+                ...(old.collectedOnCollectionDate !== undefined
+                  ? { collectedOnCollectionDate: (old.collectedOnCollectionDate || 0) + paidAmt }
+                  : {}),
+                groups: old.groups.map(patchGroupMembers)
+              }
+            : old
+        );
+        queryClient.setQueriesData({ queryKey: ['weeklySheet'] }, (old: any) => {
+          if (!old?.groups) return old;
+          return {
+            ...old,
+            weeklySummary: old.weeklySummary
+              ? {
+                  ...old.weeklySummary,
+                  weeklyCollected: (old.weeklySummary.weeklyCollected || 0) + paidAmt,
+                  weeklyRemaining: Math.max(0, (old.weeklySummary.weeklyRemaining || 0) - (isAdvance ? 0 : paidAmt))
+                }
+              : old.weeklySummary,
+            groups: old.groups.map(patchGroupMembers)
+          };
+        });
+      }
+
+      if (variables?.loanId) {
+        setOptimisticPaidLoans(prev => {
+          const next = { ...prev };
+          delete next[variables.loanId];
+          return next;
+        });
+      }
+      void queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      void queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      void queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboardCharts'] });
+      void queryClient.invalidateQueries({ queryKey: ['loans'] });
+      void queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      void queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      void queryClient.invalidateQueries({ queryKey: ['denominations'] });
+    },
+    onError: async (err: any, variables: any) => {
+      if (variables?.loanId) {
+        setPayingLoanIds(prev => {
+          const next = { ...prev };
+          delete next[variables.loanId];
+          return next;
+        });
+      }
+
+      // Network timeout / 503 mid-flight fallback for COLLECTION_STAFF CASH collections (same clientMutationId!)
+      if (isOfflineOrNetworkError(err) && canUseOfflineOutbox && variables?.paymentMethod === 'CASH') {
+        if (variables?.loanId) {
+          setOptimisticPaidLoans(prev => {
+            const next = { ...prev };
+            delete next[variables.loanId];
+            return next;
+          });
+        }
+        try {
+          const outboxItem = buildOfflineOutboxItem(variables);
+          await addToOutbox(outboxItem);
+          registerBgSync();
+          setOfflineBannerMsg(`Weak network detected: Saved ₹${Number(variables.amount).toLocaleString('en-IN')} offline safely. Auto-sync will verify & post when signal returns.`);
+          setIsActionModalOpen(false);
+          setActionMember(null);
+          setActionAmount('');
+          setRemarks('');
+          return;
+        } catch {
+          // fall through to alert
+        }
+      }
+
+      if (variables?.loanId) {
+        setOptimisticPaidLoans(prev => {
+          const next = { ...prev };
+          delete next[variables.loanId];
+          return next;
+        });
+      }
+      alert(err.message || 'Failed to record collection');
+    }
+  });
+
+  // Fast 1-click Mark Full Expected Installment as Paid with instant optimistic 0ms UI update
+  const handleQuickMarkPaid = (member: any, groupObj?: any) => {
+    if (!member.expectedAmount || member.expectedAmount <= 0) return;
+    if (payingLoanIds[member.loanId]) return;
+
+    const existingOutbox = outboxByLoanId[member.loanId] || [];
+    const alreadyQueued = existingOutbox.some(
+      (i) => (i.status === 'PENDING' || i.status === 'SYNCING') && i.actionType === 'COLLECT'
+    );
+    if (alreadyQueued) return;
+
+    if (!navigator.onLine && !canUseOfflineOutbox) {
+      alert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
+      return;
+    }
+
+    setPayingLoanIds(prev => ({ ...prev, [member.loanId]: true }));
+    if (navigator.onLine) {
+      setOptimisticPaidLoans(prev => ({
+        ...prev,
+        [member.loanId]: { amount: member.expectedAmount, time: Date.now() }
+      }));
+    }
+
+    const mUnits = getInstallmentUnits({
+      ...member,
+      group: groupObj,
+      collectionDay: member.collectionDay || groupObj?.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+    });
+
+    recordMutation.mutate({
+      clientMutationId: generateClientMutationId(),
+      loanId: member.loanId,
+      amount: member.expectedAmount,
+      paymentMethod: 'CASH',
+      remarks: `Full ${mUnits.lowerSingular} ${member.installmentNumber || ''} payment`,
+      weekday: selectedDay === 'WEEKLY' ? (member.collectionDay || todayWeekday) : selectedDay,
+      installmentId: member.installmentId,
+      targetInstallmentOnly: Boolean(member.hasScheduledOnRoute),
+      collectionDate: entryCollectionDate,
+      _offlineMeta: {
+        member,
+        group: groupObj,
+        actionType: 'COLLECT',
+        installmentNumber: member.installmentNumber,
+        expectedInstallmentBalance: member.expectedAmount,
+        customerName: member.customer?.name
+      }
+    });
+  };
+
+  // 1-click Mark Whole Group as Paid with instant optimistic 0ms UI update across all members
+  const handleMarkWholeGroupPaid = async (item: any) => {
+    if (payingGroupId === item.group?._id) return;
+    const unpaidMembers = item.members?.filter((m: any) => {
+      const queuedForLoan = (outboxByLoanId[m.loanId] || []).some(
+        (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'COLLECT'
+      );
+      const isAlreadyPaid = Boolean(optimisticPaidLoans[m.loanId]) || queuedForLoan || Boolean(m.isCurrentPeriodPaid) || m.isPaidToday || m.installmentStatus === 'PAID' || m.loanStatus === 'BAD_DEBT' || m.status === 'BAD_DEBT' || !m.installmentNumber || m.expectedAmount <= 0;
+      return !isAlreadyPaid;
+    }) || [];
+    if (unpaidMembers.length === 0) return;
+
+    if (!navigator.onLine && !canUseOfflineOutbox) {
+      alert('You are currently offline. Only Field Collection Staff can queue offline group receipts.');
+      return;
+    }
+
+    const queueGroupItemsOffline = async () => {
+      const itemsToQueue: OfflineCollectionItem[] = unpaidMembers.map((m: any) => ({
+        clientMutationId: generateClientMutationId(),
+        userId: activeUserId,
+        userName: user?.name || 'Staff',
+        branchId: activeBranchId,
+        groupId: String(item.group?._id || ''),
+        groupName: item.group?.name || 'Route Group',
+        loanId: String(m.loanId),
+        loanNumber: m.loanNumber || '',
+        customerId: m.customer?._id ? String(m.customer._id) : undefined,
+        customerName: m.customer?.name || 'Borrower',
+        installmentId: m.installmentId ? String(m.installmentId) : undefined,
+        installmentNumber: m.installmentNumber,
+        expectedInstallmentBalance: m.expectedAmount,
+        targetInstallmentOnly: Boolean(m.hasScheduledOnRoute),
+        amount: m.expectedAmount,
+        paymentMethod: 'CASH',
+        weekday: selectedDay === 'WEEKLY' ? (item.collectionDay || todayWeekday) : selectedDay,
+        collectionDate: entryCollectionDate,
+        actionType: 'COLLECT',
+        remarks: `Full group collection - ${getInstallmentUnits({ ...m, group: item.group, collectionDay: m.collectionDay || item.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined) }).shortCode}${m.installmentNumber || ''}`,
+        recordedAtClient: Date.now(),
+        syncedSnapshotAt: dailySheetUpdatedAt || Date.now(),
+        status: 'PENDING'
+      }));
+      await addManyToOutbox(itemsToQueue);
+      registerBgSync();
+      const totalOffline = itemsToQueue.reduce((s, x) => s + x.amount, 0);
+      setOfflineBannerMsg(`Group "${item.group?.name}" (₹${totalOffline.toLocaleString('en-IN')} across ${itemsToQueue.length} borrowers) queued offline for auto-sync.`);
+    };
+
+    setPayingGroupId(item.group?._id);
+
+    if (!navigator.onLine) {
+      try {
+        await queueGroupItemsOffline();
+      } finally {
+        setPayingGroupId(null);
+      }
+      return;
+    }
+
+    const newOpts: Record<string, { amount: number; time: number }> = {};
+    unpaidMembers.forEach((m: any) => {
+      newOpts[m.loanId] = { amount: m.expectedAmount, time: Date.now() };
+    });
+    setOptimisticPaidLoans(prev => ({ ...prev, ...newOpts }));
+
+    try {
+      const grpRes = await api.recordGroupCollection({
+        groupId: item.group?._id,
+        weekday: selectedDay === 'WEEKLY' ? (item.collectionDay || todayWeekday) : selectedDay,
+        paymentMethod: 'CASH',
+        collectionDate: entryCollectionDate
+      });
+
+      const collectedAmt = Number(grpRes?.totalAmount || unpaidMembers.reduce((s: number, m: any) => s + (m.expectedAmount || 0), 0));
+      const paidSet = new Set(unpaidMembers.map((m: any) => String(m.loanId)));
+      const patchGroup = (grpItem: any) => {
+        if (String(grpItem?.group?._id) !== String(item.group?._id)) return grpItem;
+        return {
+          ...grpItem,
+          collectedToday: (grpItem.collectedToday || 0) + collectedAmt,
+          remainingDue: 0,
+          members: (grpItem.members || []).map((m: any) =>
+            paidSet.has(String(m.loanId))
+              ? {
+                  ...m,
+                  isPaidToday: true,
+                  installmentStatus: 'PAID',
+                  todayPaid: (m.todayPaid || 0) + (m.expectedAmount || 0),
+                  outstandingTotal: Math.max(0, (m.outstandingTotal || 0) - (m.expectedAmount || 0)),
+                  expectedAmount: 0
+                }
+              : m
+          )
+        };
+      };
+      queryClient.setQueriesData({ queryKey: ['dailySheet'] }, (old: any) =>
+        old?.groups ? { ...old, groups: old.groups.map(patchGroup) } : old
+      );
+      queryClient.setQueriesData({ queryKey: ['weeklySheet'] }, (old: any) =>
+        old?.groups ? { ...old, groups: old.groups.map(patchGroup) } : old
+      );
+
+      setOptimisticPaidLoans(prev => {
+        const next = { ...prev };
+        unpaidMembers.forEach((m: any) => delete next[m.loanId]);
+        return next;
+      });
+      void queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      void queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      void queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      void queryClient.invalidateQueries({ queryKey: ['loans'] });
+      void queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      void queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      void queryClient.invalidateQueries({ queryKey: ['denominations'] });
+    } catch (err: any) {
+      // Clear optimistic marks if falling back to IndexedDB queue or failing
+      setOptimisticPaidLoans(prev => {
+        const next = { ...prev };
+        unpaidMembers.forEach((m: any) => delete next[m.loanId]);
+        return next;
+      });
+      if (isOfflineOrNetworkError(err) && canUseOfflineOutbox) {
+        await queueGroupItemsOffline();
+      } else {
+        alert(err.message || 'Failed to record group collection');
+      }
+    } finally {
+      setPayingGroupId(null);
+    }
+  };
+
+  // Open Unified Action Modal (Collect / Advance / Request Reverse)
+  const handleOpenActionModal = (member: any, defaultTab?: 'COLLECT' | 'ADVANCE' | 'REVERSE', groupObj?: any) => {
+    setActionMember({ ...member, _groupObj: groupObj });
+    const hasAnyCollectableDue = (member.overdueWeeks || 0) > 0 || (member.balanceDueUpToToday || 0) > 0 || (member.expectedAmount || 0) > 0;
+    const isPaid = !hasAnyCollectableDue && (Boolean(member.isCurrentPeriodPaid) || member.isPaidToday || member.installmentStatus === 'PAID');
+    const initialTab = defaultTab || (isPaid ? 'ADVANCE' : 'COLLECT');
+    setActionTab(initialTab);
+    setReversalReason('');
+
+    if (initialTab === 'ADVANCE') {
+      const nextInst = member.upcomingInstallments?.[0];
+      setActionAmount(String(nextInst?.expectedAmount || member.installmentExpected || ''));
+    } else {
+      const defaultCollectAmt = member.expectedAmount > 0
+        ? member.expectedAmount
+        : (member.upcomingInstallments?.[0]?.balanceAmount || member.balanceDueUpToToday || member.installmentExpected || '');
+      setActionAmount(String(defaultCollectAmt));
+    }
+
+    setPaymentMethod('CASH');
+    setRemarks('');
+    setModalCollectionDate(entryCollectionDate);
+    setIsActionModalOpen(true);
+  };
+
+  const handleActionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+
+    const parsedAmt = parseFloat(actionAmount);
+    if (!actionMember || isNaN(parsedAmt) || parsedAmt <= 0) return;
+
+    if (!navigator.onLine) {
+      if (!canUseOfflineOutbox) {
+        alert('Internet connection required to record collections.');
+        return;
+      }
+      if (paymentMethod !== 'CASH') {
+        alert('Offline mode strictly supports CASH collections only.');
+        return;
+      }
+    }
+
+    const isAdvance = actionTab === 'ADVANCE';
+    const targetInstObj = isAdvance ? actionMember.upcomingInstallments?.[0] : null;
+    const targetInstId = isAdvance
+      ? (targetInstObj?._id || actionMember.installmentId)
+      : actionMember.installmentId;
+
+    const aUnits = getInstallmentUnits({
+      ...actionMember,
+      group: actionMember._groupObj,
+      collectionDay: actionMember.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+    });
+    const defaultRemark = isAdvance
+      ? `Advance collection (${targetInstObj?.installmentNumber ? `${aUnits.singular} ${targetInstObj.installmentNumber}` : 'future'})`
+      : (parsedAmt < actionMember.expectedAmount ? 'Partial payment received' : 'Full payment received');
+
+    recordMutation.mutate({
+      clientMutationId: generateClientMutationId(),
+      loanId: actionMember.loanId,
+      amount: parsedAmt,
+      paymentMethod: !navigator.onLine ? 'CASH' : paymentMethod,
+      remarks: remarks || defaultRemark,
+      weekday: selectedDay === 'WEEKLY' ? (actionMember.collectionDay || todayWeekday) : selectedDay,
+      installmentId: targetInstId,
+      collectionDate: modalCollectionDate || entryCollectionDate,
+      _offlineMeta: {
+        member: actionMember,
+        group: actionMember._groupObj,
+        actionType: actionTab,
+        installmentNumber: isAdvance ? targetInstObj?.installmentNumber : actionMember.installmentNumber,
+        expectedInstallmentBalance: isAdvance
+          ? (targetInstObj?.balanceAmount || targetInstObj?.expectedAmount)
+          : actionMember.expectedAmount,
+        customerName: actionMember.customer?.name
+      }
+    });
+  };
+
+  // Live Waterfall Allocation Preview (Principal -> Interest -> Savings)
+  const liveWaterfallBreakdown = useMemo(() => {
+    if (!actionMember || !actionAmount) return null;
+    const amt = parseFloat(actionAmount);
+    if (isNaN(amt) || amt <= 0) return null;
+
+    let targetInsts: any[] = [];
+    if (actionTab === 'ADVANCE') {
+      targetInsts = actionMember.upcomingInstallments || [];
+    } else {
+      const upcoming = [...(actionMember.upcomingInstallments || [])];
+      if (actionMember.installmentId && actionMember.expectedAmount > 0) {
+        const curIdx = upcoming.findIndex((i: any) => String(i._id) === String(actionMember.installmentId));
+        if (curIdx > 0) {
+          const [curInst] = upcoming.splice(curIdx, 1);
+          upcoming.unshift(curInst);
+        } else if (curIdx === -1) {
+          upcoming.unshift({
+            _id: actionMember.installmentId,
+            installmentNumber: actionMember.installmentNumber,
+            expectedAmount: actionMember.routeExpected || actionMember.expectedAmount || actionMember.installmentExpected || 0,
+            balanceAmount: actionMember.expectedAmount || 0,
+            allocatedPrincipal: actionMember.allocatedPrincipal || 0,
+            allocatedInterest: actionMember.allocatedInterest || 0,
+            allocatedSavings: actionMember.allocatedSavings || 0
+          });
+        }
+      }
+      targetInsts = upcoming.length > 0
+        ? upcoming
+        : [{
+            installmentNumber: actionMember.installmentNumber,
+            expectedAmount: actionMember.expectedAmount || actionMember.installmentExpected || 0,
+            balanceAmount: actionMember.expectedAmount || actionMember.installmentExpected || 0,
+            allocatedPrincipal: actionMember.allocatedPrincipal || 0,
+            allocatedInterest: actionMember.allocatedInterest || 0,
+            allocatedSavings: actionMember.allocatedSavings || 0
+          }];
+    }
+
+    let remaining = amt;
+    let totalP = 0;
+    let totalI = 0;
+    let totalS = 0;
+    const weeksSummary: { week: number; amount: number; isFull: boolean }[] = [];
+
+    for (const inst of targetInsts) {
+      if (remaining <= 0) break;
+      const due = inst.balanceAmount ?? inst.expectedAmount ?? 0;
+      const alloc = Math.min(remaining, due);
+      const prevPaid = Math.max(0, (inst.expectedAmount || due) - due);
+
+      const prevP = Math.min(prevPaid, inst.allocatedPrincipal || 0);
+      const prevI = Math.min(Math.max(0, prevPaid - prevP), inst.allocatedInterest || 0);
+      const prevS = Math.min(Math.max(0, prevPaid - prevP - prevI), inst.allocatedSavings || 0);
+
+      const capP = Math.max(0, (inst.allocatedPrincipal || 0) - prevP);
+      const capI = Math.max(0, (inst.allocatedInterest || 0) - prevI);
+      const capS = Math.max(0, (inst.allocatedSavings || 0) - prevS);
+
+      let p = Math.min(alloc, capP);
+      let rem = alloc - p;
+      let i = Math.min(rem, capI);
+      rem -= i;
+      let s = Math.min(rem, capS);
+      rem -= s;
+      if (rem > 0) p += rem;
+
+      totalP += p;
+      totalI += i;
+      totalS += s;
+      remaining -= alloc;
+
+      weeksSummary.push({
+        week: inst.installmentNumber,
+        amount: alloc,
+        isFull: alloc >= due
+      });
+    }
+
+    if (remaining > 0) {
+      totalP += remaining;
+    }
+
+    return {
+      totalP,
+      totalI,
+      totalS,
+      weeksSummary
+    };
+  }, [actionMember, actionAmount, actionTab]);
+
+  const actionUnits = getInstallmentUnits(
+    actionMember
+      ? {
+          ...actionMember,
+          group: actionMember._groupObj,
+          collectionDay: actionMember.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+        }
+      : undefined
+  );
+
+  const handlePromptEditCollectedDate = async (member: any, groupObj?: any) => {
+    const mUnits = getInstallmentUnits({
+      ...member,
+      group: groupObj,
+      collectionDay: member.collectionDay || groupObj?.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+    });
+    const currentIso = member.paidDate ? getLocalDateString(member.paidDate) : getTodayDateString();
+    const newDateStr = window.prompt(`Edit collected date for ${member.customer?.name || 'Borrower'} (${mUnits.singular} ${member.installmentNumber}):\nEnter format: YYYY-MM-DD`, currentIso);
+    if (!newDateStr || newDateStr.trim() === currentIso) return;
+    
+    try {
+      await api.updateMasterInstallment(member.installmentId, { paidDate: newDateStr.trim() });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+    } catch (err: any) {
+      alert(err.message || 'Failed to update collected date');
+    }
+  };
+
+  const isWeekly = selectedDay === 'WEEKLY' && isManagerOrAdmin;
+  const isLoading = isWeekly ? isWeeklyLoading : isDailyLoading;
+  const isFetching = isWeekly ? isWeeklyFetching : isDailyFetching;
+  const modeCounts = (isWeekly ? weeklySheetData?.modeCounts : dailySheetData?.modeCounts) || { live: 0, overdue: 0, all: 0 };
+  const rawGroups = useMemo(
+    () => (isWeekly ? (weeklySheetData?.groups || []) : (dailySheetData?.groups || [])),
+    [isWeekly, weeklySheetData, dailySheetData]
+  );
+
+  // Filter groups and members by search term
+  const groups = useMemo(() => {
+    if (!search.trim()) return rawGroups;
+    const term = search.toLowerCase();
+    return rawGroups
+      .map((item: any) => {
+        const matchGroup = item.group?.name?.toLowerCase().includes(term) ||
+                           String(item.group?.groupCode).includes(term) ||
+                           item.group?.area?.toLowerCase().includes(term) ||
+                           item.collectionDay?.toLowerCase().includes(term);
+
+        const matchingMembers = item.members?.filter((m: any) =>
+          m.customer?.name?.toLowerCase().includes(term) ||
+          m.customer?.phone?.includes(term) ||
+          m.loanNumber?.toLowerCase().includes(term)
+        );
+
+        if (matchGroup) return item;
+        if (matchingMembers && matchingMembers.length > 0) {
+          return { ...item, members: matchingMembers };
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }, [rawGroups, search]);
+
+  // Always show all scheduled/active groups without hiding settled ones
+  const displayGroups = groups;
+
+  const collectionsViewMode: 'MODERN' | 'CLASSIC' = user?.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+  const isModernView = collectionsViewMode === 'MODERN';
+
+  // In Modern view, all groups default collapsed with a "Pay" / "Paid" toggle on load/refresh/route change
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setExpandedGroupIds({});
+  }, [selectedDay, selectedDate, collectionMode, selectedStaffId, collectionsViewMode]);
+
+  const visibleGroupCount = useProgressiveRender(
+    displayGroups.length,
+    isModernView ? 25 : 6,
+    isModernView ? 25 : 8,
+    Boolean(search.trim())
+  );
+  const renderedGroups = useMemo(
+    () => displayGroups.slice(0, visibleGroupCount),
+    [displayGroups, visibleGroupCount]
+  );
+
+  // Overall route statistics (include queued offline collections in today's view for instant zero-latency accuracy)
+  const visibleRouteOfflineAdded = useMemo(() => {
+    if (isWeekly) return 0;
+    let total = 0;
+    for (const g of rawGroups) {
+      for (const m of g.members || []) {
+        const queuedForLoan = (outboxByLoanId[m.loanId] || []).filter(
+          (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && (q.actionType === 'COLLECT' || q.actionType === 'ADVANCE') && !m.isPaidToday
+        );
+        for (const q of queuedForLoan) {
+          total += q.amount || 0;
+        }
+      }
+    }
+    return total;
+  }, [isWeekly, rawGroups, outboxByLoanId]);
+
+  const totalRouteExpected = isWeekly 
+    ? (weeklySheetData?.weeklySummary?.weeklyExpected || 0)
+    : rawGroups.reduce((sum: number, g: any) => sum + (g.expectedTotal || 0), 0);
+
+  const totalRouteCollected = isWeekly
+    ? (weeklySheetData?.weeklySummary?.weeklyCollected || 0)
+    : (rawGroups.reduce((sum: number, g: any) => sum + (g.collectedToday || 0), 0) + visibleRouteOfflineAdded);
+
+  // Remaining to be collected for this week's due (based strictly on remaining unpaid dues, unaffected by advance collections for future weeks)
+  const totalRouteRemaining = isWeekly
+    ? (weeklySheetData?.weeklySummary?.weeklyRemaining ?? rawGroups.reduce((sum: number, g: any) => sum + (g.remainingDue || 0), 0))
+    : Math.max(0, rawGroups.reduce((sum: number, g: any) => sum + (g.remainingDue !== undefined ? g.remainingDue : Math.max(0, (g.expectedTotal || 0) - (g.collectedToday || 0))), 0) - visibleRouteOfflineAdded);
+
+  const totalRouteMembers = isWeekly
+    ? (weeklySheetData?.weeklySummary?.totalMembers || 0)
+    : rawGroups.reduce((sum: number, g: any) => sum + (g.members?.length || 0), 0);
+
+  const totalRouteGroups = isWeekly
+    ? (weeklySheetData?.weeklySummary?.totalGroups || 0)
+    : rawGroups.length;
+
+  const weeklyDays = weeklySheetData?.days || {};
+
+  const handleDownloadRoutesOffline = async () => {
+    if (!navigator.onLine) {
+      alert('Connect to internet once to download all 7 weekday routes onto this phone.');
+      return;
+    }
+    if (!activeBranchId || !activeUserId) return;
+    setIsPrefetchingRoutes(true);
+    try {
+      const res = await prefetchStaffRoutesForOffline(queryClient, {
+        branchId: activeBranchId,
+        userId: activeUserId
+      });
+      setLastPrefetchAt(Date.now());
+      setOfflineBannerMsg(`Downloaded ${res.cachedDays} weekday route schedules cleanly to your phone for offline use.`);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to download offline routes');
+    } finally {
+      setIsPrefetchingRoutes(false);
+    }
+  };
+
+  const handleManualSyncNow = async () => {
+    if (!navigator.onLine) {
+      alert('Still offline. Sync will run automatically as soon as mobile data / Wi-Fi returns.');
+      return;
+    }
+    setIsManualSyncing(true);
+    try {
+      const summary = await syncOfflineOutbox(queryClient, {
+        userId: activeUserId,
+        branchId: activeBranchId
+      });
+      if (summary.conflicts > 0) {
+        setIsConflictModalOpen(true);
+      } else if (summary.synced > 0 || summary.alreadySynced > 0) {
+        const receiptList = summary.syncedReceipts.map((r) => r.receiptNumber).join(', ');
+        setOfflineBannerMsg(
+          `Synced ${summary.synced + summary.alreadySynced} offline collection(s) successfully${receiptList ? ` (${receiptList})` : ''}.`
+        );
+      } else if (summary.failed > 0) {
+        setIsConflictModalOpen(true);
+      }
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header: Title and Quick Action Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-3">
+            <h2 className="text-2xl font-black text-stone-900 tracking-tight">
+              Daily Collections & Route Register
+            </h2>
+            {isFetching && !isLoading && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-800 text-[11px] font-bold backdrop-blur-xs animate-pulse">
+                <RotateCcw className="w-3 h-3 animate-spin text-amber-600" />
+                <span>Syncing live route...</span>
+              </div>
+            )}
+          </div>
+          <p className="text-xs text-stone-500 font-medium mt-0.5">
+            Organized by collection weekday and consolidated weekly routes. Mark installments as Paid or record partial amounts.
+          </p>
+        </div>
+
+        {/* Action Buttons: Date Selector & Staff Denominations */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Date Selector for Viewing Collections & Denominations for a Specific Route Schedule Date */}
+          <div className="flex items-center bg-white border border-[#cde0d3] rounded-xl px-3 py-1.5 shadow-xs gap-2">
+            <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+            <span className="text-[10px] font-black uppercase text-stone-500 hidden sm:inline" title="Route viewing date">Route Date:</span>
+            <input
+              type="date"
+              value={selectedDate}
+              title="Filter route & scheduled installments by date"
+              onChange={(e) => {
+                const newDate = e.target.value;
+                if (!newDate) return;
+                setSelectedDate(newDate);
+                setDenomDate(newDate);
+                const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+                const parts = newDate.split('-');
+                const dateObj = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+                const correspondingDay = dayNames[dateObj.getDay()];
+                if (selectedDay !== 'WEEKLY' && selectedDay !== 'MONTHLY') {
+                  setSelectedDay(correspondingDay);
+                }
+              }}
+              className="text-xs font-bold text-stone-800 bg-transparent focus:outline-none cursor-pointer"
+            />
+            {selectedDate !== getTodayDateString() && (
+              <button
+                type="button"
+                onClick={() => {
+                  const today = getTodayDateString();
+                  setSelectedDate(today);
+                  setDenomDate(today);
+                  if (selectedDay !== 'WEEKLY' && selectedDay !== 'MONTHLY') {
+                    setSelectedDay(todayWeekday);
+                  }
+                }}
+                className="text-[10px] bg-amber-100 hover:bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded font-black cursor-pointer transition"
+                title="Reset to today's date"
+              >
+                Today
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOpenStaffDenomModal}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef]"
+            title="Open staff field collection denominations handover dialog"
+          >
+            <Wallet className="w-4 h-4 text-amber-700" />
+            <span>{isCollectionStaff ? 'My Handover Denominations' : 'Staff Denominations'}</span>
+          </button>
+
+          {/* Edit Collection Date Button / Selector */}
+          <div className={`flex items-center rounded-xl px-3 py-1.5 shadow-xs gap-2 shrink-0 border transition ${
+            entryCollectionDate !== getTodayDateString()
+              ? 'bg-amber-100/90 dark:bg-amber-950/70 border-amber-600 dark:border-amber-500 ring-2 ring-amber-500/30'
+              : 'bg-white dark:bg-[#112419] border-[#cde0d3] dark:border-[#244733]'
+          }`}>
+            <Edit3 className={`w-3.5 h-3.5 ${entryCollectionDate !== getTodayDateString() ? 'text-amber-800 dark:text-amber-300' : 'text-stone-500 dark:text-stone-400'}`} />
+            <span className="text-[10px] font-black uppercase tracking-wider text-stone-600 dark:text-stone-300 hidden md:inline">
+              Collection Date:
+            </span>
+            <input
+              type="date"
+              value={entryCollectionDate}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setEntryCollectionDate(e.target.value);
+                }
+              }}
+              title="Database entry date stamped on recorded collections"
+              className={`text-xs font-bold bg-transparent focus:outline-none cursor-pointer ${
+                entryCollectionDate !== getTodayDateString() ? 'text-[#164b29] dark:text-amber-200 font-black' : 'text-stone-800 dark:text-stone-100'
+              }`}
+            />
+            {entryCollectionDate !== getTodayDateString() ? (
+              <button
+                type="button"
+                onClick={() => setEntryCollectionDate(getTodayDateString())}
+                className="text-[10px] bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded-md font-bold cursor-pointer transition shadow-xs whitespace-nowrap"
+                title="Reset collection entry date to Today"
+              >
+                Reset Today
+              </button>
+            ) : (
+              <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/90 border border-emerald-200 dark:border-emerald-700/70 px-1.5 py-0.5 rounded">
+                Today
+              </span>
+            )}
+          </div>
+
+          {/* Compact Download All Routes Button with Permanent Last-Synced Timestamp (Collection Staff) */}
+          {canUseOfflineOutbox && (
+            <button
+              type="button"
+              onClick={handleDownloadRoutesOffline}
+              disabled={isPrefetchingRoutes || isOffline}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border bg-white dark:bg-[#112419] text-stone-800 dark:text-stone-100 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#173122] disabled:opacity-60 shrink-0"
+              title={
+                isOffline
+                  ? 'Offline: Showing last downloaded route sync time'
+                  : 'Download all 7 weekday routes onto this phone before heading to zero-network villages'
+              }
+            >
+              <CloudDownload className={`w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 ${isPrefetchingRoutes ? 'animate-bounce' : ''}`} />
+              <span>{isPrefetchingRoutes ? 'Downloading...' : 'Download All Routes'}</span>
+              {lastPrefetchAt && (
+                <span className="text-[10px] font-black text-emerald-900 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950/90 border border-emerald-300 dark:border-emerald-700/70 px-2 py-0.5 rounded-md whitespace-nowrap">
+                  Synced {new Date(lastPrefetchAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Active Offline / Queue / Conflict / Feedback Banner (hidden when online & synced) */}
+      {(isOffline || outboxItems.length > 0 || Boolean(offlineBannerMsg)) && (
+        <div
+          className={`rounded-2xl p-3.5 border shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 transition ${
+            conflictOutboxItems.length > 0
+              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+              : isOffline
+              ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+              : pendingOutboxItems.length > 0
+              ? 'bg-sky-50 dark:bg-sky-950/30 border-sky-300 dark:border-sky-800 text-sky-950 dark:text-sky-100'
+              : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50 text-emerald-950 dark:text-emerald-100'
+          }`}
+        >
+          <div className="flex items-start sm:items-center gap-2.5 text-xs">
+            {conflictOutboxItems.length > 0 ? (
+              <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+            ) : isOffline ? (
+              <WifiOff className="w-5 h-5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+            ) : pendingOutboxItems.length > 0 ? (
+              <CloudUpload className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5 sm:mt-0" />
+            ) : (
+              <Wifi className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+            )}
+
+            <div className="space-y-0.5">
+              <div className="font-black flex items-center gap-2 flex-wrap">
+                {conflictOutboxItems.length > 0 ? (
+                  <span>{conflictOutboxItems.length} Sync Conflict(s) Require Your Review</span>
+                ) : isOffline ? (
+                  <span>
+                    Offline Field Mode Active {canUseOfflineOutbox ? '• Cash Collections Queue Enabled' : '• Read-Only Cached View'}
+                  </span>
+                ) : pendingOutboxItems.length > 0 ? (
+                  <span>
+                    {pendingOutboxItems.length} Offline Cash Collection(s) Queued (₹{offlineCollectedCashTotal.toLocaleString('en-IN')})
+                  </span>
+                ) : (
+                  <span>Offline Route Sync Updated</span>
+                )}
+
+                {lastPrefetchAt && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/80 dark:bg-black/30 border border-black/10 dark:border-white/10">
+                    Routes synced {new Date(lastPrefetchAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                )}
+              </div>
+
+              <p className="text-[11px] opacity-85 font-medium">
+                {offlineBannerMsg
+                  ? offlineBannerMsg
+                  : isOffline
+                  ? canUseOfflineOutbox
+                    ? 'You can view downloaded routes and mark CASH receipts offline. Everything syncs safely with sequential receipts once signal returns.'
+                    : 'Viewing cached routes offline. Internet connection is required for non-field accounts to modify records.'
+                  : conflictOutboxItems.length > 0
+                  ? 'Some offline receipts overlapped with online collections or loan closures while you were away. Tap Review Conflicts to resolve.'
+                  : 'All 7 weekday routes stay cached in IndexedDB for zero-network villages and fast 0ms loading.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {offlineBannerMsg && (
+              <button
+                type="button"
+                onClick={() => setOfflineBannerMsg(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-xs opacity-70 cursor-pointer"
+                title="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {canUseOfflineOutbox && !isOffline && pendingOutboxItems.length > 0 && (
+              <button
+                type="button"
+                onClick={handleManualSyncNow}
+                disabled={isManualSyncing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-700 hover:bg-sky-600 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer disabled:opacity-50"
+              >
+                <CloudUpload className={`w-3.5 h-3.5 ${isManualSyncing ? 'animate-pulse' : ''}`} />
+                <span>{isManualSyncing ? 'Syncing...' : `Sync Now (${pendingOutboxItems.length})`}</span>
+              </button>
+            )}
+
+            {outboxItems.some((i) => i.status === 'CONFLICT' || i.status === 'FAILED') && (
+              <button
+                type="button"
+                onClick={() => setIsConflictModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-700 hover:bg-rose-600 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Review Conflicts ({outboxItems.filter((i) => i.status === 'CONFLICT' || i.status === 'FAILED').length})</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Backdated / Custom Collection Entry Date Notice Banner */}
+      {entryCollectionDate !== getTodayDateString() && (
+        <div className="bg-amber-500/10 border-2 border-amber-500/40 rounded-2xl p-3 flex items-center justify-between gap-3 text-amber-950 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CalendarDays className="w-5 h-5 text-amber-700 shrink-0" />
+            <div>
+              <p className="text-xs font-black">
+                Custom Collection Entry Date Active: {new Date(entryCollectionDate + 'T12:00:00').toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' })}
+              </p>
+              <p className="text-[11px] text-amber-900/80 font-medium">
+                All "Mark Paid", "Mark Whole Group Paid", and partial collections will be recorded in the database and ledger on this collection date.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setEntryCollectionDate(getTodayDateString())}
+            className="px-3 py-1 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0 shadow-xs"
+          >
+            Reset to Today
+          </button>
+        </div>
+      )}
+
+      {/* Route & Officer Selection Bar */}
+      <div className="flex flex-col gap-3">
+        {/* Officer Switcher (Left) + Live / Overdue / All Switcher (Right Corner) */}
+        <div className="flex items-center justify-between gap-2 flex-wrap bg-[#f9fcfa] dark:bg-[#112419] p-2 rounded-2xl border border-[#cde0d3] dark:border-[#244733]">
+          {isManagerOrAdmin && staffList.length > 0 ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-stone-600 dark:text-stone-300 flex items-center gap-1.5 pl-1 shrink-0">
+                <Users className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                Officer View:
+              </span>
+              <div className="flex items-center bg-[#dcebe0] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] shadow-xs flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedStaffId('ALL')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    selectedStaffId === 'ALL'
+                      ? 'bg-[#1f6337] text-white shadow-xs'
+                      : 'text-stone-700 dark:text-stone-300 hover:text-stone-900'
+                  }`}
+                >
+                  All Officers
+                </button>
+                {staffList.map((st: any) => (
+                  <button
+                    key={st._id}
+                    type="button"
+                    onClick={() => setSelectedStaffId(st._id)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      selectedStaffId === st._id
+                        ? 'bg-[#1f6337] text-white shadow-xs'
+                        : 'text-stone-700 dark:text-stone-300 hover:text-stone-900'
+                    }`}
+                  >
+                    {st.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div />
+          )}
+
+          {/* Collection View Switcher: Live | Overdue (CLOSED_OD) | All */}
+          <div className="flex items-center gap-1.5 ml-auto bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] shadow-xs w-fit flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCollectionMode('LIVE')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
+                collectionMode === 'LIVE'
+                  ? 'bg-[#1f6337] text-white border-amber-700 shadow-sm'
+                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#1a120b] dark:text-stone-200 dark:border-[#244733]'
+              }`}
+              title="Loans within regular route schedule (last installment date not crossed)"
+            >
+              <span>Live</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                collectionMode === 'LIVE' ? 'bg-amber-400 text-stone-950' : 'bg-[#dcebe0] text-stone-900'
+              }`}>
+                {modeCounts.live}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCollectionMode('OVERDUE')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
+                collectionMode === 'OVERDUE'
+                  ? 'bg-rose-800 text-white border-rose-900 shadow-sm'
+                  : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-50 dark:bg-[#1a120b] dark:text-rose-300 dark:border-rose-900/50'
+              }`}
+              title="Loans whose final installment date has passed (CLOSED_OD)"
+            >
+              <span>Overdue</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                collectionMode === 'OVERDUE' ? 'bg-rose-200 text-rose-950' : 'bg-rose-100 text-rose-800'
+              }`}>
+                {modeCounts.overdue}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCollectionMode('ALL')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-2 border ${
+                collectionMode === 'ALL'
+                  ? 'bg-amber-700 text-white border-amber-800 shadow-sm'
+                  : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#1a120b] dark:text-stone-200 dark:border-[#244733]'
+              }`}
+              title="Combined view of both Live and Overdue (CLOSED_OD) accounts"
+            >
+              <span>All</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                collectionMode === 'ALL' ? 'bg-amber-200 text-amber-950' : 'bg-[#dcebe0] text-stone-900'
+              }`}>
+                {modeCounts.all}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Route Tabs Bar (Dedicated horizontal scrollable bar with shrink-0 buttons) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 max-w-full">
+          {/* Weekly View Button for Manager and Admin */}
+          {isManagerOrAdmin && (
+            <button
+              onClick={() => setSelectedDay('WEEKLY')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+                selectedDay === 'WEEKLY'
+                  ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
+                  : 'bg-white border border-[#cde0d3] text-stone-700 hover:bg-[#edf5ef]'
+              }`}
+            >
+              <FolderTree className="w-3.5 h-3.5 text-amber-500" />
+              <span>WEEKLY VIEW</span>
+            </button>
+          )}
+
+          {/* Daily Route Tabs */}
+          {DAYS.map((day) => {
+            const isToday = day === todayWeekday;
+            const isSelected = selectedDay === day;
+
+            return (
+              <button
+                key={day}
+                onClick={() => handleDaySelect(day)}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
+                  isSelected
+                    ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
+                    : 'bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] text-stone-600 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#163322]'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-amber-500" />
+                <span>{day} ROUTE</span>
+                {isToday && (
+                  <span
+                    className="inline-flex items-center text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
+                    style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                  >
+                    TODAY
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Search Bar Row (Cleanly placed below route tabs - NEVER overlays Sunday) */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search borrower, phone, group code, area..."
+              className="w-full pl-9 pr-8 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+            />
+            {search && (
+              <button
+                onClick={() => setSearch('')}
+                className="absolute right-2.5 top-2.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                title="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+          {/* WEEKLY BREAKDOWN CARDS (When Weekly View is Selected) */}
+          {isWeekly && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              {WEEKLY_DAYS.map((day) => {
+                const dayStat = weeklyDays[day] || { expected: 0, collected: 0, remaining: 0, groupsCount: 0 };
+                const isToday = day === todayWeekday;
+
+                return (
+                  <div
+                    key={day}
+                    onClick={() => handleDaySelect(day)}
+                    className="bg-[#ffffff] dark:bg-[#201712] p-3.5 rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs cursor-pointer hover:border-amber-600/50 transition group"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-black uppercase text-[#164b29] dark:text-amber-200 flex items-center gap-1.5">
+                        <span>{day}</span>
+                        {isToday && (
+                          <span
+                            className="inline-flex items-center text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
+                            style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                          >
+                            TODAY
+                          </span>
+                        )}
+                      </span>
+                      <ArrowRight className="w-3 h-3 text-stone-400 group-hover:text-[#1f6337] transition" />
+                    </div>
+                    <p className="text-base font-black text-stone-900 dark:text-white mt-1">
+                      ₹{dayStat.expected?.toLocaleString('en-IN')}
+                    </p>
+                    <div className="flex items-center justify-between text-[10px] text-stone-500 dark:text-stone-400 font-medium mt-1">
+                      <span className="text-emerald-700 dark:text-emerald-400 font-bold">₹{dayStat.collected?.toLocaleString('en-IN')} paid</span>
+                      <span>{dayStat.groupsCount || 0} groups</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Route Quick Summary Cards with Frosted Glass Effect */}
+          {isLoading && rawGroups.length === 0 ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="glass-card p-3.5 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                  {isWeekly ? 'Weekly Scheduled Groups' : 'Scheduled Groups'}
+                </p>
+                <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">
+                  {totalRouteGroups} Groups
+                </p>
+                <span className="text-[10px] text-amber-800 dark:text-amber-400 font-semibold">
+                  {totalRouteMembers} Active Borrowers
+                </span>
+              </div>
+              <div className="glass-card p-3.5 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                  {isWeekly ? 'Weekly Total Expected Due' : 'Route Expected Due'}
+                </p>
+                <p className="text-xl font-black text-[#164b29] dark:text-amber-300 mt-0.5">₹{totalRouteExpected.toLocaleString('en-IN')}</p>
+                <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">
+                  {isWeekly ? 'Consolidated 7-day weekly routes' : `For ${selectedDay} collection`}
+                </span>
+              </div>
+              <div className="glass-card p-3.5 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
+                  {isWeekly ? 'Weekly Collected' : selectedDate === getTodayDateString() ? 'Collected Today' : 'Route Collected'}
+                </p>
+                <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-0.5">₹{totalRouteCollected.toLocaleString('en-IN')}</p>
+                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">
+                  {isWeekly
+                    ? 'Weekly route total collected'
+                    : `Collected for ${selectedDate.split('-').reverse().join('/')}`}
+                </span>
+              </div>
+              <div className="glass-card p-3.5 rounded-2xl">
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">Remaining Balance Due</p>
+                <div className="flex items-baseline justify-between gap-1.5 mt-0.5">
+                  <p className="text-xl font-black text-rose-700 dark:text-rose-400">
+                    ₹{totalRouteRemaining.toLocaleString('en-IN')}
+                  </p>
+                  <span className="text-xs font-black px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 shrink-0" title="Route Collection Efficiency">
+                    {totalRouteExpected > 0 
+                      ? `${Math.round((Math.max(0, totalRouteExpected - totalRouteRemaining) / totalRouteExpected) * 100)}%`
+                      : '100%'}
+                  </span>
+                </div>
+                <span className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">To be collected</span>
+              </div>
+            </div>
+          )}
+
+          {/* Groups in the Route */}
+          <div className="space-y-6">
+            {isLoading && rawGroups.length === 0 ? (
+              <div className="space-y-4">
+                <GlassGroupSkeleton />
+                <GlassGroupSkeleton />
+                <GlassGroupSkeleton />
+              </div>
+            ) : renderedGroups.length > 0 ? (
+              renderedGroups.map((item: any) => {
+                const optAddedToGroup = item.members?.reduce((sum: number, mem: any) => {
+                  const queuedAmt = (outboxByLoanId[mem.loanId] || [])
+                    .filter((q) => (q.status === 'PENDING' || q.status === 'SYNCING') && (q.actionType === 'COLLECT' || q.actionType === 'ADVANCE') && !mem.isPaidToday)
+                    .reduce((s, q) => s + (q.amount || 0), 0);
+                  if (queuedAmt > 0) {
+                    return sum + queuedAmt;
+                  }
+                  if (optimisticPaidLoans[mem.loanId] && !mem.isPaidToday && mem.expectedAmount > 0) {
+                    return sum + (optimisticPaidLoans[mem.loanId].amount || 0);
+                  }
+                  return sum;
+                }, 0) || 0;
+                const grpExpected = item.expectedTotal || 0;
+                const grpCollected = (item.collectedToday || 0) + optAddedToGroup;
+                const grpRemaining = item.remainingDue !== undefined 
+                  ? Math.max(0, item.remainingDue - optAddedToGroup)
+                  : Math.max(0, grpExpected - grpCollected);
+                const groupKey = String(item.group?._id || item.group?.groupCode || '');
+                const isGroupExpanded = Boolean(expandedGroupIds[groupKey]);
+                const hasUnpaidMemberDues = Boolean(
+                  item.members?.some(
+                    (mem: any) =>
+                      !mem.isCurrentPeriodPaid &&
+                      !mem.isPaidToday &&
+                      mem.installmentStatus !== 'PAID' &&
+                      mem.installmentStatus !== 'BAD_DEBT' &&
+                      (mem.expectedAmount || 0) > 0 &&
+                      !optimisticPaidLoans[mem.loanId]
+                  )
+                );
+                const isGroupPaid = grpRemaining <= 0 && !hasUnpaidMemberDues;
+                const showMembersTable = !isModernView || isGroupExpanded;
+
+                return (
+                  <div key={item.group?._id} className="glass-card perf-list-card rounded-2xl overflow-hidden">
+                    {/* Group Card Header */}
+                    <div className={`p-4 bg-[#edf5ef] dark:bg-[#163322] ${showMembersTable ? 'border-b border-[#cde0d3] dark:border-[#244733]' : ''} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-base font-black text-stone-900 dark:text-stone-100">{item.group?.name}</h3>
+                          <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white font-bold border border-emerald-800/60 shadow-xs">
+                            Group #{item.group?.groupCode}
+                          </span>
+                          {(item.group?.headName || item.group?.headPhone) && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shadow-2xs">
+                              <span>Head : {item.group?.headName || '-'}</span>
+                              {item.group?.headPhone && (
+                                <>
+                                  <span>-</span>
+                                  <a
+                                    href={`tel:${String(item.group.headPhone).replace(/[^0-9+]/g, '')}`}
+                                    className="font-mono hover:text-emerald-700 dark:hover:text-emerald-300 underline decoration-amber-700/40"
+                                    title={`Call Group Head (${item.group.headPhone})`}
+                                  >
+                                    {item.group.headPhone}
+                                  </a>
+                                </>
+                              )}
+                            </span>
+                          )}
+                          {formatMonthlyScheduleLabel(item.group) && (
+                            <span className="inline-flex items-center text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700">
+                              {formatMonthlyScheduleLabel(item.group)}
+                            </span>
+                          )}
+                          {isWeekly && item.collectionDay && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                className="inline-flex items-center text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border shadow-2xs"
+                                style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                              >
+                                {item.collectionDay}
+                              </span>
+                              {item.collectionDay === todayWeekday && (
+                                <span
+                                  className="inline-flex items-center text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full border shadow-2xs"
+                                  style={{ color: '#fbbf24', borderColor: '#d97706', backgroundColor: '#20140c' }}
+                                >
+                                  TODAY
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                        <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-medium">
+                          Area: <strong className="text-stone-800 dark:text-stone-200">{item.group?.area || 'General Area'}</strong> &bull; Collector:{' '}
+                          <strong className="text-amber-900 dark:text-amber-400">{item.group?.staffName || 'Staff'}</strong>
+                        </p>
+                      </div>
+
+                      {/* Group Totals */}
+                      <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs font-semibold bg-[#f5faf6] dark:bg-[#1a120b] px-3.5 py-2 rounded-xl border border-[#dcebe0] dark:border-[#244733]">
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 text-[10px] uppercase block font-bold">Expected Due</span>
+                          <strong className="text-stone-900 dark:text-white font-black text-sm">₹{grpExpected.toLocaleString('en-IN')}</strong>
+                        </div>
+                        <div className="h-6 w-px bg-[#cde0d3] dark:bg-[#244733]" />
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 text-[10px] uppercase block font-bold">Collected Today</span>
+                          <strong className="text-emerald-700 dark:text-emerald-400 font-black text-sm">₹{grpCollected.toLocaleString('en-IN')}</strong>
+                        </div>
+                        <div className="h-6 w-px bg-[#cde0d3] dark:bg-[#244733]" />
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 text-[10px] uppercase block font-bold">Remaining Due</span>
+                          <strong className="text-rose-700 dark:text-rose-400 font-black text-sm">₹{grpRemaining.toLocaleString('en-IN')}</strong>
+                        </div>
+
+                        {/* Group Collection Action Button (Modern: Pay / Paid / Close Pay accordion; Classic: Batch Collect / Cleared) */}
+                        <div className="sm:ml-auto flex items-center gap-2">
+                          {isModernView ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroupIds((prev) => ({
+                                  ...prev,
+                                  [groupKey]: !isGroupExpanded
+                                }))
+                              }
+                              className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer border ${
+                                isGroupExpanded
+                                  ? 'bg-[#163322] hover:bg-[#342419] text-amber-300 border-amber-700/70'
+                                  : isGroupPaid
+                                  ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-300 dark:border-emerald-700'
+                                  : 'bg-gradient-to-r from-emerald-700 to-teal-800 hover:from-emerald-600 hover:to-teal-700 text-white border-emerald-800'
+                              }`}
+                              title={
+                                isGroupExpanded
+                                  ? 'Close borrower list'
+                                  : isGroupPaid
+                                  ? 'View or manage paid group installments'
+                                  : 'Open group borrower list for collection'
+                              }
+                            >
+                              {isGroupExpanded ? (
+                                <>
+                                  <ChevronUp className="w-3.5 h-3.5 text-amber-300" />
+                                  <span>Close Pay</span>
+                                </>
+                              ) : isGroupPaid ? (
+                                <>
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                  <span>Paid</span>
+                                </>
+                              ) : (
+                                <>
+                                  <HandCoins className="w-3.5 h-3.5 text-emerald-200" />
+                                  <span>Pay</span>
+                                </>
+                              )}
+                            </button>
+                          ) : !(canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit) ? (
+                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                          ) : grpRemaining > 0 && hasUnpaidMemberDues ? (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkWholeGroupPaid(item)}
+                              disabled={payingGroupId === item.group?._id || (isOffline && !canUseOfflineOutbox)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-700 to-teal-800 hover:from-emerald-600 hover:to-teal-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                              title={isOffline && !canUseOfflineOutbox ? 'Requires internet connection' : `Collect all remaining ₹${grpRemaining.toLocaleString('en-IN')} dues in this group`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
+                              <span>{payingGroupId === item.group?._id ? 'Collecting...' : `Collect Full Group (₹${grpRemaining.toLocaleString('en-IN')})`}</span>
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold border border-emerald-300">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>Group 100% Cleared</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Group Members Table */}
+                    {showMembersTable && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                          <tr>
+                            <SortableTh label="Borrower Name & Contact" sortKey="customerName" sortState={memberSort} onSort={toggleMemberSort} />
+                            <SortableTh label="Loan Account" sortKey="loanNumber" sortState={memberSort} onSort={toggleMemberSort} />
+                            <SortableTh
+                              label={
+                                item.collectionDay === 'MONTHLY' || selectedDay === 'MONTHLY' || ((item.members || []).length > 0 && (item.members || []).every((mem: any) => isMonthlyLoan({ ...mem, group: item.group })))
+                                  ? 'Month Due'
+                                  : (item.members || []).some((mem: any) => isMonthlyLoan({ ...mem, group: item.group }))
+                                    ? 'Due Period'
+                                    : 'Week Due'
+                              }
+                              sortKey="installmentNumber"
+                              sortState={memberSort}
+                              onSort={toggleMemberSort}
+                            />
+                            <SortableTh label="Expected (₹)" sortKey="expectedAmount" sortState={memberSort} onSort={toggleMemberSort} defaultDir="desc" />
+                            <SortableTh label="Status" sortKey="status" sortState={memberSort} onSort={toggleMemberSort} />
+                            <th className="px-4 py-3 text-right">Collection Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#dcebe0]">
+                          {item.members?.length > 0 ? (
+                            (memberSort
+                              ? sortRowsByKey(item.members, memberSort, {
+                                  customerName: (m: any) => m.customer?.name || '',
+                                  loanNumber: (m: any) => m.loanNumber || '',
+                                  installmentNumber: (m: any) => Number(m.installmentNumber || 0),
+                                  expectedAmount: (m: any) => Number(m.routeExpected ?? m.expectedAmount ?? m.installmentExpected ?? 0),
+                                  status: (m: any) => m.installmentStatus || (m.isPaidToday ? 'PAID' : 'PENDING')
+                                })
+                              : [...item.members].sort((a: any, b: any) => {
+                                  const aBad = (a.installmentStatus === 'BAD_DEBT' || a.isBadDebt) ? 1 : 0;
+                                  const bBad = (b.installmentStatus === 'BAD_DEBT' || b.isBadDebt) ? 1 : 0;
+                                  return aBad - bBad;
+                                })
+                            ).map((m: any) => {
+                              const opt = optimisticPaidLoans[m.loanId];
+                              const loanOutbox = outboxByLoanId[m.loanId] || [];
+                              const offlineQueuedCollect = loanOutbox.find(
+                                (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'COLLECT'
+                              );
+                              const offlineQueuedAdvance = loanOutbox.filter(
+                                (q) => (q.status === 'PENDING' || q.status === 'SYNCING') && q.actionType === 'ADVANCE'
+                              );
+                              const offlineConflictItem = loanOutbox.find((q) => q.status === 'CONFLICT' || q.status === 'FAILED');
+                              const isOfflineQueued = Boolean(offlineQueuedCollect);
+                              const isOptPaid = Boolean(opt) || isOfflineQueued;
+                              const isCurrentPeriodPaid = isOptPaid || Boolean(m.isCurrentPeriodPaid) || m.isPaidToday || m.installmentStatus === 'PAID' || !m.installmentNumber || m.expectedAmount <= 0;
+                              const isFullyPaid = isCurrentPeriodPaid && !(m.overdueWeeks > 0);
+                              const isPartial = !isCurrentPeriodPaid && (m.installmentStatus === 'PARTIAL' || (m.installmentPaid > 0 && m.expectedAmount > 0));
+                              const isPayingThis = Boolean(payingLoanIds[m.loanId]);
+                              const displayExpected = m.routeExpected !== undefined
+                                ? m.routeExpected
+                                : (isCurrentPeriodPaid ? 0 : (m.installmentExpected || m.expectedAmount || m.todayPaid || 0));
+                              const offlineCollectAmt = offlineQueuedCollect ? (offlineQueuedCollect.amount || 0) : 0;
+                              const offlineAdvAmt = offlineQueuedAdvance.reduce((s, q) => s + (q.amount || 0), 0);
+                              const displayTodayPaid = (m.todayPaid || 0) + (!m.isPaidToday ? offlineCollectAmt : 0) + offlineAdvAmt + (opt && !m.isPaidToday && !offlineQueuedCollect ? opt.amount : 0);
+
+                              const mUnits = getInstallmentUnits({
+                                ...m,
+                                group: item.group,
+                                collectionDay: m.collectionDay || item.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+                              });
+
+                              return (
+                                <tr key={m.loanId} className="hover:bg-[#f2f8f4] transition">
+                                  {/* Borrower: Name, Contact & Nominee Contact */}
+                                  <td className="px-4 py-3.5 space-y-0.5">
+                                    <span className="font-bold text-stone-900 dark:text-stone-100 block text-xs">{m.customer?.name}</span>
+                                    
+                                    {/* Primary Contact */}
+                                    {m.customer?.phone && m.customer.phone !== '-' && m.customer.phone.toLowerCase() !== 'no phone' ? (
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {m.customer.phone.split(/[/,]/).map((num: string, idx: number) => {
+                                          const cleanNum = num.trim();
+                                          if (!cleanNum) return null;
+                                          return (
+                                            <a
+                                              key={idx}
+                                              href={`tel:${cleanNum.replace(/[^0-9+]/g, '')}`}
+                                              className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-600 dark:text-stone-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-bold transition cursor-pointer"
+                                              title={`Click to call borrower ${m.customer.name} (${cleanNum})`}
+                                            >
+                                              <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                                              <span>{cleanNum}</span>
+                                            </a>
+                                          );
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <span className="font-mono text-[11px] text-stone-400 block">-</span>
+                                    )}
+
+                                    {/* Nominee Contact */}
+                                    {(m.nomineePhone || m.customer?.nomineePhone) && (m.nomineePhone || m.customer?.nomineePhone) !== '-' && (m.nomineePhone || m.customer?.nomineePhone).toLowerCase() !== 'no phone' && (
+                                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                        {(m.nomineePhone || m.customer?.nomineePhone).split(/[/,]/).map((num: string, idx: number) => {
+                                          const cleanNomNum = num.trim();
+                                          if (!cleanNomNum) return null;
+                                          return (
+                                            <a
+                                              key={idx}
+                                              href={`tel:${cleanNomNum.replace(/[^0-9+]/g, '')}`}
+                                              className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-800 dark:text-amber-400 hover:text-amber-600 dark:hover:text-amber-300 font-semibold transition cursor-pointer"
+                                              title={`Click to call nominee ${m.nomineeName || m.customer?.nomineeName || ''} (${cleanNomNum})`}
+                                            >
+                                              <Phone className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />
+                                              <span>Nominee: {cleanNomNum}</span>
+                                            </a>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* Loan Account */}
+                                  <td className="px-4 py-3.5">
+                                    <span className="font-mono font-bold text-stone-800">{m.loanNumber}</span>
+                                    <span className="text-[10px] text-stone-500 block">
+                                      Bal: ₹{m.outstandingTotal?.toLocaleString('en-IN')}
+                                    </span>
+                                  </td>
+
+                                  {/* Week Due */}
+                                  <td className="px-4 py-3.5">
+                                    {m.installmentNumber ? (
+                                      <div>
+                                        <span className={`font-mono font-bold px-2 py-0.5 rounded-lg border text-xs ${
+                                          m.installmentStatus === 'OVERDUE' || m.installmentStatus === 'LIVE_OD' || m.installmentStatus === 'CLOSED_OD' || (m.overdueWeeks && m.overdueWeeks > 0)
+                                            ? 'bg-rose-50 text-rose-900 border-rose-300 font-black'
+                                            : 'bg-[#edf5ef] text-[#164b29] border-[#cde0d3]'
+                                        }`}>
+                                          {mUnits.singular} {m.installmentNumber} of {m.tenureWeeks || (mUnits.isMonthly ? 12 : 32)}
+                                        </span>
+                                        {m.dueDate && (
+                                          <span className="text-[10px] text-stone-500 font-medium block mt-1">
+                                            Due: {new Date(m.dueDate).toLocaleDateString('en-GB')}
+                                          </span>
+                                        )}
+                                        {m.paidDate && (
+                                          <div className="flex items-center gap-1 mt-0.5">
+                                            <span className="text-[10px] text-emerald-800 font-bold">
+                                              Collected: {new Date(m.paidDate).toLocaleDateString('en-GB')}
+                                            </span>
+                                            {canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit && m.installmentId && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handlePromptEditCollectedDate(m, item.group)}
+                                                className="text-stone-400 hover:text-amber-800 transition p-0.5 rounded cursor-pointer"
+                                                title="Edit collected date in database"
+                                              >
+                                                <Edit3 className="w-2.5 h-2.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                        )}
+                                        {m.overdueWeeks > 1 && (
+                                          <span className="text-[10px] text-rose-700 font-bold block mt-1">
+                                            {m.overdueWeeks} {mUnits.lowerPlural} due up to today
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="font-bold text-emerald-700">All {mUnits.plural} Cleared</span>
+                                    )}
+                                  </td>
+
+                                  {/* Expected Amount */}
+                                  <td className="px-4 py-3.5">
+                                    <span className="font-black text-stone-900 text-sm">
+                                      ₹{displayExpected.toLocaleString('en-IN')}
+                                    </span>
+                                    {isPartial && (
+                                      <span className="text-[10px] text-amber-800 block font-semibold">
+                                        Recd: ₹{m.installmentPaid?.toLocaleString('en-IN')}
+                                      </span>
+                                    )}
+                                  </td>
+
+                                  {/* Status Badge */}
+                                  <td className="px-4 py-3.5">
+                                    {isFullyPaid ? (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                          <CheckCircle2 className="w-3 h-3" />
+                                          <span>Paid</span>
+                                        </span>
+                                        {displayTodayPaid > 0 && (
+                                          <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                                            +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : m.installmentStatus === 'BAD_DEBT' ? (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-purple-100 text-purple-900 border border-purple-300">
+                                          <span>BAD DEBT</span>
+                                        </span>
+                                        <span className="text-[10px] text-purple-700 font-semibold block mt-0.5">
+                                          Uncollectible
+                                        </span>
+                                      </div>
+                                    ) : m.installmentStatus === 'CLOSED_OD' ? (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                                          <AlertCircle className="w-3 h-3 text-rose-600" />
+                                          <span>OVERDUE {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : m.overdueWeeks === 1 ? `(1 ${mUnits.singular})` : ''}</span>
+                                        </span>
+                                        {isPartial && (
+                                          <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
+                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd)
+                                          </span>
+                                        )}
+                                        {displayTodayPaid > 0 && (
+                                          <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                                            +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : m.installmentStatus === 'LIVE_OD' || m.installmentStatus === 'OVERDUE' || (m.overdueWeeks && m.overdueWeeks > 0) ? (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                                          <AlertCircle className="w-3 h-3 text-amber-700" />
+                                          <span>PENDING {m.overdueWeeks > 1 ? `(${m.overdueWeeks} ${mUnits.plural})` : `(1 ${mUnits.singular})`}</span>
+                                        </span>
+                                        {isPartial && (
+                                          <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
+                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd)
+                                          </span>
+                                        )}
+                                        {displayTodayPaid > 0 && (
+                                          <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                                            +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : isPartial ? (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                          <Clock className="w-3 h-3 text-amber-700" />
+                                          <span>Partial (₹{m.installmentPaid} Recd)</span>
+                                        </span>
+                                        {displayTodayPaid > 0 && (
+                                          <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                                            +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-stone-100 text-stone-700 border border-stone-300">
+                                          <span>Pending</span>
+                                        </span>
+                                        {displayTodayPaid > 0 && (
+                                          <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
+                                            +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </td>
+
+                                  {/* Actions */}
+                                  <td className="px-4 py-3.5 text-right">
+                                    {!(canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit) ? (
+                                      <div className="flex items-center justify-end">
+                                        {isFullyPaid ? (
+                                          <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                                            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                            <span>Payment Recorded</span>
+                                          </span>
+                                        ) : (
+                                          <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                                        )}
+                                      </div>
+                                    ) : offlineConflictItem ? (
+                                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                        <button
+                                          type="button"
+                                          onClick={() => setIsConflictModalOpen(true)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-800 font-black rounded-xl text-xs border border-rose-300 transition cursor-pointer"
+                                          title={offlineConflictItem.conflictMessage || 'Offline conflict requires review'}
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5" />
+                                          <span>Review Sync Conflict</span>
+                                        </button>
+                                      </div>
+                                    ) : isOfflineQueued ? (
+                                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                        <span className="inline-flex items-center gap-1.5 text-sky-800 dark:text-sky-300 font-bold text-xs bg-sky-50 dark:bg-sky-950/40 px-2.5 py-1 rounded-lg border border-sky-300 dark:border-sky-800">
+                                          <CloudUpload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                                          <span>Queued Offline (₹{offlineQueuedCollect?.amount?.toLocaleString('en-IN')})</span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (offlineQueuedCollect && window.confirm(`Remove offline queued payment of ₹${offlineQueuedCollect.amount} for ${m.customer?.name}?`)) {
+                                              void removeOutboxItem(offlineQueuedCollect.clientMutationId);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-200 transition cursor-pointer"
+                                          title="Remove unsynced offline entry"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Undo</span>
+                                        </button>
+                                      </div>
+                                    ) : !isCurrentPeriodPaid ? (
+                                      m.installmentStatus === 'BAD_DEBT' ? (
+                                        <div className="flex items-center justify-end gap-2">
+                                          <button
+                                            onClick={() => handleQuickMarkPaid(m, item.group)}
+                                            disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-purple-700 hover:bg-purple-600 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                                            title="Record recovery payment for this bad debt"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isPayingThis ? 'Recording...' : `Recover (₹${(m.expectedAmount || m.installmentExpected || 0).toLocaleString('en-IN')})`}</span>
+                                          </button>
+                                          <button
+                                            onClick={() => handleOpenActionModal(m, undefined, item.group)}
+                                            disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#342419] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] transition cursor-pointer disabled:opacity-50"
+                                            title="Record recovery payment or account actions"
+                                          >
+                                            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                            <span>Action</span>
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="flex items-center justify-end gap-2">
+                                          {/* 1-Click Fast Mark Paid Button */}
+                                          <button
+                                            onClick={() => handleQuickMarkPaid(m, item.group)}
+                                            disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                                            title={isOffline && canUseOfflineOutbox ? 'Queue CASH collection offline' : 'Mark full installment as collected'}
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isPayingThis ? 'Recording...' : `Mark Paid (₹${m.expectedAmount?.toLocaleString('en-IN')})`}</span>
+                                          </button>
+
+                                          {/* Action Button */}
+                                          <button
+                                            onClick={() => handleOpenActionModal(m, undefined, item.group)}
+                                            disabled={isPayingThis || (isOffline && !canUseOfflineOutbox)}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] hover:bg-[#dcebe0] dark:hover:bg-[#342419] text-[#164b29] dark:text-amber-200 font-bold rounded-xl text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                            title="Record partial repayment, mark advance due, or request collection reversal"
+                                          >
+                                            <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                            <span>Action</span>
+                                          </button>
+
+                                          {m.reversalPending && (
+                                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
+                                              <Clock className="w-3 h-3" />
+                                              <span>Reversal Pending</span>
+                                            </span>
+                                          )}
+                                        </div>
+                                      )
+                                    ) : (
+                                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                        {offlineQueuedAdvance.length > 0 && (
+                                          <span className="inline-flex items-center gap-1 text-sky-800 dark:text-sky-300 font-bold text-[11px] bg-sky-50 dark:bg-sky-950/40 px-2 py-1 rounded-lg border border-sky-300 dark:border-sky-800">
+                                            <CloudUpload className="w-3 h-3" />
+                                            <span>+{offlineQueuedAdvance.length} Adv Queued</span>
+                                          </span>
+                                        )}
+                                        <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800">
+                                          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                          <span>Payment Recorded</span>
+                                        </span>
+
+                                        {m.reversalPending && (
+                                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
+                                            <Clock className="w-3 h-3" />
+                                            <span>Reversal Pending</span>
+                                          </span>
+                                        )}
+
+                                        <button
+                                          onClick={() => handleOpenActionModal(m, undefined, item.group)}
+                                          disabled={isOffline && !canUseOfflineOutbox}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-[#1a120b] hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12] text-stone-700 dark:text-stone-300 font-bold rounded-lg text-xs border border-[#cde0d3] dark:border-[#244733] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                                          title="Record advance due or request collection reversal"
+                                        >
+                                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                                          <span>Action</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          ) : (
+                            <tr>
+                              <td colSpan={6} className="text-center py-6 text-stone-400 font-medium">
+                                No active loan installments pending in this group.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <div className="bg-white/70 dark:bg-[#201712]/70 backdrop-blur-xs p-12 text-center text-xs text-stone-500 font-medium rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs space-y-3">
+                {user?.role === 'COLLECTION_STAFF' ? (
+                  <div className="space-y-2 max-w-md mx-auto py-4">
+                    <p className="text-sm font-black text-stone-900">
+                      No routes scheduled for {user?.name || 'you'} on {selectedDay}.
+                    </p>
+                    <p className="text-stone-500 leading-relaxed">
+                      Field routes are organized by weekday schedule. If your assigned routes run on <strong>Tuesday & Thursday</strong> (or <strong>Monday & Wednesday</strong>), click the route day tabs above to view your assigned groups and collect installments.
+                    </p>
+                  </div>
+                ) : (
+                  <p>No collection groups scheduled for {selectedDay}.</p>
+                )}
+              </div>
+            )}
+          </div>
+
+      {/* Unified Collection & Account Action Modal */}
+      {isActionModalOpen && actionMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 dark:border-amber-700/30 max-h-[92vh] overflow-y-auto">
+            
+            {/* Header */}
+            <div className="border-b border-[#cde0d3] dark:border-[#244733] pb-3 flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-amber-700 dark:text-amber-400" />
+                  <span>Account Action Center</span>
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 font-medium mt-0.5">
+                  Collection, advance realization waterfall, and payment reversal.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsActionModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-stone-100 dark:hover:bg-[#2c1d12] text-stone-400 hover:text-stone-700 dark:hover:text-amber-200 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Borrower & Loan Snapshot Card */}
+            <div className="bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl p-3 text-xs space-y-1.5 font-medium">
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Borrower:</span>
+                <span className="font-bold text-stone-900 dark:text-stone-100">{actionMember.customer?.name}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Loan Account:</span>
+                <span className="font-mono text-stone-800 dark:text-amber-200 font-bold">{actionMember.loanNumber}</span>
+              </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Current {actionUnits.singular} Status:</span>
+                {actionMember.isCurrentPeriodPaid || actionMember.isPaidToday ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-800 dark:text-emerald-300 font-bold bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md text-[11px]">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    {actionUnits.singular} {actionMember.installmentNumber} Paid (₹{actionMember.todayPaid} Collected)
+                  </span>
+                ) : (
+                  <span className="font-bold text-[#164b29] dark:text-amber-300">
+                    {actionUnits.singular} {actionMember.installmentNumber} • ₹{(actionMember.expectedAmount || actionMember.installmentExpected || 0).toLocaleString('en-IN')} Due
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-3 border-t border-[#cde0d3] dark:border-[#244733] pt-2">
+                <div>
+                  <span className="text-[11px] text-stone-600 dark:text-stone-400 font-bold block">Remaining Loan Balance:</span>
+                  <span className="font-black text-[#164b29] dark:text-amber-200 text-sm">
+                    ₹{(actionMember.outstandingTotal || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[11px] text-stone-600 dark:text-stone-400 font-bold block">Balance to Pay Up To Today:</span>
+                  <span className="font-black text-rose-700 dark:text-rose-400 text-sm">
+                    ₹{(
+                      actionMember.balanceDueUpToToday !== undefined
+                        ? actionMember.balanceDueUpToToday
+                        : (actionMember.isPaidToday ? 0 : (actionMember.totalOverdueDue ?? actionMember.expectedAmount ?? 0))
+                    ).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Segmented Mode Tabs */}
+            <div className="flex items-center gap-1 bg-[#ede4d3] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+              <button
+                type="button"
+                onClick={() => {
+                  setActionTab('COLLECT');
+                  setActionAmount(String(actionMember.expectedAmount || actionMember.installmentExpected || ''));
+                }}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  actionTab === 'COLLECT'
+                    ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5" />
+                <span>Collection / Partial</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActionTab('ADVANCE');
+                  const nextInst = actionMember.upcomingInstallments?.[0];
+                  setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || ''));
+                }}
+                className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  actionTab === 'ADVANCE'
+                    ? 'bg-[#163322] dark:bg-amber-600 text-amber-200 dark:text-stone-950 shadow-xs'
+                    : 'text-stone-700 dark:text-stone-300 hover:text-stone-950'
+                }`}
+              >
+                <FastForward className="w-3.5 h-3.5" />
+                <span>Mark Advance Due</span>
+              </button>
+
+              {actionMember.lastPaymentId && canEdit && getPageCapabilities(user, 'collections', extractBranchId(actionMember._groupObj?.branchId) || selectedBranchId).canEdit && !isOffline && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReversalReason('');
+                    setActionTab('REVERSE');
+                  }}
+                  className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    actionTab === 'REVERSE'
+                      ? 'bg-rose-700 text-white shadow-xs'
+                      : 'text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                  }`}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Request Reverse</span>
+                </button>
+              )}
+            </div>
+
+            {/* TAB 1: Collection / Partial Form */}
+            {actionTab === 'COLLECT' && (
+              <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
+                {actionMember.isPaidToday && (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl border border-emerald-200 dark:border-emerald-800 space-y-2">
+                    <p className="text-emerald-900 dark:text-emerald-200 font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Today's installment is already paid (₹{actionMember.todayPaid} received).</span>
+                    </p>
+                    <p className="text-stone-600 dark:text-stone-300 text-[11px]">
+                      If the borrower is paying for next {actionUnits.lowerSingular} or future installments right now, switch to the <strong>Mark Advance Due</strong> tab.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionTab('ADVANCE');
+                        const nextInst = actionMember.upcomingInstallments?.[0];
+                        setActionAmount(String(nextInst?.expectedAmount || actionMember.installmentExpected || ''));
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-1 bg-amber-600 hover:bg-amber-500 text-stone-950 font-bold rounded-lg text-xs transition cursor-pointer"
+                    >
+                      <span>Switch to Mark Advance Due</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Amount Input */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Amount Received (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="1"
+                    value={actionAmount}
+                    onChange={(e) => setActionAmount(e.target.value)}
+                    placeholder="Enter received amount..."
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
+                  />
+
+                  {/* Quick Presets */}
+                  <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                    {[actionMember.expectedAmount, actionMember.totalOverdueDue, 500].filter(Boolean).filter((val, i, arr) => arr.indexOf(val) === i).map((amt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setActionAmount(String(amt))}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          String(actionAmount) === String(amt)
+                            ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
+                            : 'bg-white dark:bg-[#1a120b] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12]'
+                        }`}
+                      >
+                        {amt === actionMember.totalOverdueDue && actionMember.overdueWeeks > 1 
+                          ? `Full Overdue (${actionMember.overdueWeeks} ${actionUnits.shortAbbrPlural}): ₹${amt}` 
+                          : amt === actionMember.expectedAmount 
+                            ? `This ${actionUnits.singular}: ₹${amt}` 
+                            : `₹${amt}`}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Live Waterfall Realization Breakdown Card */}
+                  {liveWaterfallBreakdown && (
+                    <div className="mt-3 p-3 bg-[#edf5ef] dark:bg-[#173122] rounded-xl border border-[#dcebe0] dark:border-[#244733] space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-[#164b29] dark:text-amber-200 border-b border-[#dcebe0] dark:border-[#244733] pb-1.5">
+                        <span className="flex items-center gap-1">
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                          Realization Waterfall (Exact Allocation)
+                        </span>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Principal ➔ Interest ➔ Savings</span>
+                      </div>
+                      
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Principal</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100 text-xs">
+                            ₹{liveWaterfallBreakdown.totalP.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Interest</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalI.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Savings</span>
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalS.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Status indicator */}
+                      <div className="text-[11px] pt-1">
+                        {parseFloat(actionAmount) >= (actionMember.expectedAmount || 0) ? (
+                          <span className="text-emerald-800 dark:text-emerald-300 font-bold flex items-center gap-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            Full installment will be marked as Paid!
+                          </span>
+                        ) : (
+                          <span className="text-amber-900 dark:text-amber-300 font-semibold flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            Partial payment. Remaining {actionUnits.singular} Due: <strong className="text-rose-700 dark:text-rose-300 font-bold ml-1">₹{Math.max(0, (actionMember.expectedAmount || 0) - parseFloat(actionAmount))}</strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Collection Entry Date */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1 flex items-center justify-between">
+                    <span>Collection Date *</span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Recorded in DB & ledger</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={modalCollectionDate}
+                    onChange={(e) => setModalCollectionDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
+                  />
+                </div>
+
+                {/* Payment Method */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Payment Method
+                    {isOffline && (
+                      <span className="ml-2 text-[10px] font-black text-amber-700 dark:text-amber-400">
+                        (Offline: CASH Only)
+                      </span>
+                    )}
+                  </label>
+                  <select
+                    value={isOffline ? 'CASH' : paymentMethod}
+                    disabled={isOffline}
+                    onChange={(e) => setPaymentMethod(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
+                  >
+                    <option value="CASH">CASH (Field / Hand Collection)</option>
+                    {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
+                    {!isOffline && <option value="BANK_TRANSFER">BANK TRANSFER (Direct Account)</option>}
+                  </select>
+                </div>
+
+                {/* Optional Notes */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Collection Notes (Optional)</label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="e.g. Paid in morning / will clear balance tomorrow"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+                  <button
+                    type="button"
+                    onClick={() => setIsActionModalOpen(false)}
+                    className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={recordMutation.isPending}
+                    className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {recordMutation.isPending ? 'Saving...' : 'Save Payment'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* TAB 2: Mark Advance Due Form */}
+            {actionTab === 'ADVANCE' && (
+              <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-800 text-[11px] text-amber-950 dark:text-amber-200 leading-relaxed">
+                  <strong>Mark Advance Collection:</strong> Collect upcoming future installments in advance before their scheduled route date. Money is distributed strictly by waterfall (Principal ➔ Interest ➔ Savings) across future installments.
+                </div>
+
+                {/* Upcoming Installments List Preview */}
+                {actionMember.upcomingInstallments && actionMember.upcomingInstallments.length > 0 && (
+                  <div className="space-y-1.5">
+                    <label className="block font-bold text-stone-700 dark:text-stone-300 text-[11px]">
+                      Upcoming Future Installments:
+                    </label>
+                    <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
+                      {actionMember.upcomingInstallments.slice(0, 4).map((inst: any, idx: number) => {
+                        const dueStr = inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : 'Future';
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between p-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-lg text-xs"
+                          >
+                            <span className="font-bold text-stone-900 dark:text-stone-100 flex items-center gap-1.5">
+                              <FastForward className="w-3.5 h-3.5 text-amber-600" />
+                              <span>{actionUnits.singular} {inst.installmentNumber}</span>
+                              <span className="text-[10px] text-stone-500 font-normal">({dueStr})</span>
+                            </span>
+                            <span className="font-black text-[#164b29] dark:text-amber-200">
+                              ₹{(inst.balanceAmount || inst.expectedAmount || 0).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Amount Input */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Advance Amount Received (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="1"
+                    step="1"
+                    value={actionAmount}
+                    onChange={(e) => setActionAmount(e.target.value)}
+                    placeholder="Enter advance amount..."
+                    className="w-full px-3 py-2.5 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-lg font-black text-stone-900 dark:text-amber-200 focus:outline-none focus:border-emerald-600 shadow-xs"
+                  />
+
+                  {/* Quick Advance Week Presets */}
+                  {actionMember.upcomingInstallments && actionMember.upcomingInstallments.length > 0 && (
+                    <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                      {[1, 2, 3].map((numWks) => {
+                        const sumWks = actionMember.upcomingInstallments
+                          .slice(0, numWks)
+                          .reduce((s: number, i: any) => s + (i.balanceAmount || i.expectedAmount || 0), 0);
+                        if (sumWks <= 0) return null;
+                        return (
+                          <button
+                            key={numWks}
+                            type="button"
+                            onClick={() => setActionAmount(String(sumWks))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                              String(actionAmount) === String(sumWks)
+                                ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 border-amber-800 dark:border-amber-600'
+                                : 'bg-white dark:bg-[#1a120b] border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#2c1d12]'
+                            }`}
+                          >
+                            +{numWks} {numWks === 1 ? actionUnits.singular : actionUnits.plural} Advance (₹{sumWks.toLocaleString('en-IN')})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Live Waterfall Advance Breakdown */}
+                  {liveWaterfallBreakdown && (
+                    <div className="mt-3 p-3 bg-[#edf5ef] dark:bg-[#173122] rounded-xl border border-[#dcebe0] dark:border-[#244733] space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-[#164b29] dark:text-amber-200 border-b border-[#dcebe0] dark:border-[#244733] pb-1.5">
+                        <span className="flex items-center gap-1">
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                          Advance Realization Breakdown
+                        </span>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Waterfall Priority</span>
+                      </div>
+                      
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Principal</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100 text-xs">
+                            ₹{liveWaterfallBreakdown.totalP.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Interest</span>
+                          <span className="font-bold text-amber-900 dark:text-amber-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalI.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="p-1.5 bg-white dark:bg-[#112419] rounded-lg border border-[#cde0d3] dark:border-[#244733]">
+                          <span className="text-[10px] text-stone-500 dark:text-stone-400 block font-medium">Savings</span>
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs">
+                            ₹{liveWaterfallBreakdown.totalS.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Advance Weeks Covered Indicator */}
+                      {liveWaterfallBreakdown.weeksSummary && liveWaterfallBreakdown.weeksSummary.length > 0 && (
+                        <div className="text-[11px] pt-1 space-y-1">
+                          <span className="text-stone-600 dark:text-stone-400 font-medium block">
+                            Installments Covered by this Advance:
+                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {liveWaterfallBreakdown.weeksSummary.map((w: any, idx: number) => (
+                              <span
+                                key={idx}
+                                className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                  w.isFull
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                                    : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                                }`}
+                              >
+                                {actionUnits.singular} {w.week}: ₹{w.amount} ({w.isFull ? 'Full Paid ✓' : 'Partial'})
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Collection Entry Date */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1 flex items-center justify-between">
+                    <span>Payment Date *</span>
+                    <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">Physical cash realization date</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={modalCollectionDate}
+                    onChange={(e) => setModalCollectionDate(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
+                  />
+                </div>
+
+                {/* Payment Method */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                    Payment Method
+                    {isOffline && (
+                      <span className="ml-2 text-[10px] font-black text-amber-700 dark:text-amber-400">
+                        (Offline: CASH Only)
+                      </span>
+                    )}
+                  </label>
+                  <select
+                    value={isOffline ? 'CASH' : paymentMethod}
+                    disabled={isOffline}
+                    onChange={(e) => setPaymentMethod(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
+                  >
+                    <option value="CASH">CASH (Field / Hand Collection)</option>
+                    {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
+                    {!isOffline && <option value="BANK_TRANSFER">BANK TRANSFER (Direct Account)</option>}
+                  </select>
+                </div>
+
+                {/* Optional Notes */}
+                <div>
+                  <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Advance Notes (Optional)</label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder={`e.g. Borrower traveling next ${actionUnits.lowerSingular} / paid in advance`}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+
+                {/* Action Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+                  <button
+                    type="button"
+                    onClick={() => setIsActionModalOpen(false)}
+                    className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={recordMutation.isPending}
+                    className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {recordMutation.isPending ? 'Recording Advance...' : 'Record Advance Collection'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* TAB 3: Request Reverse / Delete Collection Entry */}
+            {actionTab === 'REVERSE' && actionMember.lastPaymentId && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!reversalReason.trim() || actionMember.reversalPending) return;
+                  requestReversalMutation.mutate({
+                    paymentId: String(actionMember.lastPaymentId),
+                    reason: reversalReason.trim()
+                  });
+                }}
+                className="space-y-4 text-xs"
+              >
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-1.5">
+                  <div className="flex justify-between">
+                    <span className="text-stone-600 dark:text-stone-400">Receipt #:</span>
+                    <span className="font-mono font-black text-rose-800 dark:text-rose-300">
+                      {actionMember.lastReceiptNumber || 'Receipt'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-stone-600 dark:text-stone-400">Amount Recorded:</span>
+                    <span className="font-black text-rose-800 dark:text-rose-300">
+                      ₹{Number(actionMember.lastPaymentAmount || actionMember.todayPaid || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-stone-600 dark:text-stone-400">Method / Date:</span>
+                    <span className="font-bold text-stone-800 dark:text-stone-200">
+                      {actionMember.lastPaymentMethod || 'CASH'} •{' '}
+                      {actionMember.lastPaymentDate ? new Date(actionMember.lastPaymentDate).toLocaleDateString('en-GB') : '-'}
+                    </span>
+                  </div>
+                </div>
+
+                {actionMember.reversalPending ? (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-300 font-bold flex items-center gap-2">
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>A deletion request for this collection is already pending Branch Manager / Admin approval.</span>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-[11px] text-stone-600 dark:text-stone-400 leading-relaxed">
+                      Once approved by Branch Manager, Branch Admin, or Main Admin, the receipt and ledger entry will be{' '}
+                      <strong>permanently deleted</strong> (no reversal entry added), the installment restored as unpaid, and saved in{' '}
+                      <strong>Audit Logs</strong>.
+                    </p>
+                    <div>
+                      <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">
+                        Reason for Deleting Marked Entry *
+                      </label>
+                      <textarea
+                        rows={3}
+                        required
+                        value={reversalReason}
+                        onChange={(e) => setReversalReason(e.target.value)}
+                        placeholder="e.g. Wrong borrower marked paid / incorrect amount entered"
+                        className="w-full px-3 py-2 bg-white dark:bg-[#1a120b] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+                  <button
+                    type="button"
+                    onClick={() => setIsActionModalOpen(false)}
+                    className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  {!actionMember.reversalPending && (
+                    <button
+                      type="submit"
+                      disabled={requestReversalMutation.isPending || !reversalReason.trim()}
+                      className="px-4 py-2 bg-rose-700 hover:bg-rose-600 text-white rounded-xl font-black shadow-sm transition cursor-pointer disabled:opacity-50"
+                    >
+                      {requestReversalMutation.isPending ? 'Submitting...' : 'Submit Reverse Request'}
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
+
+          </div>
+        </div>
+      )}
+
+      {/* Collection Deletion / Reversal Request Toast */}
+      {reversalFeedbackMsg && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-sm bg-emerald-800 text-white px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2 border border-emerald-500">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{reversalFeedbackMsg}</span>
+        </div>
+      )}
+
+      {/* Staff Field Collection Denominations Handover Modal */}
+      {isStaffDenomModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/80 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] dark:bg-[#0d1d14] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-emerald-900/40 dark:border-[#244733] max-h-[92vh] overflow-y-auto">
+            {/* Modal Header */}
+            <div className="flex flex-col gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-black text-stone-900 dark:text-white flex items-center gap-2">
+                    <Wallet className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                    <span>{isCollectionStaff ? 'My Route Collection Denominations' : 'Staff Field Collection Denominations'}</span>
+                  </h3>
+                  <p className="text-xs text-stone-500 dark:text-stone-300 font-medium mt-0.5">
+                    {isCollectionStaff 
+                      ? `Enter currency notes and bank payments collected on your route (${user?.name || ''})`
+                      : `Enter currency notes and bank payments collected by field officers (${activeStaffList.map((s: any) => s.name).join(', ')})`}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 self-end sm:self-auto">
+                  <input
+                    type="date"
+                    value={denomDate}
+                    onChange={(e) => setDenomDate(e.target.value)}
+                    className="px-2.5 py-1.5 bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs"
+                  />
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={handleSaveStaffDenominations}
+                      disabled={saveDenomMutation.isPending}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-black rounded-xl text-xs shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{saveDenomMutation.isPending ? 'Saving...' : isCollectionStaff ? 'Save My Handover' : 'Save Staff Handover'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsStaffDenomModalOpen(false)}
+                    className="p-1.5 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-[#edf5ef] dark:hover:bg-[#173122] rounded-lg transition cursor-pointer"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Staff Switcher inside Modal for Manager / Admin */}
+              {!isCollectionStaff && (
+                <div className="flex items-center gap-2 pt-1 border-t border-[#dcebe0] dark:border-[#244733] overflow-x-auto pb-1">
+                  <span className="text-xs font-bold text-stone-600 dark:text-stone-300 shrink-0">Officer View:</span>
+                  <div className="flex items-center gap-1.5 p-1 bg-[#dcebe0]/60 dark:bg-[#173122] rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setModalStaffTab('ALL')}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                        modalStaffTab === 'ALL'
+                          ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 shadow-xs'
+                          : 'text-stone-700 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
+                      }`}
+                    >
+                      All Staff (Consolidated)
+                    </button>
+                    {activeStaffList.map((s: any) => {
+                      const sKey = s.name.toUpperCase().trim();
+                      return (
+                        <button
+                          key={sKey}
+                          type="button"
+                          onClick={() => setModalStaffTab(sKey)}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                            modalStaffTab === sKey
+                              ? 'bg-[#163322] dark:bg-amber-600 text-amber-300 dark:text-stone-950 shadow-xs'
+                              : 'text-stone-700 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Dynamic Staff Denomination Tables */}
+            <div className={modalStaffTab === 'ALL' && activeStaffList.length > 1 ? "grid grid-cols-1 md:grid-cols-2 gap-4" : "max-w-md mx-auto w-full"}>
+              {(modalStaffTab === 'ALL' ? activeStaffList : activeStaffList.filter((s: any) => s.name.toUpperCase().trim() === modalStaffTab)).map((staffObj: any) => {
+                const sKey = staffObj.name.toUpperCase().trim();
+                const form = staffDenomForms[sKey] || emptyStaffForm;
+                const staffTotal = calcStaffTotal(form);
+
+                return (
+                  <div key={sKey} className="bg-white dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-sm overflow-hidden">
+                    <div className="p-3 bg-gradient-to-r from-[#2a1c12] via-[#1e140d] to-[#2a1c12] border-b border-emerald-900/50 text-center">
+                      <h4 className="text-xs font-black text-amber-300 tracking-widest uppercase flex items-center justify-center gap-2">
+                        <Users className="w-3.5 h-3.5 text-amber-400" />
+                        <span>{staffObj.name}</span>
+                      </h4>
+                    </div>
+                    <div className="p-3 bg-[#edf5ef]/50 dark:bg-[#1a110a] overflow-x-auto">
+                      <table className="w-full min-w-[320px] text-center text-xs font-semibold">
+                        <thead className="bg-[#edf5ef] dark:bg-[#173122] text-[#164b29] dark:text-amber-300 border-b border-[#cde0d3] dark:border-[#244733] text-[11px] font-bold uppercase tracking-wider">
+                          <tr>
+                            <th className="py-2 px-3 text-left">Denomination</th>
+                            <th className="py-2 px-2 text-center">Count</th>
+                            <th className="py-2 px-3 text-right">Amount (₹)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
+                          {[500, 200, 100, 50, 20, 10].map((denom) => {
+                            const fieldKey = `notes${denom}` as keyof StaffDenomForm;
+                            const countVal = form[fieldKey] || 0;
+                            return (
+                              <tr key={denom} className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#173122]/60 transition">
+                                <td className="py-2 px-3 text-left">
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100/70 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 font-mono font-black text-xs border border-amber-300/50 dark:border-emerald-800/50">
+                                    ₹{denom}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2 text-center">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    disabled={!canEdit}
+                                    value={countVal === 0 ? '' : countVal}
+                                    placeholder="0"
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      handleUpdateStaffField(sKey, fieldKey, v === '' ? 0 : (parseInt(v, 10) || 0));
+                                    }}
+                                    className="w-18 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
+                                  />
+                                </td>
+                                <td className="py-2 px-3 text-right font-black font-mono text-stone-900 dark:text-white">
+                                  {(countVal * denom).toLocaleString('en-IN')}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          <tr className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#173122]/60 transition">
+                            <td className="py-2 px-3 text-left">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-300 font-mono font-black text-xs border border-sky-300/50 dark:border-sky-800/50">
+                                SB Acc
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={!canEdit}
+                                value={form.sbAcc === 0 ? '' : form.sbAcc}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  handleUpdateStaffField(sKey, 'sbAcc', v === '' ? 0 : (parseFloat(v) || 0));
+                                }}
+                                className="w-22 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-right font-black font-mono text-stone-900 dark:text-white">
+                              {form.sbAcc.toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                          <tr className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#173122]/60 transition">
+                            <td className="py-2 px-3 text-left">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-900 dark:text-blue-300 font-mono font-black text-xs border border-blue-300/50 dark:border-blue-800/50">
+                                CA Acc
+                              </span>
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="number"
+                                min="0"
+                                disabled={!canEdit}
+                                value={form.caAcc === 0 ? '' : form.caAcc}
+                                placeholder="0"
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  handleUpdateStaffField(sKey, 'caAcc', v === '' ? 0 : (parseFloat(v) || 0));
+                                }}
+                                className="w-22 px-2 py-1 text-center font-bold text-stone-900 dark:text-white bg-white dark:bg-[#173122] border border-stone-300 dark:border-[#244733] rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition shadow-inner font-mono text-xs disabled:opacity-60 disabled:bg-stone-100 dark:disabled:bg-stone-900"
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-right font-black font-mono text-stone-900 dark:text-white">
+                              {form.caAcc.toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        </tbody>
+                        <tfoot>
+                          <tr className="border-t-2 border-amber-600/70 bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-amber-500/10 dark:from-amber-950/40 dark:via-amber-900/30 dark:to-amber-950/40 font-black text-xs text-stone-950 dark:text-white">
+                            <td colSpan={2} className="py-2.5 px-3 text-center tracking-wider text-[#164b29] dark:text-amber-300 font-bold uppercase">
+                              TOTAL
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-black font-mono text-sm text-stone-950 dark:text-amber-300">
+                              ₹{staffTotal.toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Handover Summary & Modal Footer */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
+              <div className="text-xs font-bold text-stone-700 dark:text-stone-300">
+                {modalStaffTab === 'ALL' ? (
+                  <>
+                    Combined Staff Handover Total:{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-400 text-sm font-black font-mono">
+                      ₹{grandCombinedTotal.toLocaleString('en-IN')}
+                    </strong>
+                  </>
+                ) : (
+                  <>
+                    {activeStaffList.find((s: any) => s.name.toUpperCase().trim() === modalStaffTab)?.name || modalStaffTab} Handover Total:{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-400 text-sm font-black font-mono">
+                      ₹{(calcStaffTotal(staffDenomForms[modalStaffTab])).toLocaleString('en-IN')}
+                    </strong>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsStaffDenomModalOpen(false)}
+                  className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+                >
+                  Close
+                </button>
+                {canEdit ? (
+                  <button
+                    type="button"
+                    onClick={handleSaveStaffDenominations}
+                    disabled={saveDenomMutation.isPending}
+                    className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saveDenomMutation.isPending ? 'Saving...' : isCollectionStaff ? 'Save My Handover' : 'Save Staff Handover'}</span>
+                  </button>
+                ) : (
+                  <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold">
+                    🔒 Read-Only Mode: Handover saving requires EDIT permission on Collections.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Offline Sync Conflict & Queue Review Modal */}
+      {isConflictModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col p-6 shadow-2xl border border-[#cde0d3] dark:border-[#244733] my-auto">
+            <div className="flex items-start justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3 shrink-0">
+              <div>
+                <h3 className="text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400" />
+                  <span>Offline Collection Sync Review & Conflicts</span>
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5 font-medium">
+                  No duplicate receipts were posted. Review each overlapped collection below and choose Discard or Apply to Next Week.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsConflictModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-[#173122] text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto space-y-3 my-4 pr-1">
+              {outboxItems.filter((i) => i.status === 'CONFLICT' || i.status === 'FAILED').length === 0 ? (
+                <div className="text-center py-8 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                  All conflicts resolved!
+                </div>
+              ) : (
+                outboxItems
+                  .filter((i) => i.status === 'CONFLICT' || i.status === 'FAILED')
+                  .map((item) => {
+                    const isClosedLoan = item.conflictReason === 'LOAN_CLOSED';
+                    return (
+                      <div
+                        key={item.clientMutationId}
+                        className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/20 space-y-2.5 text-xs"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <p className="font-black text-stone-900 dark:text-stone-100 text-sm">
+                              {item.customerName}{' '}
+                              <span className="font-mono text-xs text-amber-800 dark:text-amber-300">
+                                ({item.loanNumber})
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-stone-600 dark:text-stone-400">
+                              {item.groupName} &bull; Queued offline: ₹{item.amount.toLocaleString('en-IN')} CASH on{' '}
+                              {new Date(item.recordedAtClient).toLocaleTimeString('en-IN', {
+                                hour: '2-digit',
+                                minute: '2-digit'
+                              })}
+                            </p>
+                          </div>
+                          <span className="self-start px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-200 dark:bg-rose-900/70 text-rose-900 dark:text-rose-200">
+                            {item.conflictReason || item.status}
+                          </span>
+                        </div>
+
+                        <div className="p-2.5 rounded-lg bg-white dark:bg-[#09150e] border border-rose-200/70 dark:border-rose-900/50 text-[11px] text-stone-700 dark:text-stone-300 space-y-1">
+                          <p className="font-bold text-rose-800 dark:text-rose-300">
+                            {item.conflictMessage || 'This installment overlapped with an online record.'}
+                          </p>
+                          {item.existingPaymentInfo && (
+                            <p className="text-stone-600 dark:text-stone-400">
+                              Online record: <strong>{item.existingPaymentInfo.receiptNumber}</strong> &bull; ₹
+                              {(item.existingPaymentInfo.amount || 0).toLocaleString('en-IN')} collected by{' '}
+                              <strong>{item.existingPaymentInfo.collectorName}</strong>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await resolveConflictDiscard(item.clientMutationId);
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-200 font-bold hover:bg-stone-100 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                            <span>Discard Offline Duplicate</span>
+                          </button>
+                          {!isClosedLoan && !isOffline && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await resolveConflictApplyNextWeek(item.clientMutationId, queryClient, {
+                                  userId: activeUserId,
+                                  branchId: activeBranchId
+                                });
+                                if (res.synced > 0) {
+                                  setOfflineBannerMsg(
+                                    `Applied ₹${item.amount.toLocaleString('en-IN')} to next unpaid installment for ${item.customerName}.`
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-stone-950 font-black shadow-xs cursor-pointer"
+                            >
+                              <FastForward className="w-3.5 h-3.5" />
+                              <span>Apply as Next {item.weekday === 'MONTHLY' ? 'Month' : 'Week'} Advance</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+              )}
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-[#cde0d3] dark:border-[#244733] shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsConflictModalOpen(false)}
+                className="px-4 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef] dark:hover:bg-[#173122] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

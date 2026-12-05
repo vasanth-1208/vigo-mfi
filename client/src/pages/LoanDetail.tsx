@@ -1,0 +1,1307 @@
+import React, { useState } from 'react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { 
+  ArrowLeft, 
+  Phone, 
+  Clock, 
+  Calculator, 
+  CheckCircle2, 
+  ShieldCheck, 
+  AlertCircle,
+  UserCheck,
+  Edit3,
+  Trash2,
+  X
+} from 'lucide-react';
+import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
+import { formatProductTierName } from './Loans';
+import { getLocalDateString } from '../utils/dateUtils';
+import { SortableTh } from '../components/SortableTh';
+import { useTableSort } from '../utils/tableSort';
+import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
+import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
+
+export const LoanDetail: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { selectedBranchId } = useBranch();
+  const { user } = useAuth();
+  const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('loans');
+  const queryClient = useQueryClient();
+  const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
+  const [settleDate, setSettleDate] = useState<string>(getLocalDateString());
+  const [settleMethod, setSettleMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [settleRemarks, setSettleRemarks] = useState('');
+  const [manualDiscount, setManualDiscount] = useState<number>(0);
+  const [deductSavings, setDeductSavings] = useState<boolean>(false);
+  const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [selectedStaffId, setSelectedStaffId] = useState('');
+
+  // Edit Loan Modal States (Manager & Admin - All Fields)
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editLoanForm, setEditLoanForm] = useState({
+    loanNumber: '',
+    cycle: 1,
+    principal: 0,
+    interestAmount: 0,
+    docCharges: 0,
+    savingsAmount: 0,
+    totalPayable: 0,
+    outstandingTotal: 0,
+    totalPaid: 0,
+    tenureWeeks: 0,
+    status: 'ACTIVE',
+    collectionDay: 'MONDAY',
+    assignedStaffName: '',
+    customerName: '',
+    customerPhone: '',
+    spouseName: '',
+    nomineeName: '',
+    nomineePhone: '',
+    notes: ''
+  });
+  const [editLoanError, setEditLoanError] = useState('');
+
+  const approveMutation = useMutation({
+    mutationFn: () => api.approveLoan(id!, `Approved by ${user?.name}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+    }
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: () => api.rejectLoan(id!, `Rejected by ${user?.name}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+    }
+  });
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['loan', id],
+    queryFn: () => api.getLoan(id!),
+    enabled: !!id
+  });
+
+  const { data: quoteData } = useQuery({
+    queryKey: ['settlementQuote', id, settleDate],
+    queryFn: () => api.getSettlementQuote(id!, settleDate),
+    enabled: !!id && (data?.loan?.status === 'ACTIVE' || data?.loan?.status === 'OVERDUE' || data?.loan?.status === 'LIVE_OD' || data?.loan?.status === 'CLOSED_OD')
+  });
+
+  const disburseMutation = useMutation({
+    mutationFn: () => api.disburseLoan(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+    }
+  });
+
+  const settleMutation = useMutation({
+    mutationFn: (settleData: any) => api.settleLoan(id!, settleData),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['expenses'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      setIsSettleModalOpen(false);
+    }
+  });
+
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', data?.loan?.branchId?._id || data?.loan?.branchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: data?.loan?.branchId?._id || data?.loan?.branchId }),
+    enabled: !!data?.loan
+  });
+  const staffUsers = (staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE');
+
+  const assignStaffMutation = useMutation({
+    mutationFn: (staffId: string) => api.assignLoanStaff(id!, staffId),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      setIsAssignModalOpen(false);
+      alert(res?.message || 'Staff transferred successfully!');
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to transfer staff');
+    }
+  });
+
+  const updateLoanMutation = useMutation({
+    mutationFn: (updateData: any) => api.updateLoan(id!, updateData),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loan', id] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      setIsEditModalOpen(false);
+      setEditLoanError('');
+    },
+    onError: (err: any) => {
+      setEditLoanError(err.message || 'Failed to update loan');
+    }
+  });
+
+  const deleteLoanMutation = useMutation({
+    mutationFn: () => api.deleteLoan(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      alert('Loan account deleted successfully');
+      navigate('/loans');
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to delete loan');
+    }
+  });
+
+  const handleOpenEditLoan = () => {
+    if (!loan) return;
+    setEditLoanForm({
+      loanNumber: loan.loanNumber || '',
+      cycle: loan.cycle || 1,
+      principal: loan.principal || 0,
+      interestAmount: loan.interestAmount || 0,
+      docCharges: loan.docCharges || 0,
+      savingsAmount: loan.savingsAmount || 0,
+      totalPayable: loan.totalPayable || 0,
+      outstandingTotal: loan.outstandingTotal !== undefined ? loan.outstandingTotal : ((loan.totalPayable || 0) - (loan.totalPaid || 0)),
+      totalPaid: loan.totalPaid || 0,
+      tenureWeeks: loan.tenureWeeks || 0,
+      status: loan.status || 'ACTIVE',
+      collectionDay: loan.collectionDay || loan.groupId?.collectionDay || 'MONDAY',
+      assignedStaffName: loan.assignedStaffName || loan.assignedStaffId?.name || '',
+      customerName: loan.customerName || loan.customerId?.name || '',
+      customerPhone: loan.customerPhone || loan.customerId?.phone || '',
+      spouseName: loan.spouseName || loan.customerId?.spouseName || '',
+      nomineeName: loan.nomineeName || loan.customerId?.nomineeName || '',
+      nomineePhone: loan.nomineePhone || loan.customerId?.nomineePhone || '',
+      notes: loan.notes || ''
+    });
+    setEditLoanError('');
+    setIsEditModalOpen(true);
+  };
+
+  const handleEditLoanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    updateLoanMutation.mutate(editLoanForm);
+  };
+
+  const handleDeleteLoan = () => {
+    if (!loan) return;
+    if (window.confirm(`Are you sure you want to permanently delete loan account "${loan.loanNumber}" (${loan.customerName || loan.customerId?.name || 'Borrower'})? All associated installments and repayment records will be deleted. This action cannot be undone.`)) {
+      deleteLoanMutation.mutate();
+    }
+  };
+
+  const rawInstallments = data?.installments || [];
+  const rawPayments = data?.payments || [];
+
+  const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(rawInstallments, {
+    installmentNumber: (i: any) => Number(i.installmentNumber || 0),
+    dueDate: (i: any) => i.dueDate || '',
+    paidDate: (i: any) => i.paidDate || '',
+    expectedAmount: (i: any) => Number(i.expectedAmount || 0),
+    allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
+    allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
+    allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
+    paidAmount: (i: any) => Number(i.paidAmount || 0),
+    balanceAmount: (i: any) => Number(i.balanceAmount || 0),
+    status: (i: any) => formatInstallmentStatusLabel(i.status, i.dueDate)
+  });
+
+  const { sortState: paySortState, toggleSort: togglePaySort, sortedRows: sortedPayments } = useTableSort(rawPayments, {
+    paymentDate: (p: any) => p.paymentDate || p.createdAt || '',
+    amount: (p: any) => Number(p.amount || 0),
+    paymentMethod: (p: any) => p.paymentMethod || '',
+    receiptNumber: (p: any) => p.receiptNumber || '',
+    collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Staff',
+    remarks: (p: any) => (p.isReversed ? 'REVERSED' : p.remarks || 'Master Ledger Repayment')
+  });
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[300px]">
+        <p className="text-xs text-slate-400">Loading loan account details...</p>
+      </div>
+    );
+  }
+
+  const loan = data?.loan;
+  const installments = sortedInstallments;
+  const payments = sortedPayments;
+  const quote = quoteData?.quote;
+
+  const totalPaid = (loan?.status === 'SETTLED' || loan?.status === 'CLOSED')
+    ? (loan.totalPaid ?? loan.totalPayable ?? 0)
+    : (loan?.totalPaid !== undefined && loan.totalPaid > 0
+        ? loan.totalPaid 
+        : installments.reduce((acc: number, inst: any) => acc + (inst.paidAmount || 0), 0));
+  const outstandingTotal = (loan?.status === 'SETTLED' || loan?.status === 'CLOSED')
+    ? 0
+    : (loan?.outstandingTotal !== undefined && loan.outstandingTotal >= 0
+        ? loan.outstandingTotal 
+        : Math.max(0, (loan?.totalPayable || 0) - totalPaid));
+
+  if (!loan) {
+    return (
+      <div className="bg-white p-8 rounded-xl text-center space-y-3">
+        <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h3 className="text-base font-bold text-slate-800">Loan Not Found</h3>
+        <Link to="/loans" className="text-xs text-brand-600 hover:underline">
+          &larr; Back to loans
+        </Link>
+      </div>
+    );
+  }
+
+  const loanCaps = getPageCapabilities(user, 'loans', extractBranchId(loan.branchId) || selectedBranchId);
+  const canEditLoan = loanCaps.canEdit && pageCanEdit;
+  const canDelete = loanCaps.canDelete && pageCanDelete;
+
+  return (
+    <div className="space-y-6">
+      {/* Top Navigation & Action Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <Link
+          to="/loans"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Loan Portfolio</span>
+        </Link>
+
+        <div className="flex items-center gap-2">
+          {canEditLoan && (
+            <button
+              onClick={handleOpenEditLoan}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-xl text-xs border border-amber-300 transition cursor-pointer shadow-xs"
+              title="Edit all fields of loan"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+              <span>Edit Loan</span>
+            </button>
+          )}
+
+          {canDelete && (
+            <button
+              onClick={handleDeleteLoan}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
+              title="Delete loan record & installments (Admin only)"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+              <span>Delete Loan</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Account Overview Header */}
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div className="space-y-2">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
+              {loan.loanNumber}
+            </span>
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+              loan.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' :
+              loan.status === 'SUBMITTED' ? 'bg-blue-100 text-blue-800' :
+              loan.status === 'APPROVED' ? 'bg-teal-100 text-teal-800' :
+              loan.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
+              loan.status === 'CLOSED_OD' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-bold' :
+              loan.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border border-amber-300 font-bold' :
+              loan.status === 'SETTLED' ? 'bg-purple-100 text-purple-800' :
+              'bg-slate-100 text-slate-600'
+            }`}>
+              {formatLoanStatusLabel(loan.status)}
+            </span>
+            <span className="text-xs font-semibold text-slate-500">
+              Cycle {loan.cycle} &bull; {formatProductTierName(loan.productType, loan.principal, loan.tenureWeeks)}
+            </span>
+          </div>
+          <h2 className="text-2xl font-black text-slate-900">
+            {loan.customerId?.name} ({loan.customerId?.customerId})
+          </h2>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {loan.customerId?.phone && loan.customerId.phone !== '-' && (
+              <a
+                href={`tel:${loan.customerId.phone.replace(/[^0-9+]/g, '')}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#edf5ef] hover:bg-emerald-50 text-stone-900 hover:text-emerald-800 font-bold rounded-lg border border-[#cde0d3] hover:border-emerald-300 text-xs transition cursor-pointer"
+                title={`Click to call ${loan.customerId.name} (${loan.customerId.phone})`}
+              >
+                <Phone className="w-3 h-3 text-emerald-600" />
+                <span>{loan.customerId.phone}</span>
+              </a>
+            )}
+            {loan.customerId?.nomineePhone && loan.customerId.nomineePhone !== '-' && (
+              <a
+                href={`tel:${loan.customerId.nomineePhone.replace(/[^0-9+]/g, '')}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#f5faf6] hover:bg-emerald-50 text-stone-700 hover:text-emerald-800 font-medium rounded-lg border border-[#cde0d3] hover:border-emerald-300 text-xs transition cursor-pointer"
+                title={`Click to call Nominee (${loan.customerId.nomineePhone})`}
+              >
+                <Phone className="w-3 h-3 text-stone-500" />
+                <span>Nominee: {loan.customerId.nomineePhone}</span>
+              </a>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500">
+            <span>Group: <strong className="text-slate-800">{loan.groupId?.name}</strong></span>
+            <span className="inline-flex items-center gap-1.5">
+              <span>Route: <strong className="text-brand-700 uppercase">{loan.groupId?.collectionDay || loan.collectionDay}</strong></span>
+              {getLoanMonthlyScheduleLabel(loan) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                  {getLoanMonthlyScheduleLabel(loan)}
+                </span>
+              )}
+            </span>
+            <span>Branch: <strong className="text-slate-800">{loan.branchId?.name}</strong></span>
+            {loan.approvedBy && (
+              <span className="flex items-center gap-1 text-emerald-700 font-semibold">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Approved by {loan.approvedBy.name}</span>
+              </span>
+            )}
+            <span>Assigned Staff: <strong className="text-amber-800 font-bold">{loan.assignedStaffName || loan.assignedStaffId?.name || 'Branch Manager'}</strong></span>
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex items-center gap-2">
+          {canEditLoan && (
+            <button
+              onClick={() => {
+                setSelectedStaffId(loan.assignedStaffId?._id || loan.assignedStaffId || 'MANAGER');
+                setIsAssignModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>Transfer Staff</span>
+            </button>
+          )}
+
+          {canDelete && (loan.status === 'VERIFIED' || loan.status === 'SUBMITTED' || loan.status === 'PENDING_VERIFICATION') && (
+            <>
+              <button
+                onClick={() => approveMutation.mutate()}
+                disabled={approveMutation.isPending}
+                className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50"
+              >
+                {approveMutation.isPending ? 'Approving...' : 'Approve Application'}
+              </button>
+              <button
+                onClick={() => rejectMutation.mutate()}
+                disabled={rejectMutation.isPending}
+                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50"
+              >
+                Reject
+              </button>
+            </>
+          )}
+
+          {canDelete && loan.status === 'APPROVED' && (
+            <button
+              onClick={() => disburseMutation.mutate()}
+              disabled={disburseMutation.isPending}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
+            >
+              {disburseMutation.isPending ? 'Disbursing...' : 'Disburse Loan to Vault'}
+            </button>
+          )}
+
+          {(loan.status === 'ACTIVE' || loan.status === 'OVERDUE' || loan.status === 'LIVE_OD' || loan.status === 'CLOSED_OD') && (
+            <button
+              onClick={() => setIsSettleModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
+            >
+              <Calculator className="w-4 h-4" />
+              <span>{!canDelete ? 'View Payoff Quote' : 'Early Loan Payoff Quote'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Field KYC Verification Credentials Card */}
+      <div className="bg-[#ffffff] p-5 rounded-2xl border border-[#cde0d3] shadow-xs space-y-3">
+        <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-700" />
+            <h3 className="text-xs font-black text-stone-900 uppercase tracking-wider">
+              Field KYC Identity Verification Details
+            </h3>
+          </div>
+          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+            loan.verification?.status === 'SUBMITTED' || loan.status === 'VERIFIED'
+              ? 'bg-emerald-100 text-emerald-800'
+              : 'bg-amber-100 text-amber-900'
+          }`}>
+            {loan.verification?.status === 'SUBMITTED' || loan.status === 'VERIFIED'
+              ? `Verified by ${loan.verification?.verifiedByName || loan.assignedStaffName || 'Staff'}`
+              : 'Verification Pending'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+            <p className="text-[10px] font-bold text-stone-500 uppercase">1. Smart Card Number</p>
+            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+              {loan.verification?.smartCardNumber || loan.customerId?.smartCardNumber || 'Pending'}
+            </p>
+          </div>
+          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+            <p className="text-[10px] font-bold text-stone-500 uppercase">2. Aadhaar Number</p>
+            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+              {loan.verification?.aadharNumber || loan.customerId?.aadharNumber || 'Pending'}
+            </p>
+          </div>
+          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+            <p className="text-[10px] font-bold text-stone-500 uppercase">3. Voter ID Number</p>
+            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+              {loan.verification?.voterIdNumber || loan.customerId?.voterIdNumber || 'Pending'}
+            </p>
+          </div>
+          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+            <p className="text-[10px] font-bold text-stone-500 uppercase">4. PAN Number</p>
+            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+              {loan.verification?.panNumber || loan.customerId?.panNumber || 'Pending'}
+            </p>
+          </div>
+        </div>
+
+        {loan.verification?.remarks && (
+          <div className="p-3 bg-[#edf5ef] rounded-xl border border-[#cde0d3] text-xs">
+            <span className="font-bold text-[#164b29]">Field Staff Observations: </span>
+            <span className="text-stone-700 font-medium italic">"{loan.verification.remarks}"</span>
+          </div>
+        )}
+      </div>
+
+      {/* Financial Account Summary Cards */}
+      <div className={`grid grid-cols-2 ${loan.earlySettlementDiscount > 0 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-4`}>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+          <p className="text-[10px] uppercase font-semibold text-slate-400">Principal Disbursed</p>
+          <p className="text-xl font-bold text-slate-900 mt-1">₹{loan.principal?.toLocaleString('en-IN')}</p>
+          <p className="text-xs text-slate-500 mt-0.5">Interest: ₹{loan.interestAmount} ({loan.interestRate}%)</p>
+        </div>
+        {loan.earlySettlementDiscount > 0 && (
+          <div className="bg-purple-50/70 p-4 rounded-xl border border-purple-200 shadow-xs">
+            <p className="text-[10px] uppercase font-bold text-purple-700">Interest Discount (Remark)</p>
+            <p className="text-xl font-bold text-purple-900 mt-1">₹{loan.earlySettlementDiscount.toLocaleString('en-IN')}</p>
+            <p className="text-xs text-purple-600 mt-0.5">Debited to Expenses • Full Interest Collected</p>
+          </div>
+        )}
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+          <p className="text-[10px] uppercase font-semibold text-slate-400">Total Contractual</p>
+          <p className="text-xl font-bold text-slate-900 mt-1">₹{loan.totalPayable?.toLocaleString('en-IN')}</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {loan.savingsAmount > 0 && (loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0)
+              ? `₹${loan.savingsAmount.toLocaleString('en-IN')} Savings collected & returned/adjusted`
+              : `Includes ₹${(loan.savingsAmount || 0).toLocaleString('en-IN')} Savings • Doc Charges: ₹${(loan.docCharges || 0).toLocaleString('en-IN')}`}
+          </p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+          <p className="text-[10px] uppercase font-semibold text-slate-400">Total Repaid</p>
+          <p className="text-xl font-bold text-emerald-600 mt-1">₹{totalPaid.toLocaleString('en-IN')}</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {((totalPaid / (loan.totalPayable || 1)) * 100).toFixed(1)}% repaid
+          </p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
+          <p className="text-[10px] uppercase font-semibold text-slate-400">Outstanding Balance</p>
+          <p className="text-xl font-bold text-rose-600 mt-1">₹{outstandingTotal.toLocaleString('en-IN')}</p>
+          <p className="text-xs text-slate-500 mt-0.5">{loan.tenureWeeks} Total Installments</p>
+        </div>
+      </div>
+
+      {/* Installment Schedule */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-brand-600" />
+            <span>Graduated Repayment Schedule ({installments.length} {isMonthlyLoan(loan) ? 'Months' : 'Weeks'})</span>
+          </h3>
+          {loan.savingsAmount > 0 && (loan.status === 'CLOSED' || loan.status === 'SETTLED') && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-800">
+              <span>
+                Savings Collected: ₹{installments.reduce((s: number, i: any) => s + (Number(i.allocatedSavings) || 0), 0).toLocaleString('en-IN')}
+                {' • '}
+                {(loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0)
+                  ? `Returned/Adjusted at Closure: ₹${loan.savingsAmount.toLocaleString('en-IN')}`
+                  : `Returnable on Full Cycle: ₹${loan.savingsAmount.toLocaleString('en-IN')}`}
+              </span>
+            </span>
+          )}
+        </div>
+        <div className="overflow-x-auto overflow-y-auto max-h-96">
+          <table className="w-full min-w-[700px] text-left text-[11px] table-auto">
+            <thead className="bg-slate-100 sticky top-0 text-slate-600 text-[10px] font-semibold uppercase tracking-wide border-b border-slate-200 z-10">
+              <tr>
+                <SortableTh label={getInstallmentUnits(loan).shortAbbr} sortKey="installmentNumber" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Due Date" sortKey="dueDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Collected Date" sortKey="paidDate" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" />
+                <SortableTh label="Expected" sortKey="expectedAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Interest" sortKey="allocatedInterest" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Savings" sortKey="allocatedSavings" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Paid" sortKey="paidAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Balance" sortKey="balanceAmount" sortState={instSortState} onSort={toggleInstSort} className="!px-2 py-2 whitespace-nowrap" defaultDir="desc" />
+                <SortableTh label="Status" sortKey="status" sortState={instSortState} onSort={toggleInstSort} align="right" className="!px-2 py-2 whitespace-nowrap" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {installments.map((inst: any) => {
+                const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
+                return (
+                <tr key={inst._id} className="hover:bg-slate-50/80 transition">
+                  <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(loan).shortCode}{inst.installmentNumber}</td>
+                  <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
+                    {new Date(inst.dueDate).toLocaleDateString('en-IN')}
+                  </td>
+                  <td className="px-2 py-2 font-mono whitespace-nowrap">
+                    {inst.paidDate ? (
+                      <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN')}</span>
+                    ) : (
+                      <span className="text-slate-300">—</span>
+                    )}
+                  </td>
+                  <td className="px-2 py-2 font-bold text-slate-800 whitespace-nowrap">₹{inst.expectedAmount}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedPrincipal}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedInterest}</td>
+                  <td className="px-2 py-2 text-slate-500 whitespace-nowrap">₹{inst.allocatedSavings}</td>
+                  <td className="px-2 py-2 text-emerald-600 font-semibold whitespace-nowrap">₹{inst.paidAmount}</td>
+                  <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
+                  <td className="px-2 py-2 text-right whitespace-nowrap">
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                      displayStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
+                      displayStatus === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
+                      displayStatus === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-black' :
+                      displayStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
+                      displayStatus === 'DISCOUNT' ? 'bg-purple-100 text-purple-800 border border-purple-300 font-black' :
+                      displayStatus === 'WAIVED' ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' :
+                      displayStatus === 'UPCOMING' ? 'bg-sky-200 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-600' :
+                      'bg-slate-100 text-slate-600'
+                    }`} title={inst.remarks || undefined}>
+                      {displayStatus === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
+                      <span>{displayStatus}</span>
+                    </span>
+                    {(inst.status === 'WAIVED' || (/savings|offset/i.test(inst.remarks || '') && !/early settled/i.test(inst.remarks || ''))) && inst.remarks && (
+                      <div className="text-[10px] text-indigo-700 font-medium mt-0.5 whitespace-normal max-w-[220px] ml-auto">
+                        {inst.remarks}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+                );
+              })}
+              {Number(loan.earlySettlementDiscount || 0) > 0 && (() => {
+                const settlementPayment = payments.find(
+                  (p: any) => /Early Settlement/i.test(p.remarks || '') || p.paymentMethod === 'SETTLEMENT'
+                );
+                const settlementDateRaw = loan.closedDate || settlementPayment?.paymentDate || settlementPayment?.createdAt;
+                const settlementDateStr = settlementDateRaw
+                  ? new Date(settlementDateRaw).toLocaleDateString('en-IN')
+                  : '';
+                return (
+                  <tr className="bg-purple-50 dark:bg-purple-950/60 border-t-2 border-purple-300 dark:border-purple-600 font-bold">
+                    <td className="px-2 py-2.5 font-mono font-black text-purple-900 dark:text-purple-200 whitespace-nowrap">NOTE</td>
+                    <td colSpan={3} className="px-2 py-2.5 text-purple-950 dark:text-purple-100 font-extrabold">
+                      Interest Discount Remark (Early Loan Closure{settlementDateStr ? ` on ${settlementDateStr}` : ''}) — ₹{Number(loan.earlySettlementDiscount).toLocaleString('en-IN')} recorded as Expense (Full Contractual Interest Collected)
+                    </td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-500 dark:text-stone-400 whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-slate-700 dark:text-stone-300 font-bold whitespace-nowrap">₹0</td>
+                    <td className="px-2 py-2.5 text-right whitespace-nowrap">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-black bg-purple-100 text-purple-900 dark:bg-purple-900/90 dark:text-purple-100 border border-purple-300 dark:border-purple-500 shadow-2xs">
+                        EXPENSE: ₹{Number(loan.earlySettlementDiscount).toLocaleString('en-IN')}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })()}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Payment & Collection History (Repayment Collections) */}
+      <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+        <div className="p-4 bg-[#edf5ef] border-b border-[#cde0d3] flex items-center justify-between">
+          <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+            <span>Repayment Collections — Cycle {loan.cycle || 1} ({payments.length})</span>
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+              <tr>
+                <SortableTh label="Date & Time" sortKey="paymentDate" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Amount Collected" sortKey="amount" sortState={paySortState} onSort={togglePaySort} className="py-2.5" defaultDir="desc" />
+                <SortableTh label="Method" sortKey="paymentMethod" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Collector" sortKey="collector" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+                <SortableTh label="Notes / Status" sortKey="remarks" sortState={paySortState} onSort={togglePaySort} className="py-2.5" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#dcebe0]">
+              {payments.length > 0 ? (
+                payments.map((p: any) => (
+                  <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
+                    <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
+                      {new Date(p.paymentDate || p.createdAt).toLocaleString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric'
+                      })}
+                    </td>
+                    <td className={`px-4 py-2.5 font-bold ${p.paymentMethod === 'DISCOUNT' ? 'text-purple-700 font-black' : 'text-emerald-700'}`}>
+                      ₹{p.amount?.toLocaleString('en-IN')}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        p.paymentMethod === 'DISCOUNT'
+                          ? 'bg-purple-100 text-purple-900 border-purple-300'
+                          : 'bg-[#edf5ef] text-[#164b29] border-[#cde0d3]'
+                      }`}>
+                        {p.paymentMethod}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-stone-600 font-medium">{p.receiptNumber || '-'}</td>
+                    <td className="px-4 py-2.5 text-stone-700 font-medium">{p.collectorId?.name || p.collectorName || 'Branch Staff'}</td>
+                    <td className={`px-4 py-2.5 ${p.paymentMethod === 'DISCOUNT' ? 'text-purple-900 font-bold not-italic' : 'text-stone-600 italic'}`}>
+                      {p.isReversed ? (
+                        <span className="text-rose-600 font-bold not-italic">REVERSED</span>
+                      ) : (
+                        p.remarks || 'Master Ledger Repayment'
+                      )}
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={6} className="text-center py-8 text-stone-400">
+                    No collection receipts recorded for this loan yet
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Early Settlement Modal with Manual Discount Entry & Savings Refund Breakdown */}
+      {isSettleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col p-6 shadow-2xl border border-emerald-900/30 my-auto">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3 shrink-0">
+              <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                <Calculator className="w-5 h-5 text-amber-700" />
+                <span>Early Loan Settlement & Account Closure</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsSettleModalOpen(false)}
+                className="text-stone-400 hover:text-stone-700 p-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Scrollable Modal Content */}
+            <div className="overflow-y-auto space-y-4 my-2 pr-1">
+              {/* Financial Overview Card */}
+              <div className="bg-[#f5faf6] border border-[#cde0d3] rounded-xl p-4 space-y-3.5 text-xs">
+              <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
+                <span className="text-stone-600 font-bold">Elapsed Duration:</span>
+                <span className="font-bold text-stone-900 font-mono">
+                  {quote?.elapsedWeeks ?? 0} {isMonthlyLoan(loan) ? 'Months' : 'Weeks'} of {loan.tenureWeeks || (isMonthlyLoan(loan) ? 12 : 32)}
+                </span>
+              </div>
+
+              {/* Total Balance Outstanding */}
+              <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
+                <div>
+                  <span className="text-stone-800 font-bold block">Total Contractual Balance Due</span>
+                  <span className="text-[10px] text-stone-500 font-medium">All remaining principal, interest & dues</span>
+                </div>
+                <span className="font-mono font-black text-base text-rose-800">
+                  ₹{(quote?.outstandingTotal ?? outstandingTotal ?? 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              {/* Savings Return */}
+              <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
+                <div>
+                  <span className="text-stone-800 font-bold block">Savings Return Accumulation</span>
+                  <span className="text-[10px] text-stone-500 font-medium">Refunded to borrower upon closing loan</span>
+                </div>
+                <span className="font-mono font-bold text-sm text-emerald-700">
+                  ₹{(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+
+              {/* Manual Discount Entry */}
+              <div className="bg-white p-3 rounded-xl border border-amber-300 shadow-2xs space-y-1.5">
+                <label className="block font-bold text-[#164b29] text-xs">
+                  Discount Amount to Record as Expense (₹)
+                </label>
+                <p className="text-[11px] text-stone-500 font-medium">
+                  Full contractual amount will be marked collected; any discount entered here will automatically be booked as an Interest Discount Expense.
+                </p>
+                <div className="relative mt-1">
+                  <span className="absolute left-3 top-2 font-bold text-stone-400">₹</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={quote?.outstandingTotal ?? outstandingTotal ?? 0}
+                    value={manualDiscount || ''}
+                    placeholder="0 (No discount)"
+                    onChange={(e) => setManualDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                    className="w-full pl-8 pr-3 py-2 bg-[#ffffff] border border-[#cde0d3] rounded-xl font-mono font-black text-stone-900 text-sm focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              {/* Option: Deduct savings from payoff */}
+              {(loan?.savingsAmount ?? quote?.savingsAmount ?? 0) > 0 && (
+                <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-amber-50/60 border border-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deductSavings}
+                    onChange={(e) => setDeductSavings(e.target.checked)}
+                    className="mt-0.5 rounded text-amber-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-stone-900 block">
+                      Offset Savings Return Against Payoff Amount
+                    </span>
+                    <span className="text-[10px] text-stone-600">
+                      {deductSavings
+                        ? `Deducting ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings from the balance. Borrower only pays the remaining net.`
+                        : `Borrower pays full balance; ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings returned separately to borrower in cash.`}
+                    </span>
+                  </div>
+                </label>
+              )}
+
+              {/* Total Settlement Amount */}
+              {(() => {
+                const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
+                const savingsRefund = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                const discountVal = Math.max(0, manualDiscount || 0);
+                const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
+
+                return (
+                  <div className="bg-[#163322] p-3.5 rounded-xl border border-emerald-800/60 text-center shadow-xs">
+                    <p className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                      Total Early Settlement Payoff Amount
+                    </p>
+                    <p className="text-2xl font-black text-amber-400 mt-0.5 font-mono">
+                      ₹{netPayoffAmount.toLocaleString('en-IN')}
+                    </p>
+                    {deductSavings ? (
+                      <p className="text-[10px] text-amber-200/80 mt-1">
+                        (₹{totalBalance.toLocaleString()} Due - ₹{discountVal.toLocaleString()} Discount - ₹{savingsRefund.toLocaleString()} Savings Offset)
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-amber-200/80 mt-1">
+                        (₹{totalBalance.toLocaleString()} Due - ₹{discountVal.toLocaleString()} Discount • Plus ₹{savingsRefund.toLocaleString()} savings handed back)
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Payment Method</label>
+                <select
+                  value={settleMethod}
+                  onChange={(e) => setSettleMethod(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                >
+                  <option value="CASH">CASH (Vault)</option>
+                  <option value="UPI">UPI (Google Pay / PhonePe)</option>
+                  <option value="BANK_TRANSFER">BANK TRANSFER (Current Account)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Settlement / Closing Date</label>
+                <input
+                  type="date"
+                  value={settleDate}
+                  onChange={(e) => setSettleDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                />
+                <span className="text-[10px] text-stone-500">
+                  Specify actual date of collection / loan closure (defaults to today)
+                </span>
+              </div>
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Settlement Remarks</label>
+                <input
+                  type="text"
+                  value={settleRemarks}
+                  onChange={(e) => setSettleRemarks(e.target.value)}
+                  placeholder="e.g. Early full settlement by borrower with negotiated discount"
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                />
+              </div>
+            </div>
+          </div>
+
+            {/* Sticky Modal Footer */}
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] text-xs shrink-0">
+              <button
+                onClick={() => setIsSettleModalOpen(false)}
+                className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+              >
+                Cancel
+              </button>
+              {canDelete ? (
+                <button
+                  onClick={() => {
+                    const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
+                    const savingsRefund = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                    const discountVal = Math.max(0, manualDiscount || 0);
+                    const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
+
+                    settleMutation.mutate({
+                      paymentMethod: settleMethod,
+                      remarks: settleRemarks,
+                      discountAmount: discountVal,
+                      deductSavings,
+                      settlementAmount: netPayoffAmount,
+                      settlementDate: settleDate
+                    });
+                  }}
+                  disabled={settleMutation.isPending}
+                  className="px-5 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 cursor-pointer disabled:opacity-50"
+                >
+                  {settleMutation.isPending ? 'Closing Loan...' : 'Confirm Early Settlement & Close Loan'}
+                </button>
+              ) : (
+                <div className="px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-800 text-xs">
+                  🔒 Read-Only Inspection: Settlement execution is locked outside your assigned branch.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Assign / Transfer Staff Modal */}
+      {isAssignModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#38251b] my-auto">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#38251b] pb-3">
+              <h3 className="text-base font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                <UserCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                <span>Transfer / Assign Collection Staff</span>
+              </h3>
+              <button
+                onClick={() => setIsAssignModalOpen(false)}
+                className="text-stone-400 hover:text-stone-600 dark:hover:text-stone-200 text-xl font-bold cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="text-xs space-y-3">
+              <div className="bg-amber-50/80 dark:bg-amber-950/40 p-3.5 rounded-xl border border-amber-200/70 dark:border-emerald-800/60 shadow-xs">
+                <p className="font-black text-stone-900 dark:text-amber-100 text-sm">{loan.customerId?.name}</p>
+                <p className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account #{loan.loanNumber} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/90 dark:bg-amber-900/60 border border-amber-300 dark:border-amber-700/80 text-[11px] font-bold text-amber-950 dark:text-amber-200 mt-2">
+                  <span>Currently assigned:</span>
+                  <span className="font-black text-amber-900 dark:text-amber-100">{loan.assignedStaffName || 'Branch Manager'}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 dark:text-stone-200 mb-1">Select Field Collection Staff *</label>
+                <select
+                  value={selectedStaffId}
+                  onChange={(e) => setSelectedStaffId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-[#09150e] border border-slate-200 dark:border-[#244733] rounded-xl text-stone-900 dark:text-stone-100 font-bold focus:outline-none focus:border-emerald-600 shadow-xs cursor-pointer"
+                >
+                  <option value="MANAGER" className="dark:bg-[#09150e]">-- Assign to Branch Manager (Self) --</option>
+                  {staffUsers.map((st: any) => (
+                    <option key={st._id} value={st._id} className="dark:bg-[#09150e]">
+                      {st.name} ({st.phone || st.username})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#38251b]">
+                <button
+                  type="button"
+                  onClick={() => setIsAssignModalOpen(false)}
+                  className="px-3.5 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-stone-700 dark:text-stone-300 font-bold hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={assignStaffMutation.isPending || !selectedStaffId}
+                  onClick={() => assignStaffMutation.mutate(selectedStaffId)}
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {assignStaffMutation.isPending ? 'Transferring...' : 'Transfer Staff'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Edit Loan Modal (Manager & Admin - All Fields) */}
+      {isEditModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit Loan Account: {loan.loanNumber}</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Update financial amounts, ledger totals, borrower contact, route schedule, and assigned staff collector.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editLoanError && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2.5 rounded-xl font-medium">
+                {editLoanError}
+              </p>
+            )}
+
+            <form onSubmit={handleEditLoanSubmit} className="space-y-4 text-xs">
+              {/* Section 1: Account & Schedule */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
+                  1. Loan Identification & Routing
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Account # *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editLoanForm.loanNumber}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, loanNumber: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Status *</label>
+                    <select
+                      value={editLoanForm.status}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, status: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="ACTIVE">ACTIVE</option>
+                      <option value="LIVE_OD">PENDING</option>
+                      <option value="CLOSED_OD">OVERDUE</option>
+                      <option value="BAD_DEBT">BAD_DEBT</option>
+                      <option value="CLOSED">CLOSED</option>
+                      <option value="SETTLED">SETTLED</option>
+                      <option value="SUBMITTED">SUBMITTED</option>
+                      <option value="PENDING_VERIFICATION">PENDING VERIFICATION</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Repayment Route Day *</label>
+                    <select
+                      value={editLoanForm.collectionDay}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, collectionDay: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="MONDAY">MONDAY</option>
+                      <option value="TUESDAY">TUESDAY</option>
+                      <option value="WEDNESDAY">WEDNESDAY</option>
+                      <option value="THURSDAY">THURSDAY</option>
+                      <option value="FRIDAY">FRIDAY</option>
+                      <option value="SATURDAY">SATURDAY</option>
+                      <option value="SUNDAY">SUNDAY</option>
+                      <option value="MONTHLY">MONTHLY</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={99}
+                      value={editLoanForm.cycle || ''}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, cycle: Math.max(1, parseInt(e.target.value) || 1) })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.assignedStaffName}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, assignedStaffName: e.target.value })}
+                      placeholder="Enter assigned staff name"
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Tenure ({isMonthlyLoan({ ...loan, collectionDay: editLoanForm.collectionDay }) ? 'Months' : 'Weeks'}) *</label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      value={editLoanForm.tenureWeeks}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, tenureWeeks: parseInt(e.target.value) || 0 })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 2: Financial Amounts & Balances */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
+                  2. Financial Amounts & Balance Totals
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Principal (₹) *</label>
+                    <input
+                      type="number"
+                      required
+                      value={editLoanForm.principal}
+                      onChange={(e) => {
+                        const p = parseFloat(e.target.value) || 0;
+                        const i = editLoanForm.interestAmount;
+                        const s = editLoanForm.savingsAmount || 0;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          principal: p,
+                          totalPayable: p + i + s,
+                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Interest Due (₹) *</label>
+                    <input
+                      type="number"
+                      required
+                      value={editLoanForm.interestAmount}
+                      onChange={(e) => {
+                        const i = parseFloat(e.target.value) || 0;
+                        const p = editLoanForm.principal;
+                        const s = editLoanForm.savingsAmount || 0;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          interestAmount: i,
+                          totalPayable: p + i + s,
+                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Doc Charges (₹)</label>
+                    <input
+                      type="number"
+                      value={editLoanForm.docCharges}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, docCharges: parseFloat(e.target.value) || 0 })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Savings Deposit (₹)</label>
+                    <input
+                      type="number"
+                      value={editLoanForm.savingsAmount}
+                      onChange={(e) => {
+                        const s = parseFloat(e.target.value) || 0;
+                        const p = editLoanForm.principal;
+                        const i = editLoanForm.interestAmount;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          savingsAmount: s,
+                          totalPayable: p + i + s,
+                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Total Payable (₹) *</label>
+                    <input
+                      type="number"
+                      required
+                      value={editLoanForm.totalPayable}
+                      onChange={(e) => {
+                        const tp = parseFloat(e.target.value) || 0;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          totalPayable: tp,
+                          outstandingTotal: tp - editLoanForm.totalPaid
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-[#164b29] focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Total Paid So Far (₹)</label>
+                    <input
+                      type="number"
+                      value={editLoanForm.totalPaid}
+                      onChange={(e) => {
+                        const paid = parseFloat(e.target.value) || 0;
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          totalPaid: paid,
+                          outstandingTotal: editLoanForm.totalPayable - paid
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-emerald-700 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-stone-800 mb-1">Remaining Balance / Outstanding (₹)</label>
+                    <input
+                      type="number"
+                      value={editLoanForm.outstandingTotal}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, outstandingTotal: parseFloat(e.target.value) || 0 })}
+                      className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: Borrower & Family Contact */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
+                  3. Borrower & Nominee Information
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Borrower Full Name</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.customerName}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerName: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Borrower Primary Phone</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.customerPhone}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerPhone: e.target.value })}
+                      placeholder="10-digit number"
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Spouse Name</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.spouseName}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, spouseName: e.target.value })}
+                      placeholder="Spouse / Husband Name"
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Nominee Name</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.nomineeName}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineeName: e.target.value })}
+                      placeholder="Nominee full name"
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Nominee Phone</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.nomineePhone}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineePhone: e.target.value })}
+                      placeholder="Nominee contact number"
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Internal Notes & Remarks</label>
+                    <input
+                      type="text"
+                      value={editLoanForm.notes}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, notes: e.target.value })}
+                      placeholder="Any account notes..."
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setIsEditModalOpen(false)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateLoanMutation.isPending}
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                >
+                  {updateLoanMutation.isPending ? 'Saving...' : 'Save Loan Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

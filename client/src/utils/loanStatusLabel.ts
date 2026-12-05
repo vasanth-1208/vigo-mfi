@@ -1,0 +1,26 @@
+import { getIstDateString } from './dateUtils';
+
+/**
+ * Formats internal loan delinquency statuses for UI display while keeping
+ * backend status values (`LIVE_OD`, `CLOSED_OD`) unchanged.
+ */
+export function formatLoanStatusLabel(status?: string | null): string {
+  const s = String(status || '').trim();
+  if (s === 'LIVE_OD') return 'PENDING';
+  if (s === 'CLOSED_OD') return 'OVERDUE';
+  return s;
+}
+
+/**
+ * Displays future uncollected `PENDING` installments (dueDate strictly after today IST)
+ * as `UPCOMING` while preserving underlying `PENDING` backend status.
+ */
+export function formatInstallmentStatusLabel(status?: string | null, dueDate?: string | Date | null): string {
+  const s = String(status || '').trim();
+  if (s === 'PENDING' && dueDate) {
+    const dueKey = getIstDateString(dueDate);
+    const todayKey = getIstDateString();
+    if (dueKey > todayKey) return 'UPCOMING';
+  }
+  return s;
+}

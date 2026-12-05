@@ -1,0 +1,378 @@
+import { BranchPermissionsMap, PermissionLevel, UserRole } from '../models/User';
+
+export type { PermissionLevel, BranchPermissionsMap };
+
+export const PERMISSION_RANK: Record<PermissionLevel, number> = {
+  NONE: 0,
+  VIEW: 1,
+  EDIT: 2,
+  DELETE: 3
+};
+
+export const ALL_PAGE_KEYS = [
+  'dashboard',
+  'customers',
+  'groups',
+  'enquiries',
+  'loans',
+  'loan-tiers',
+  'collections',
+  'pending',
+  'overdue',
+  'bad-debts',
+  'cashbook',
+  'expenses',
+  'transfers',
+  'reports',
+  'master-data',
+  'logs',
+  'branches',
+  'staff'
+] as const;
+
+export type PageKey = (typeof ALL_PAGE_KEYS)[number];
+
+export interface PermissionUserLike {
+  id?: string;
+  _id?: any;
+  role: UserRole;
+  branchId?: any;
+  allowedPages?: string[];
+  branchPermissions?: BranchPermissionsMap | null;
+}
+
+export function extractBranchIdString(branchRef: any): string {
+  if (!branchRef) return '';
+  if (typeof branchRef === 'object' && ('_id' in branchRef || 'id' in branchRef)) {
+    return String(branchRef._id || branchRef.id || '').trim();
+  }
+  const s = String(branchRef).trim();
+  if (!s || s === '[object Object]' || s === 'undefined' || s === 'null') return '';
+  return s;
+}
+
+export function isValidPermissionLevel(val: any): val is PermissionLevel {
+  return val === 'NONE' || val === 'VIEW' || val === 'EDIT' || val === 'DELETE';
+}
+
+export function normalizePermissionLevel(val: any): PermissionLevel {
+  const upper = String(val || '').toUpperCase().trim();
+  if (isValidPermissionLevel(upper)) return upper;
+  return 'NONE';
+}
+
+export function hasMinPermission(level: PermissionLevel, required: PermissionLevel): boolean {
+  return PERMISSION_RANK[level] >= PERMISSION_RANK[required];
+}
+
+/**
+ * Default permission level for a role on a page when no explicit branchPermissions override exists.
+ */
+export function getDefaultPagePermissionForRole(
+  role: UserRole,
+  pageKey: string,
+  isOwnBranch: boolean
+): PermissionLevel {
+  if (role === 'MAIN_ADMIN') {
+    return 'DELETE';
+  }
+
+  // Global branch settings & legacy import default to NONE for non-Main-Admin unless explicitly granted
+  if (pageKey === 'branches' || pageKey === 'import') {
+    return 'NONE';
+  }
+
+  if (role === 'BRANCH_ADMIN') {
+    return isOwnBranch ? 'DELETE' : 'VIEW';
+  }
+
+  if (role === 'BRANCH_MANAGER') {
+    if (pageKey === 'logs') return isOwnBranch ? 'VIEW' : 'NONE';
+    return isOwnBranch ? 'DELETE' : 'NONE';
+  }
+
+  if (role === 'COLLECTION_STAFF') {
+    if (!isOwnBranch) return 'NONE';
+    if (pageKey === 'enquiries') return 'DELETE';
+    if (pageKey === 'collections') return 'EDIT';
+    if (pageKey === 'groups') return 'VIEW';
+    if (pageKey === 'logs') return 'NONE';
+    return 'NONE';
+  }
+
+  return 'NONE';
+}
+
+/**
+ * Resolves effective permission level ('NONE' | 'VIEW' | 'EDIT' | 'DELETE') for a user,
+ * a pageKey, and a target branchId (or 'ALL' for consolidated view).
+ */
+export function getUserPagePermission(
+  user: PermissionUserLike | null | undefined,
+  pageKey: string,
+  targetBranchId?: any
+): PermissionLevel {
+  if (!user) return 'NONE';
+
+  const normalizedKey = String(pageKey || '').trim();
+  const userBranchId = extractBranchIdString(user.branchId);
+  const rawTarget = targetBranchId === 'ALL' ? 'ALL' : extractBranchIdString(targetBranchId);
+  const effectiveTarget = rawTarget || (user.role === 'MAIN_ADMIN' ? 'ALL' : userBranchId || 'ALL');
+  const bp = user.branchPermissions && typeof user.branchPermissions === 'object'
+    ? user.branchPermissions
+    : null;
+
+  // 1. Explicit per-branch override on the target branch
+  if (effectiveTarget !== 'ALL' && bp && bp[effectiveTarget] && typeof bp[effectiveTarget] === 'object') {
+    const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
+    const rawLevel =
+      bp[effectiveTarget][normalizedKey] !== undefined
+        ? bp[effectiveTarget][normalizedKey]
+        : (isSplitPendingKey ? bp[effectiveTarget]['pending'] : undefined);
+    if (user.role === 'MAIN_ADMIN' && (normalizedKey === 'staff' || normalizedKey === 'branches')) {
+      return 'DELETE';
+    }
+    const isOwnTarget = Boolean(userBranchId && effectiveTarget === userBranchId);
+    const resolved = isValidPermissionLevel(rawLevel)
+      ? rawLevel
+      : (normalizedKey === 'logs' ? getDefaultPagePermissionForRole(user.role, 'logs', isOwnTarget) : 'NONE');
+    if (normalizedKey === 'logs' && user.role !== 'MAIN_ADMIN' && user.role !== 'BRANCH_ADMIN') {
+      return resolved === 'NONE' ? 'NONE' : 'VIEW';
+    }
+    if (user.role !== 'MAIN_ADMIN' && (!userBranchId || effectiveTarget !== userBranchId)) {
+      return resolved === 'EDIT' || resolved === 'DELETE' ? 'VIEW' : resolved;
+    }
+    return resolved;
+  }
+
+  // 2. Consolidated ('ALL') view resolution
+  if (effectiveTarget === 'ALL') {
+    const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
+    const allSection = bp?.ALL && typeof bp.ALL === 'object' ? bp.ALL : null;
+    const rawAllLevel = allSection
+      ? (allSection[normalizedKey] !== undefined
+          ? allSection[normalizedKey]
+          : (isSplitPendingKey ? allSection['pending'] : undefined))
+      : undefined;
+
+    if (user.role === 'MAIN_ADMIN') {
+      if (isValidPermissionLevel(rawAllLevel)) {
+        if (normalizedKey === 'staff' || normalizedKey === 'branches') return 'DELETE';
+        return rawAllLevel;
+      }
+      return 'DELETE';
+    }
+
+    if (isValidPermissionLevel(rawAllLevel)) {
+      // Consolidated mutations are restricted separately unless branch-scoped; read views respect 'ALL' map
+      return rawAllLevel;
+    }
+
+    // Derive consolidated permission from configured branches + defaults
+    const configuredBranchIds = bp ? Object.keys(bp).filter((k) => k !== 'ALL') : [];
+    if (configuredBranchIds.length > 0) {
+      const otherIds = configuredBranchIds.filter((bid) => bid !== userBranchId);
+      const anyOtherHasView = otherIds.some((bid) =>
+        hasMinPermission(getUserPagePermission(user, normalizedKey, bid), 'VIEW')
+      );
+      if (anyOtherHasView) {
+        return 'VIEW';
+      }
+      if (user.role === 'BRANCH_ADMIN' && otherIds.length === 0) {
+        // Other branch not explicitly configured -> BRANCH_ADMIN keeps read-only cross-branch default if own allows view
+        const ownLvl = userBranchId ? getUserPagePermission(user, normalizedKey, userBranchId) : 'NONE';
+        const defOther = getDefaultPagePermissionForRole(user.role, normalizedKey, false);
+        return hasMinPermission(ownLvl, 'VIEW') && hasMinPermission(defOther, 'VIEW') ? 'VIEW' : 'NONE';
+      }
+      return 'NONE';
+    }
+
+    // Legacy fallback for Consolidated mode
+    if (user.role === 'BRANCH_ADMIN') {
+      if (normalizedKey === 'branches' || normalizedKey === 'import') return 'NONE';
+      if (Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
+        const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
+        return user.allowedPages.includes(normalizedKey) || hasSplitLegacy ? 'VIEW' : 'NONE';
+      }
+      return 'VIEW';
+    }
+    return 'NONE';
+  }
+
+  // 3. Specific branch without an explicit bp[effectiveTarget] entry
+  const isOwnBranch = Boolean(userBranchId && effectiveTarget === userBranchId);
+  const isSplitPendingKey = normalizedKey === 'overdue' || normalizedKey === 'bad-debts';
+
+  if (isOwnBranch && Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
+    if (user.role === 'MAIN_ADMIN' && (normalizedKey === 'staff' || normalizedKey === 'branches')) {
+      return 'DELETE';
+    }
+    if (normalizedKey === 'logs' && !user.allowedPages.includes('__NONE__') && (user.role === 'BRANCH_ADMIN' || user.role === 'BRANCH_MANAGER')) {
+      return getDefaultPagePermissionForRole(user.role, 'logs', true);
+    }
+    const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
+    if (user.allowedPages.includes('__NONE__') || (!user.allowedPages.includes(normalizedKey) && !hasSplitLegacy)) {
+      return 'NONE';
+    }
+    const defaultOwn = getDefaultPagePermissionForRole(user.role, normalizedKey, true);
+    if (defaultOwn !== 'NONE') return defaultOwn;
+    return user.role === 'COLLECTION_STAFF' ? 'EDIT' : 'DELETE';
+  }
+
+  return getDefaultPagePermissionForRole(user.role, normalizedKey, isOwnBranch);
+}
+
+/**
+ * Checks whether the user can access ANY page on a specific branch (used by tenant middleware & branch switcher).
+ */
+export function canUserAccessBranch(
+  user: PermissionUserLike | null | undefined,
+  targetBranchRef: any
+): boolean {
+  if (!user) return false;
+  if (user.role === 'MAIN_ADMIN') return true;
+
+  const targetBranchId = extractBranchIdString(targetBranchRef);
+  if (!targetBranchId || targetBranchId === 'ALL') return false;
+
+  const userBranchId = extractBranchIdString(user.branchId);
+  const bp = user.branchPermissions && typeof user.branchPermissions === 'object' ? user.branchPermissions : null;
+
+  // If this branch has an explicit map, require at least one page with VIEW+ access
+  if (bp && bp[targetBranchId] && typeof bp[targetBranchId] === 'object') {
+    return ALL_PAGE_KEYS.some((k) => hasMinPermission(normalizePermissionLevel(bp[targetBranchId][k]), 'VIEW'));
+  }
+
+  // Own branch is accessible unless explicitly wiped to NONE
+  if (userBranchId && targetBranchId === userBranchId) {
+    return ALL_PAGE_KEYS.some((k) => hasMinPermission(getUserPagePermission(user, k, targetBranchId), 'VIEW'));
+  }
+
+  // Other branch without explicit map: BRANCH_ADMIN defaults to cross-branch VIEW
+  return user.role === 'BRANCH_ADMIN';
+}
+
+/**
+ * Returns true if a non-MAIN_ADMIN user can access at least one branch outside their assigned own branch.
+ */
+export function hasOtherBranchAccess(
+  user: PermissionUserLike | null | undefined,
+  knownBranchIds?: string[],
+  pageKey?: string
+): boolean {
+  if (!user) return false;
+  if (user.role === 'MAIN_ADMIN') return true;
+
+  const ownId = extractBranchIdString(user.branchId);
+  const bp = user.branchPermissions && typeof user.branchPermissions === 'object' ? user.branchPermissions : null;
+  const candidateIds = new Set<string>(knownBranchIds || []);
+  if (bp) {
+    for (const k of Object.keys(bp)) {
+      if (k !== 'ALL') candidateIds.add(k);
+    }
+  }
+
+  const checkPage = (bid: string) =>
+    pageKey
+      ? hasMinPermission(getUserPagePermission(user, pageKey, bid), 'VIEW')
+      : canUserAccessBranch(user, bid);
+
+  for (const bid of candidateIds) {
+    if (bid && bid !== ownId && checkPage(bid)) {
+      return true;
+    }
+  }
+
+  // If no explicit override exists for other branches yet, BRANCH_ADMIN has cross-branch read access
+  if (user.role === 'BRANCH_ADMIN') {
+    if (candidateIds.size === 0) return true;
+    const unconfiguredOther = Array.from(candidateIds).some((bid) => bid && bid !== ownId && !bp?.[bid]);
+    if (unconfiguredOther) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Validates and normalizes incoming branchPermissions payloads from the admin UI.
+ */
+export function sanitizeBranchPermissions(
+  raw: any,
+  callerRole: UserRole,
+  targetUserRole: UserRole,
+  targetUserBranchId?: string | null
+): BranchPermissionsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+
+  const sanitized: BranchPermissionsMap = {};
+  const validPageSet = new Set<string>(ALL_PAGE_KEYS);
+  const cleanTargetBranchId = extractBranchIdString(targetUserBranchId);
+
+  for (const [rawBranchId, rawPageMap] of Object.entries(raw)) {
+    const branchId = String(rawBranchId || '').trim();
+    if (!branchId || !rawPageMap || typeof rawPageMap !== 'object' || Array.isArray(rawPageMap)) {
+      continue;
+    }
+
+    const isOtherBranch =
+      targetUserRole !== 'MAIN_ADMIN' &&
+      branchId !== 'ALL' &&
+      Boolean(cleanTargetBranchId) &&
+      branchId !== cleanTargetBranchId;
+
+    const cleanPageMap: Record<string, PermissionLevel> = {};
+    for (const pageKey of ALL_PAGE_KEYS) {
+      let level = normalizePermissionLevel((rawPageMap as Record<string, any>)[pageKey]);
+
+      // Non-MAIN_ADMIN callers cannot grant global 'branches' admin access
+      if (callerRole !== 'MAIN_ADMIN' && pageKey === 'branches') {
+        level = 'NONE';
+      }
+
+      // Cross-branch rule: only VIEW / NONE is permitted on other branches (no EDIT or DELETE)
+      if ((isOtherBranch || branchId === 'ALL') && targetUserRole !== 'MAIN_ADMIN') {
+        if (level === 'EDIT' || level === 'DELETE') {
+          level = 'VIEW';
+        }
+      }
+
+      // MAIN_ADMIN accounts always retain admin access to staff & branches
+      if (targetUserRole === 'MAIN_ADMIN' && (pageKey === 'staff' || pageKey === 'branches')) {
+        level = 'DELETE';
+      }
+
+      cleanPageMap[pageKey] = level;
+    }
+
+    // Preserve only known page keys
+    for (const extraKey of Object.keys(cleanPageMap)) {
+      if (!validPageSet.has(extraKey)) {
+        delete cleanPageMap[extraKey];
+      }
+    }
+
+    sanitized[branchId] = cleanPageMap;
+  }
+
+  return sanitized;
+}
+
+/**
+ * Keeps legacy allowedPages array synchronized with the user's own branch permissions.
+ */
+export function syncAllowedPagesFromBranchPermissions(
+  branchPermissions: BranchPermissionsMap,
+  ownBranchId: string | null | undefined,
+  fallbackAllowedPages?: string[]
+): string[] {
+  const bid = extractBranchIdString(ownBranchId);
+  const sourceMap = (bid && branchPermissions[bid]) || branchPermissions.ALL;
+  if (!sourceMap || typeof sourceMap !== 'object') {
+    return Array.isArray(fallbackAllowedPages) ? fallbackAllowedPages : [];
+  }
+
+  const allowed = ALL_PAGE_KEYS.filter((k) => hasMinPermission(normalizePermissionLevel(sourceMap[k]), 'VIEW'));
+  return allowed.length > 0 ? allowed : ['__NONE__'];
+}

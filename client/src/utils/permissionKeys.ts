@@ -1,0 +1,20 @@
+export const ALL_PAGE_KEYS = [
+  'dashboard',
+  'customers',
+  'groups',
+  'enquiries',
+  'loans',
+  'loan-tiers',
+  'collections',
+  'pending',
+  'overdue',
+  'bad-debts',
+  'cashbook',
+  'expenses',
+  'transfers',
+  'reports',
+  'master-data',
+  'logs',
+  'branches',
+  'staff'
+] as const;

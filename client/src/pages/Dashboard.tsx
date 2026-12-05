@@ -1,0 +1,282 @@
+import React from 'react';
+import { useQuery, keepPreviousData } from '@tanstack/react-query';
+import { 
+  Users, 
+  HandCoins, 
+  Wallet, 
+  TrendingUp, 
+  AlertTriangle, 
+  Coins,
+  FileText,
+  Landmark,
+  AlertCircle,
+  PiggyBank,
+  RefreshCw,
+  ArrowLeftRight
+} from 'lucide-react';
+import { api } from '../services/api';
+import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { StatCard } from '../components/StatCard';
+import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { Link } from 'react-router-dom';
+
+export const Dashboard: React.FC = () => {
+  const { selectedBranchId, selectedBranch } = useBranch();
+  const { canCreate: canCreateLoans } = usePagePermission('loans');
+  const { canView: canViewTransfers } = usePagePermission('transfers');
+
+  const { data: metricsData, isLoading: loadingMetrics, isFetching, isError, error } = useQuery({
+    queryKey: ['dashboardMetrics', selectedBranchId],
+    queryFn: () => api.getDashboardMetrics({ branchId: selectedBranchId }),
+    placeholderData: keepPreviousData,
+    staleTime: 60000,
+    refetchInterval: 60000
+  });
+
+  const metrics = metricsData?.metrics;
+  const isInitialLoading = loadingMetrics && !metrics;
+
+  const totalLoanAmountGiven = metrics?.totalLoanAmountGiven || 0;
+  const totalMembersGiven = metrics?.totalMembersGiven || 0;
+  const totalDocCharges = metrics?.totalDocCharges || 0;
+  const totalInterest = metrics?.totalInterest || 0;
+
+  // Dynamic formula: Closed loans minus savings, live loans with savings until closed
+  const totalCollectedAmount = metrics?.totalCollectedAmount || 0;
+  const totalBalanceCollection = metrics?.totalBalanceCollection || 0;
+
+  const totalCashBalance = metrics?.totalCashBalance || 0;
+  const totalOutstanding = metrics?.totalOutstanding ?? (totalCashBalance + totalBalanceCollection);
+
+  const totalToday = metrics?.todayActual || 0;
+  void totalToday;
+  const activeLoans = metrics?.activeLoans || 0;
+  const todayActual = metrics?.todayActual || 0;
+  const todayExpected = metrics?.todayExpected || 0;
+  const todayShortfall = metrics?.todayShortfall || 0;
+  const totalOverdue = metrics?.totalOverdue || 0;
+  const pendingIncomingTransfers: any[] = metrics?.pendingIncomingTransfers || [];
+
+  return (
+    <div className="space-y-6">
+      {/* Dashboard Top Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
+            {isFetching && !isInitialLoading && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 backdrop-blur-xs border border-amber-500/30 text-[10px] font-bold text-amber-800 dark:text-amber-300 animate-in fade-in">
+                <RefreshCw className="w-2.5 h-2.5 text-[#1f6337] dark:text-[#ecc26a] animate-spin" />
+                <span>Syncing live</span>
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-stone-500 dark:text-stone-300 font-medium">
+            Real-time portfolio metrics, collections, vault balances, and risk monitoring for{' '}
+            <span className="font-bold text-[#164b29] dark:text-[#ecc26a]">{selectedBranch?.name || 'All Branches (Consolidated)'}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {isInitialLoading && (
+            <div className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 dark:bg-[#ecc26a]/10 backdrop-blur-xs border border-emerald-500/25 dark:border-[#ecc26a]/30 text-[#164b29] dark:text-[#ecc26a] text-xs font-bold">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 dark:bg-[#ecc26a] animate-ping" />
+              <span>Loading ledger...</span>
+            </div>
+          )}
+          <Link
+            to="/collections"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-950/20 transition cursor-pointer"
+          >
+            <Coins className="w-4 h-4" />
+            <span>Daily Collections</span>
+          </Link>
+          {canCreateLoans && (
+            <Link
+              to="/loans"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-[#163322] hover:bg-[#1f422e] text-emerald-50 border border-emerald-800/50 rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
+            >
+              <HandCoins className="w-4 h-4 text-[#ecc26a]" />
+              <span>New Loan Application</span>
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {isError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{(error as any)?.message || 'Failed to load live dashboard metrics. Showing last available snapshot.'}</span>
+        </div>
+      )}
+
+      {pendingIncomingTransfers.length > 0 && (
+        <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-400/15 to-yellow-500/15 border border-amber-500/40 dark:border-amber-600/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/25 border border-amber-500/40 flex items-center justify-center shrink-0 mt-0.5">
+              <ArrowLeftRight className="w-4 h-4 text-amber-800 dark:text-amber-300" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-900 text-amber-200">
+                  {pendingIncomingTransfers.length} Pending Transfer{pendingIncomingTransfers.length > 1 ? 's' : ''}
+                </span>
+                <span className="text-xs font-black text-stone-900 dark:text-amber-100">
+                  Branch transfer is initiated — please complete receipt confirmation
+                </span>
+              </div>
+              <div className="space-y-0.5 text-[11px] text-stone-700 dark:text-amber-200/90 font-medium">
+                {pendingIncomingTransfers.slice(0, 3).map((pt: any) => (
+                  <p key={pt._id}>
+                    <strong className="font-mono text-stone-900 dark:text-white">{pt.transferNumber}</strong>: ₹
+                    {Number(pt.amount || 0).toLocaleString('en-IN')} ({pt.accountType}) from{' '}
+                    <strong>{pt.sourceBranch?.name || 'Sender'}</strong> to{' '}
+                    <strong>{pt.destinationBranch?.name || 'Receiver'}</strong> — sent{' '}
+                    {pt.sentDate ? new Date(pt.sentDate).toLocaleDateString('en-GB') : 'today'}
+                  </p>
+                ))}
+                {pendingIncomingTransfers.length > 3 && (
+                  <p className="text-[10px] italic">+{pendingIncomingTransfers.length - 3} more pending transfer(s)</p>
+                )}
+              </div>
+            </div>
+          </div>
+          {canViewTransfers && (
+            <Link
+              to="/transfers"
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-[#ecc26a] font-bold rounded-xl text-xs border border-emerald-800/50 shadow-xs shrink-0 self-start sm:self-center transition"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              <span>Go to Transfers &amp; Accept</span>
+            </Link>
+          )}
+        </div>
+      )}
+
+      {/* Row 1: Core Capital & Outstanding Metrics */}
+      <div>
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
+          <HandCoins className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
+          <span>Core Portfolio & Total Outstanding</span>
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <>
+              <StatCard
+                title="Total Loan Amount Given"
+                value={`₹${totalLoanAmountGiven.toLocaleString('en-IN')}`}
+                subtitle={`${totalMembersGiven} Members Disbursed`}
+                icon={<HandCoins className="w-5 h-5" />}
+                color="brand"
+              />
+              <StatCard
+                title="Document Charges (All Loans)"
+                value={`₹${totalDocCharges.toLocaleString('en-IN')}`}
+                subtitle="Upfront Processing Fee Collected"
+                icon={<FileText className="w-5 h-5" />}
+                color="blue"
+              />
+              <StatCard
+                title="Total Interest in All Loans"
+                value={`₹${totalInterest.toLocaleString('en-IN')}`}
+                subtitle="Contractual Portfolio Interest"
+                icon={<TrendingUp className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Total Outstanding (O/S)"
+                value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
+                subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
+                icon={<Wallet className="w-5 h-5" />}
+                color="brand"
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Row 2: Collections, Balance & Branch Vault Cash */}
+      <div>
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
+          <PiggyBank className="w-3.5 h-3.5 text-emerald-600" />
+          <span>Collections, Balance & Branch Vault Cash</span>
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={4} />
+          ) : (
+            <>
+              <StatCard
+                title="Total Collected Amount"
+                value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
+                subtitle="Closed: Minus Savings • Live: With Savings"
+                icon={<Coins className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Total Balance Collection"
+                value={`₹${totalBalanceCollection.toLocaleString('en-IN')}`}
+                subtitle="Net Contract Balance Remaining"
+                icon={<TrendingUp className="w-5 h-5" />}
+                color="rose"
+              />
+              <StatCard
+                title="Active Loans"
+                value={`${activeLoans} Loans`}
+                subtitle="Active Weekly Cycles"
+                icon={<Users className="w-5 h-5" />}
+                color="slate"
+              />
+              <StatCard
+                title="Branch Cash Balance"
+                value={`₹${totalCashBalance.toLocaleString('en-IN')}`}
+                subtitle="Physical Vault Safe Balance"
+                icon={<Landmark className="w-5 h-5" />}
+                color="blue"
+              />
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Row 3: Daily Operations & Overdue Monitoring */}
+      <div>
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-400 mb-2.5 flex items-center gap-1.5">
+          <Coins className="w-3.5 h-3.5 text-blue-600" />
+          <span>Daily Operations & Overdue Monitoring</span>
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {isInitialLoading ? (
+            <GlassStatCardSkeleton count={3} />
+          ) : (
+            <>
+              <StatCard
+                title="Today's Collections"
+                value={`₹${todayActual.toLocaleString('en-IN')}`}
+                subtitle={`Expected: ₹${todayExpected.toLocaleString('en-IN')}`}
+                icon={<Coins className="w-5 h-5" />}
+                color="emerald"
+              />
+              <StatCard
+                title="Today's Shortfall"
+                value={`₹${todayShortfall.toLocaleString('en-IN')}`}
+                subtitle="Uncollected today"
+                icon={<AlertTriangle className="w-5 h-5" />}
+                color={todayShortfall > 0 ? 'rose' : 'emerald'}
+              />
+              <StatCard
+                title="Total Overdue"
+                value={`₹${totalOverdue.toLocaleString('en-IN')}`}
+                subtitle="Pending follow-ups"
+                icon={<AlertCircle className="w-5 h-5" />}
+                color="amber"
+              />
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

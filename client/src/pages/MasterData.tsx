@@ -1,0 +1,4046 @@
+import React, { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDebounce } from '../hooks/useDebounce';
+import {
+  Database,
+  Users,
+  HandCoins,
+  Calendar,
+  Layers,
+  Search,
+  Edit3,
+  CheckCircle2,
+  AlertTriangle,
+  RotateCcw,
+  GitMerge,
+  Filter,
+  X,
+  Phone,
+  MapPin,
+  ArrowRight,
+  ShieldCheck,
+  Check,
+  CalendarDays,
+  FileSpreadsheet,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  Loader2,
+  ChevronDown,
+  ChevronRight,
+  Trash2,
+  Receipt,
+  FileText,
+  CreditCard,
+  ArrowDownLeft,
+  ArrowUpRight
+} from 'lucide-react';
+import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { useBranch } from '../context/BranchContext';
+import { usePagePermission } from '../hooks/usePagePermission';
+import { extractBranchId, getPageCapabilities } from '../utils/permissions';
+import { getLocalDateString } from '../utils/dateUtils';
+import { getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
+import { SortableTh } from '../components/SortableTh';
+import { ShowFilterBar } from '../components/ShowFilterBar';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+
+type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
+
+const pathToTab: Record<string, MasterTab> = {
+  'groups': 'GROUPS',
+  'installments': 'INSTALLMENTS',
+  'schedules': 'INSTALLMENTS',
+  'customers': 'CUSTOMERS',
+  'loans': 'LOANS',
+  'payments': 'PAYMENTS',
+  'receipts': 'PAYMENTS',
+  'cash-transactions': 'CASH_TRANSACTIONS',
+  'transactions': 'CASH_TRANSACTIONS'
+};
+
+const tabToPath: Record<MasterTab, string> = {
+  'GROUPS': '/master-data/groups',
+  'INSTALLMENTS': '/master-data/installments',
+  'CUSTOMERS': '/master-data/customers',
+  'LOANS': '/master-data/loans',
+  'PAYMENTS': '/master-data/payments',
+  'CASH_TRANSACTIONS': '/master-data/cash-transactions'
+};
+
+// ==============================================================
+// REUSABLE INLINE EDITABLE CELL COMPONENTS
+// ==============================================================
+
+interface InlineTextCellProps {
+  value: string | number;
+  onSave: (val: string) => Promise<any> | void;
+  type?: 'text' | 'number';
+  placeholder?: string;
+  className?: string;
+  prefix?: string;
+  suffix?: string;
+  badge?: boolean;
+  badgeClassName?: string;
+  disabled?: boolean;
+  title?: string;
+  wrap?: boolean;
+  nowrap?: boolean;
+}
+
+const InlineTextCell: React.FC<InlineTextCellProps> = ({
+  value,
+  onSave,
+  type = 'text',
+  placeholder = '-',
+  className = '',
+  prefix = '',
+  suffix = '',
+  badge = false,
+  badgeClassName = '',
+  disabled = false,
+  title = 'Click to edit inline',
+  wrap = false,
+  nowrap = false
+}) => {
+  const { canEdit: canModify } = usePagePermission('master-data');
+  const isDisabled = disabled || !canModify;
+  const [isEditing, setIsEditing] = useState(false);
+  const [currentVal, setCurrentVal] = useState(String(value ?? ''));
+  const [isSaving, setIsSaving] = useState(false);
+  const inputRef = React.useRef<HTMLInputElement | HTMLTextAreaElement>(null);
+
+  React.useEffect(() => {
+    if (!isEditing) {
+      setCurrentVal(String(value ?? ''));
+    }
+  }, [value, isEditing]);
+
+  React.useEffect(() => {
+    if (isEditing && inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    }
+  }, [isEditing]);
+
+  const handleCommit = async () => {
+    if (isDisabled || isSaving) return;
+    const trimmed = currentVal.trim();
+    if (trimmed === String(value ?? '').trim()) {
+      setIsEditing(false);
+      return;
+    }
+    try {
+      setIsSaving(true);
+      await onSave(trimmed);
+      setIsEditing(false);
+    } catch {
+      setCurrentVal(String(value ?? ''));
+      setIsEditing(false);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleCommit();
+    } else if (e.key === 'Escape') {
+      setCurrentVal(String(value ?? ''));
+      setIsEditing(false);
+    }
+  };
+
+  if (isDisabled) {
+    return (
+      <span className={className}>
+        {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+      </span>
+    );
+  }
+
+  if (isEditing) {
+    return (
+      <div className={`inline-flex items-center gap-1 relative z-10 ${wrap ? 'w-full max-w-full' : 'max-w-full'}`} onClick={(e) => e.stopPropagation()}>
+        {wrap ? (
+          <textarea
+            ref={inputRef as any}
+            value={currentVal}
+            onChange={(e) => setCurrentVal(e.target.value)}
+            onBlur={handleCommit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleCommit();
+              } else if (e.key === 'Escape') {
+                setCurrentVal(String(value ?? ''));
+                setIsEditing(false);
+              }
+            }}
+            disabled={isSaving}
+            rows={2}
+            className="w-full px-2 py-1 bg-white border-2 border-amber-600 rounded-lg text-xs font-medium text-stone-900 shadow-md outline-none resize-y min-w-[200px]"
+          />
+        ) : (
+          <input
+            ref={inputRef as any}
+            type={type}
+            value={currentVal}
+            onChange={(e) => setCurrentVal(e.target.value)}
+            onBlur={handleCommit}
+            onKeyDown={handleKeyDown}
+            disabled={isSaving}
+            className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none min-w-[70px] max-w-[280px]"
+          />
+        )}
+        {isSaving && <Loader2 className="w-3 h-3 text-amber-700 animate-spin shrink-0" />}
+      </div>
+    );
+  }
+
+  if (isDisabled) {
+    return (
+      <div className={`inline-flex ${wrap ? 'items-start whitespace-normal w-full' : 'items-center'} gap-1 max-w-full min-w-0 ${className}`}>
+        {badge ? (
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClassName}`}>
+            {prefix}{value !== undefined && value !== null && value !== '' ? value : placeholder}{suffix}
+          </span>
+        ) : wrap ? (
+          <span className="whitespace-normal break-words leading-relaxed max-w-full">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        ) : nowrap ? (
+          <span className="whitespace-nowrap shrink-0">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        ) : (
+          <span className="whitespace-normal break-words">
+            {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsEditing(true);
+      }}
+      title={title}
+      className={`group/inline inline-flex ${wrap ? 'items-start whitespace-normal w-full' : 'items-center'} gap-1 cursor-pointer hover:bg-amber-100/70 hover:text-amber-950 px-1.5 py-0.5 -mx-1.5 rounded-md transition border border-transparent hover:border-amber-300/80 max-w-full min-w-0 ${className}`}
+    >
+      {badge ? (
+        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClassName}`}>
+          {prefix}{value !== undefined && value !== null && value !== '' ? value : placeholder}{suffix}
+        </span>
+      ) : wrap ? (
+        <span className="whitespace-normal break-words leading-relaxed max-w-full">
+          {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+        </span>
+      ) : nowrap ? (
+        <span className="whitespace-nowrap shrink-0">
+          {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+        </span>
+      ) : (
+        <span className="whitespace-normal break-words">
+          {prefix}{value !== undefined && value !== null && value !== '' ? (typeof value === 'number' ? value.toLocaleString('en-IN') : value) : placeholder}{suffix}
+        </span>
+      )}
+      <Edit3 className="w-2.5 h-2.5 text-stone-300 group-hover/inline:text-amber-700 opacity-0 group-hover/inline:opacity-100 transition shrink-0" />
+    </div>
+  );
+};
+
+interface InlineSelectCellProps {
+  value: string;
+  options: { label: string; value: string }[];
+  onSave: (val: string) => Promise<any> | void;
+  badgeClassName?: (val: string) => string;
+  disabled?: boolean;
+}
+
+const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
+  value,
+  options,
+  onSave,
+  badgeClassName,
+  disabled = false
+}) => {
+  const { canEdit: canModify } = usePagePermission('master-data');
+  const isDisabled = disabled || !canModify;
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const selectRef = React.useRef<HTMLSelectElement>(null);
+
+  React.useEffect(() => {
+    if (isEditing && selectRef.current) {
+      selectRef.current.focus();
+    }
+  }, [isEditing]);
+
+  const handleChange = async (newVal: string) => {
+    if (isDisabled || isSaving) return;
+    if (newVal === value) {
+      setIsEditing(false);
+      return;
+    }
+    try {
+      setIsSaving(true);
+      await onSave(newVal);
+      setIsEditing(false);
+    } catch {
+      setIsEditing(false);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (isDisabled) {
+    const badgeStyle = badgeClassName ? badgeClassName(value) : '';
+    return <span className={badgeStyle}>{value}</span>;
+  }
+
+  if (isEditing) {
+    return (
+      <div className="inline-flex items-center gap-1 relative z-10" onClick={(e) => e.stopPropagation()}>
+        <select
+          ref={selectRef}
+          value={value}
+          onChange={(e) => handleChange(e.target.value)}
+          onBlur={() => setIsEditing(false)}
+          disabled={isSaving}
+          className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
+        >
+          {options.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+        {isSaving && <Loader2 className="w-3 h-3 text-amber-700 animate-spin shrink-0" />}
+      </div>
+    );
+  }
+
+  const badgeStyle = badgeClassName
+    ? badgeClassName(value)
+    : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200';
+
+  if (isDisabled) {
+    return (
+      <div className="inline-flex items-center gap-1">
+        <span className={badgeStyle}>{value}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsEditing(true);
+      }}
+      title="Click to change"
+      className="group/inline inline-flex items-center gap-1 cursor-pointer hover:opacity-85 transition"
+    >
+      <span className={badgeStyle}>{value}</span>
+      <Edit3 className="w-2.5 h-2.5 text-stone-300 group-hover/inline:text-amber-700 opacity-0 group-hover/inline:opacity-100 transition shrink-0" />
+    </div>
+  );
+};
+
+const formatMasterDisplayDate = (value: any): string => {
+  if (!value) return '-';
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '-';
+  const tz = d.getUTCHours() === 0 && d.getUTCMinutes() === 0 ? 'UTC' : 'Asia/Kolkata';
+  return d.toLocaleDateString('en-GB', { timeZone: tz });
+};
+
+const toMasterInputDate = (d: any): string => {
+  if (!d) return '';
+  try {
+    if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim())) return d.trim();
+    const dt = new Date(d);
+    if (isNaN(dt.getTime())) return '';
+    if (dt.getUTCHours() === 0 && dt.getUTCMinutes() === 0) {
+      return dt.toISOString().split('T')[0];
+    }
+    return getLocalDateString(d);
+  } catch {
+    return '';
+  }
+};
+
+const InlineDateCell: React.FC<{
+  value: any;
+  onSave: (val: string) => Promise<void>;
+  disabled?: boolean;
+}> = ({
+  value,
+  onSave,
+  disabled = false
+}) => {
+  const { canEdit: canModify } = usePagePermission('master-data');
+  const isDisabled = disabled || !canModify;
+  const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  const getIsoDate = (d: any) => toMasterInputDate(d);
+
+  const [dateStr, setDateStr] = useState(getIsoDate(value));
+
+  React.useEffect(() => {
+    if (!isEditing) {
+      setDateStr(getIsoDate(value));
+    }
+  }, [value, isEditing]);
+
+  React.useEffect(() => {
+    if (isEditing && inputRef.current) {
+      inputRef.current.focus();
+    }
+  }, [isEditing]);
+
+  const handleCommit = async (valToSave?: string) => {
+    const val = (valToSave !== undefined ? valToSave : dateStr).trim();
+    if (isDisabled || isSaving) return;
+    const origIso = getIsoDate(value);
+    if (!val || val === origIso) {
+      setDateStr(origIso);
+      setIsEditing(false);
+      return;
+    }
+    const d = new Date(val);
+    if (isNaN(d.getTime())) {
+      setDateStr(origIso);
+      setIsEditing(false);
+      return;
+    }
+    try {
+      setIsSaving(true);
+      await onSave(val);
+      setIsEditing(false);
+    } catch {
+      setDateStr(origIso);
+      setIsEditing(false);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (isDisabled) {
+    return (
+      <span className="font-mono font-bold text-stone-800">
+        {formatMasterDisplayDate(value)}
+      </span>
+    );
+  }
+
+  if (isEditing) {
+    return (
+      <div className="inline-flex items-center gap-1 relative z-10" onClick={(e) => e.stopPropagation()}>
+        <input
+          ref={inputRef}
+          type="date"
+          value={dateStr}
+          onChange={(e) => setDateStr(e.target.value)}
+          onBlur={() => handleCommit()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              handleCommit();
+            } else if (e.key === 'Escape') {
+              setDateStr(getIsoDate(value));
+              setIsEditing(false);
+            }
+          }}
+          disabled={isSaving}
+          className="px-2 py-0.5 bg-white border-2 border-amber-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
+        />
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            handleCommit();
+          }}
+          disabled={isSaving}
+          title="Save Date (or press Enter)"
+          className="p-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer transition shadow-xs"
+        >
+          <Check className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setDateStr(getIsoDate(value));
+            setIsEditing(false);
+          }}
+          disabled={isSaving}
+          title="Cancel"
+          className="p-1 bg-stone-200 hover:bg-stone-300 text-stone-700 rounded cursor-pointer transition"
+        >
+          <X className="w-3 h-3" />
+        </button>
+        {isSaving && <Loader2 className="w-3 h-3 text-amber-700 animate-spin shrink-0" />}
+      </div>
+    );
+  }
+
+  if (isDisabled) {
+    return (
+      <div className="inline-flex items-center gap-1 font-mono font-bold text-stone-800">
+        <span>{formatMasterDisplayDate(value)}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsEditing(true);
+      }}
+      title="Click to edit due date"
+      className="group/inline inline-flex items-center gap-1 cursor-pointer hover:bg-amber-100/70 hover:text-amber-950 px-1.5 py-0.5 -mx-1.5 rounded-md transition border border-transparent hover:border-amber-300/80 font-mono font-bold text-stone-800"
+    >
+      <span>{formatMasterDisplayDate(value)}</span>
+      <CalendarDays className="w-2.5 h-2.5 text-stone-300 group-hover/inline:text-amber-700 opacity-0 group-hover/inline:opacity-100 transition shrink-0" />
+    </div>
+  );
+};
+
+// ==============================================================
+// MAIN COMPONENT
+// ==============================================================
+
+export const MasterData: React.FC = () => {
+  const { subtab } = useParams<{ subtab?: string }>();
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const { selectedBranchId } = useBranch();
+  const { canEdit, canDelete } = usePagePermission('master-data');
+  const queryClient = useQueryClient();
+
+  const { data: staffUsersData } = useQuery({
+    queryKey: ['staffUsersList', selectedBranchId],
+    queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
+    staleTime: 5 * 60 * 1000
+  });
+
+  const [masterSorts, setMasterSorts] = useState<Record<string, SortState | null>>({});
+  const toggleMasterSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
+    const cur = masterSorts[tableKey];
+    const nextDir: SortDirection = cur && cur.key === colKey
+      ? (cur.dir === 'asc' ? 'desc' : 'asc')
+      : defaultDir;
+
+    setMasterSorts((prev) => ({
+      ...prev,
+      [tableKey]: { key: colKey, dir: nextDir }
+    }));
+
+    if (tableKey === 'payments') {
+      if (colKey === 'paymentDate') {
+        setPaySortBy(nextDir === 'asc' ? 'date_asc' : 'date_desc');
+        setPayPage(1);
+      } else if (colKey === 'amount') {
+        setPaySortBy(nextDir === 'asc' ? 'amount_asc' : 'amount_desc');
+        setPayPage(1);
+      } else if (colKey === 'receiptNumber') {
+        setPaySortBy(nextDir === 'asc' ? 'receipt_asc' : 'receipt_desc');
+        setPayPage(1);
+      }
+    } else if (tableKey === 'cashTx') {
+      if (colKey === 'transactionDate') {
+        setTxSortBy(nextDir === 'asc' ? 'date_asc' : 'date_desc');
+        setTxPage(1);
+      } else if (colKey === 'amount') {
+        setTxSortBy(nextDir === 'asc' ? 'amount_asc' : 'amount_desc');
+        setTxPage(1);
+      } else if (colKey === 'vNo') {
+        setTxSortBy('vno_asc');
+        setTxPage(1);
+      }
+    }
+  };
+
+  const [activeTab, setActiveTab] = useState<MasterTab>(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      return pathToTab[subtab.toLowerCase()];
+    }
+    return 'GROUPS';
+  });
+
+  useEffect(() => {
+    if (subtab && pathToTab[subtab.toLowerCase()]) {
+      setActiveTab(pathToTab[subtab.toLowerCase()]);
+    } else if (!subtab) {
+      navigate('/master-data/groups', { replace: true });
+    }
+  }, [subtab, navigate]);
+
+  const handleTabChange = (tab: MasterTab) => {
+    setActiveTab(tab);
+    navigate(tabToPath[tab]);
+  };
+
+  // Overall Stats
+  const { data: statsData } = useQuery({
+    queryKey: ['masterDataStats', selectedBranchId],
+    queryFn: () => api.getMasterDataStats({ branchId: selectedBranchId })
+  });
+  const stats = statsData?.stats;
+
+  // ================= TAB 1: CUSTOMERS STATE =================
+  const [custSearch, setCustSearch] = useState('');
+  const debouncedCustSearch = useDebounce(custSearch, 300);
+  const [custArea, setCustArea] = useState('');
+  const [custPage, setCustPage] = useState(1);
+  const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
+  const [custForm, setCustForm] = useState<any>({});
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+
+  const { data: custData, isLoading: isCustLoading } = useQuery({
+    queryKey: ['masterCustomers', selectedBranchId, debouncedCustSearch, custArea, custPage],
+    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, search: debouncedCustSearch, area: custArea, page: custPage, limit: 50 }),
+    enabled: activeTab === 'CUSTOMERS'
+  });
+  const customers = custData?.customers || [];
+  const custPagination = custData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const { data: mergeCustData } = useQuery({
+    queryKey: ['masterCustomersAllMerge', selectedBranchId],
+    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, page: 1, limit: 5000 }),
+    enabled: isMergeModalOpen
+  });
+  const allMergeCustomers = mergeCustData?.customers || customers;
+
+  const updateCustMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterCustomer(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      if (editingCustomer) {
+        setEditingCustomer(null);
+        alert('Customer updated successfully in master database!');
+      }
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update customer')
+  });
+
+  const mergeCustMutation = useMutation({
+    mutationFn: (data: any) => api.mergeCustomers(data),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      setIsMergeModalOpen(false);
+      setMergeSourceId('');
+      setMergeTargetId('');
+      alert(res?.message || 'Customers merged successfully!');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to merge customers')
+  });
+
+  const autoDeduplicateMutation = useMutation({
+    mutationFn: () => api.autoDeduplicateCustomers(),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      alert(res?.message || 'Auto-deduplication complete!');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to run deduplication')
+  });
+
+  // ================= TAB 2: LOANS STATE =================
+  const [loanSearch, setLoanSearch] = useState('');
+  const debouncedLoanSearch = useDebounce(loanSearch, 300);
+  const [loanStatus, setLoanStatus] = useState('ALL');
+  const [loanRouteDay, setLoanRouteDay] = useState('ALL');
+  const [loanPage, setLoanPage] = useState(1);
+  const [editingLoan, setEditingLoan] = useState<any | null>(null);
+  const [loanForm, setLoanForm] = useState<any>({});
+
+  const { data: loansData, isLoading: isLoansLoading } = useQuery({
+    queryKey: ['masterLoans', selectedBranchId, debouncedLoanSearch, loanStatus, loanRouteDay, loanPage],
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, search: debouncedLoanSearch, status: loanStatus, routeDay: loanRouteDay, page: loanPage, limit: 50 }),
+    enabled: activeTab === 'LOANS'
+  });
+  const loans = loansData?.loans || [];
+  const loanPagination = loansData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const updateLoanMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterLoan(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      if (editingLoan) {
+        setEditingLoan(null);
+        alert('Loan updated successfully in master database!');
+      }
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update loan')
+  });
+
+  // ================= TAB 3: INSTALLMENTS & SCHEDULE EDITOR STATE =================
+  const [selectedLoanId, setSelectedLoanId] = useState<string>('');
+  const [instSearch, setInstSearch] = useState('');
+  const [instRouteFilter, setInstRouteFilter] = useState('ALL');
+  const [instGroupFilter, setInstGroupFilter] = useState('ALL');
+  const [editingInstallment, setEditingInstallment] = useState<any | null>(null);
+  const [instForm, setInstForm] = useState<any>({});
+
+  // Query ALL loans across the database for full selector access (all loans)
+  const { data: allLoansData, isLoading: isAllLoansLoading } = useQuery({
+    queryKey: ['masterAllLoans', selectedBranchId],
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all' }),
+    enabled: activeTab === 'INSTALLMENTS'
+  });
+  const allLoans: any[] = allLoansData?.loans || [];
+
+  const { data: instData, isLoading: isInstLoading } = useQuery({
+    queryKey: ['masterLoanInstallments', selectedLoanId],
+    queryFn: () => api.getMasterLoanInstallments(selectedLoanId),
+    enabled: !!selectedLoanId
+  });
+  const scheduleLoan = instData?.loan;
+  const installments = instData?.installments || [];
+  const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
+
+  const updateInstMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterInstallment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      if (editingInstallment) {
+        setEditingInstallment(null);
+        alert('Installment updated successfully!');
+      }
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update installment')
+  });
+
+  const updatePaymentMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterPayment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update payment')
+  });
+
+  const realignDatesMutation = useMutation({
+    mutationFn: (loanId: string) => api.realignLoanScheduleDates(loanId),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      alert(res?.message || 'Schedule dates realigned successfully!');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to realign schedule dates')
+  });
+
+  // ================= TAB 4: GROUPS STATE =================
+  const [grpSearch, setGrpSearch] = useState('');
+  const debouncedGrpSearch = useDebounce(grpSearch, 300);
+  const [grpDay, setGrpDay] = useState('ALL');
+  const [grpStaffFilter, setGrpStaffFilter] = useState('ALL');
+  const [grpStatusFilter, setGrpStatusFilter] = useState('ALL');
+  const [grpSortBy, setGrpSortBy] = useState<
+    | 'activeLoans_desc'
+    | 'activeLoans_asc'
+    | 'outstanding_desc'
+    | 'outstanding_asc'
+    | 'code_asc'
+    | 'code_desc'
+    | 'name_asc'
+    | 'name_desc'
+    | 'day_asc'
+    | 'day_desc'
+    | 'area_asc'
+    | 'area_desc'
+    | 'staff_asc'
+    | 'staff_desc'
+    | 'status_asc'
+    | 'status_desc'
+  >('activeLoans_desc');
+  const [editingGroup, setEditingGroup] = useState<any | null>(null);
+  const [grpForm, setGrpForm] = useState<any>({});
+
+  const { data: grpData, isLoading: isGrpLoading } = useQuery({
+    queryKey: ['masterGroups', selectedBranchId, debouncedGrpSearch, grpDay],
+    queryFn: () => api.getMasterGroups({ branchId: selectedBranchId, search: debouncedGrpSearch, collectionDay: grpDay }),
+    enabled: activeTab === 'GROUPS' || activeTab === 'INSTALLMENTS'
+  });
+  const groups: any[] = grpData?.groups || [];
+
+  const sortedGroups = React.useMemo(() => {
+    const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === grpStaffFilter);
+    const staffNames = new Set(
+      [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
+    );
+    const list = groups.filter((g: any) => {
+      if (grpStatusFilter !== 'ALL' && g.status !== grpStatusFilter) return false;
+      if (grpStaffFilter !== 'ALL') {
+        const gSid = String(g.staffId?._id || g.staffId || '');
+        const gSname = String(g.staffName || '').trim().toLowerCase();
+        if (gSid !== grpStaffFilter && !staffNames.has(gSname)) return false;
+      }
+      return true;
+    });
+    list.sort((a: any, b: any) => {
+      switch (grpSortBy) {
+        case 'activeLoans_desc':
+          return (b.activeLoans || 0) - (a.activeLoans || 0) || (b.totalOutstanding || 0) - (a.totalOutstanding || 0);
+        case 'activeLoans_asc':
+          return (a.activeLoans || 0) - (b.activeLoans || 0);
+        case 'outstanding_desc':
+          return (b.totalOutstanding || 0) - (a.totalOutstanding || 0);
+        case 'outstanding_asc':
+          return (a.totalOutstanding || 0) - (b.totalOutstanding || 0);
+        case 'code_asc':
+          return (a.groupCode || 0) - (b.groupCode || 0);
+        case 'code_desc':
+          return (b.groupCode || 0) - (a.groupCode || 0);
+        case 'name_asc':
+          return (a.name || '').localeCompare(b.name || '');
+        case 'name_desc':
+          return (b.name || '').localeCompare(a.name || '');
+        case 'day_asc': {
+          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
+          return (order[a.collectionDay] || 99) - (order[b.collectionDay] || 99);
+        }
+        case 'day_desc': {
+          const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
+          return (order[b.collectionDay] || 99) - (order[a.collectionDay] || 99);
+        }
+        case 'area_asc':
+          return (a.area || '').localeCompare(b.area || '');
+        case 'area_desc':
+          return (b.area || '').localeCompare(a.area || '');
+        case 'staff_asc':
+          return (a.staffName || '').localeCompare(b.staffName || '');
+        case 'staff_desc':
+          return (b.staffName || '').localeCompare(a.staffName || '');
+        case 'status_asc':
+          return (a.status || '').localeCompare(b.status || '');
+        case 'status_desc':
+          return (b.status || '').localeCompare(a.status || '');
+        default:
+          return 0;
+      }
+    });
+    return list;
+  }, [groups, grpSortBy, grpStatusFilter, grpStaffFilter, staffUsersData]);
+
+  const updateGroupMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterGroup(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      if (editingGroup) {
+        setEditingGroup(null);
+        alert('Group updated successfully!');
+      }
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update group')
+  });
+
+  // ================= TAB 5: PAYMENTS & RECEIPTS MASTER STATE =================
+  const [paySearch, setPaySearch] = useState('');
+  const debouncedPaySearch = useDebounce(paySearch, 300);
+  const [payMethod, setPayMethod] = useState('ALL');
+  const [payStatus, setPayStatus] = useState('ALL');
+  const [payStartDate, setPayStartDate] = useState('');
+  const [payEndDate, setPayEndDate] = useState('');
+  const [payPage, setPayPage] = useState(1);
+  const [payLimit, setPayLimit] = useState(50);
+  const [paySortBy, setPaySortBy] = useState<
+    'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'receipt_desc' | 'receipt_asc'
+  >('date_desc');
+
+  const { data: payData, isLoading: isPayLoading } = useQuery({
+    queryKey: [
+      'masterPayments',
+      selectedBranchId,
+      debouncedPaySearch,
+      payMethod,
+      payStatus,
+      payStartDate,
+      payEndDate,
+      payPage,
+      payLimit,
+      paySortBy
+    ],
+    queryFn: () =>
+      api.getMasterPayments({
+        branchId: selectedBranchId,
+        search: debouncedPaySearch,
+        paymentMethod: payMethod,
+        isReversed: payStatus === 'ALL' ? undefined : payStatus === 'REVERSED',
+        startDate: payStartDate || undefined,
+        endDate: payEndDate || undefined,
+        page: payPage,
+        limit: payLimit,
+        sortBy: paySortBy
+      }),
+    enabled: activeTab === 'PAYMENTS'
+  });
+  const paymentsList: any[] = payData?.payments || [];
+  const payPagination = payData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const updateMasterPaymentMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterPayment(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterPayments'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update payment receipt')
+  });
+
+  const deleteMasterPaymentMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMasterPayment(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterPayments'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      alert('Payment receipt successfully deleted, linked installment reverted, and ledger updated.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete payment receipt')
+  });
+
+  // ================= TAB 6: CASHBOOK TRANSACTIONS MASTER STATE =================
+  const [txSearch, setTxSearch] = useState('');
+  const debouncedTxSearch = useDebounce(txSearch, 300);
+  const [txType, setTxType] = useState('ALL');
+  const [txAccount, setTxAccount] = useState('ALL');
+  const [txEntityType, setTxEntityType] = useState('ALL');
+  const [txStartDate, setTxStartDate] = useState('');
+  const [txEndDate, setTxEndDate] = useState('');
+  const [txPage, setTxPage] = useState(1);
+  const [txLimit, setTxLimit] = useState(50);
+  const [txSortBy, setTxSortBy] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc' | 'vno_asc'>('date_desc');
+
+  const { data: txData, isLoading: isTxLoading } = useQuery({
+    queryKey: [
+      'masterCashTransactions',
+      selectedBranchId,
+      debouncedTxSearch,
+      txType,
+      txAccount,
+      txEntityType,
+      txStartDate,
+      txEndDate,
+      txPage,
+      txLimit,
+      txSortBy
+    ],
+    queryFn: () =>
+      api.getMasterCashTransactions({
+        branchId: selectedBranchId,
+        search: debouncedTxSearch,
+        type: txType,
+        accountType: txAccount,
+        relatedEntityType: txEntityType,
+        startDate: txStartDate || undefined,
+        endDate: txEndDate || undefined,
+        page: txPage,
+        limit: txLimit,
+        sortBy: txSortBy
+      }),
+    enabled: activeTab === 'CASH_TRANSACTIONS'
+  });
+  const cashTransactionsList: any[] = txData?.transactions || [];
+  const txPagination = txData?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
+
+  const updateMasterTxMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterCashTransaction(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+    },
+    onError: (err: any) => alert(err.message || 'Failed to update cashbook transaction')
+  });
+
+  const deleteMasterTxMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMasterCashTransaction(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      alert('Cashbook transaction voucher successfully deleted and daily ledger recalculated.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete cashbook transaction')
+  });
+
+  // Filtered loans for Tab 3 Schedule Selector
+  const filteredScheduleLoans = React.useMemo(() => {
+    return allLoans.filter((l: any) => {
+      if (instRouteFilter !== 'ALL' && l.collectionDay !== instRouteFilter) return false;
+      if (instGroupFilter !== 'ALL' && String(l.groupId?._id || l.groupId) !== instGroupFilter) return false;
+      if (instSearch.trim()) {
+        const s = instSearch.toLowerCase();
+        const matchCust = (l.customerName || l.customerId?.name || '').toLowerCase().includes(s);
+        const matchNum = (l.loanNumber || '').toLowerCase().includes(s);
+        const matchGrp = (l.groupId?.name || '').toLowerCase().includes(s);
+        const matchPhone = (l.customerPhone || l.customerId?.phone || '').includes(s);
+        return matchCust || matchNum || matchGrp || matchPhone;
+      }
+      return true;
+    });
+  }, [allLoans, instRouteFilter, instGroupFilter, instSearch]);
+
+  const handleOpenEditCust = (c: any) => {
+    setEditingCustomer(c);
+    setCustForm({
+      name: c.name || '',
+      phone: c.phone || '',
+      spouseName: c.spouseName || '',
+      nomineeName: c.nomineeName || '',
+      nomineeRelationship: c.nomineeRelationship || '',
+      nomineePhone: c.nomineePhone || '',
+      address: c.address || '',
+      area: c.area || '',
+      smartCardNumber: c.smartCardNumber || '',
+      aadharNumber: c.aadharNumber || '',
+      voterIdNumber: c.voterIdNumber || '',
+      panNumber: c.panNumber || '',
+      status: c.status || 'ACTIVE',
+      notes: c.notes || ''
+    });
+  };
+
+  const handleOpenEditLoan = (l: any) => {
+    setEditingLoan(l);
+    setLoanForm({
+      loanNumber: l.loanNumber || '',
+      principal: l.principal || 0,
+      interestAmount: l.interestAmount || 0,
+      docCharges: l.docCharges || 0,
+      savingsAmount: l.savingsAmount || 0,
+      totalPayable: l.totalPayable || 0,
+      totalPaid: l.totalPaid || 0,
+      outstandingTotal: l.outstandingTotal || 0,
+      tenureWeeks: l.tenureWeeks || 32,
+      cycle: l.cycle || 1,
+      status: l.status || 'ACTIVE',
+      collectionDay: l.collectionDay || 'MONDAY',
+      assignedStaffName: l.assignedStaffName || '',
+      notes: l.notes || ''
+    });
+  };
+
+  const handleOpenEditInst = (ins: any) => {
+    setEditingInstallment(ins);
+    const dStr = ins.dueDate ? getLocalDateString(ins.dueDate) : '';
+    const pStr = ins.paidDate ? getLocalDateString(ins.paidDate) : '';
+    setInstForm({
+      dueDate: dStr,
+      paidDate: pStr,
+      expectedAmount: ins.expectedAmount || 0,
+      allocatedPrincipal: ins.allocatedPrincipal || 0,
+      allocatedInterest: ins.allocatedInterest || 0,
+      allocatedSavings: ins.allocatedSavings || 0,
+      paidAmount: ins.paidAmount || 0,
+      balanceAmount: ins.balanceAmount || 0,
+      status: ins.status || 'PENDING',
+      remarks: ins.remarks || ''
+    });
+  };
+
+  const handleOpenEditGroup = (g: any) => {
+    setEditingGroup(g);
+    setGrpForm({
+      name: g.name || '',
+      groupCode: g.groupCode || 0,
+      collectionDay: g.collectionDay || 'MONDAY',
+      area: g.area || '',
+      assignedStaffName: g.assignedStaffName || g.staffName || '',
+      status: g.status === 'CLOSED' ? 'CLOSED' : 'LIVE',
+      notes: g.notes || ''
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-black text-stone-900 tracking-tight flex items-center gap-2.5">
+            <Database className="w-6 h-6 text-amber-700" />
+            <span>Master Database & Ledger Management</span>
+          </h2>
+          <p className="text-xs text-stone-500 font-medium mt-0.5">
+            Live administrative inspection, direct inline cell editing, customer consolidation, and installment schedule editor across the entire VIGO MFI database.
+          </p>
+        </div>
+
+        {/* Global Merge & Dedup Tools (Requires DELETE permission) */}
+        {canDelete && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => {
+                if (window.confirm('Run auto-deduplication to consolidate borrower profiles with matching phone numbers or identities into unified customer profiles? All loan cycles and repayment histories will be preserved.')) {
+                  autoDeduplicateMutation.mutate();
+                }
+              }}
+              disabled={autoDeduplicateMutation.isPending}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-bold border border-amber-300 shadow-2xs transition cursor-pointer disabled:opacity-50"
+              title="Automatically merge profiles with identical phone or credentials"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 text-amber-700 ${autoDeduplicateMutation.isPending ? 'animate-spin' : ''}`} />
+              <span>{autoDeduplicateMutation.isPending ? 'Consolidating...' : 'Auto-Consolidate Duplicates'}</span>
+            </button>
+
+            <button
+              onClick={() => setIsMergeModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#163322] hover:bg-black text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              title="Manually merge two customer accounts"
+            >
+              <GitMerge className="w-3.5 h-3.5 text-amber-400" />
+              <span>Manual Merge Tool</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Database KPI Overview */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center text-amber-800 shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Unique Borrowers</p>
+            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.customers?.total ?? 0}</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.customers?.active ?? 0} Active in Master Directory</p>
+          </div>
+        </div>
+
+        <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-700 shrink-0">
+            <HandCoins className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800">Total Loans</p>
+            <p className="text-xl font-black text-emerald-800 mt-0.5">{stats?.loans?.total ?? 0}</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.loans?.active ?? 0} Live • {stats?.loans?.closed ?? 0} Closed</p>
+          </div>
+        </div>
+
+        <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-700/15 flex items-center justify-center text-amber-900 shrink-0">
+            <FileSpreadsheet className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-amber-900">Total Contractual</p>
+            <p className="text-xl font-black text-amber-900 mt-0.5">₹{(stats?.loans?.totalContractual ?? 0).toLocaleString('en-IN')}</p>
+            <p className="text-[10px] text-stone-500 font-medium">₹{(stats?.loans?.totalPaid ?? 0).toLocaleString('en-IN')} Paid</p>
+          </div>
+        </div>
+
+        <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-stone-500/15 flex items-center justify-center text-stone-700 shrink-0">
+            <Layers className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Groups & Schedules</p>
+            <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.groups ?? 0} Groups</p>
+            <p className="text-[10px] text-stone-500 font-medium">{stats?.installments ?? 0} Weekly Installments</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Master Navigation Tabs */}
+      <div className="flex items-center gap-2 border-b border-[#cde0d3] pb-2 overflow-x-auto">
+        <button
+          onClick={() => handleTabChange('GROUPS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'GROUPS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>Groups ({stats?.groups ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('INSTALLMENTS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'INSTALLMENTS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <CalendarDays className="w-3.5 h-3.5" />
+          <span>Installments & Schedules Editor ({stats?.loans?.total ?? 0} Loans)</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('CUSTOMERS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'CUSTOMERS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          <span>Customers ({stats?.customers?.total ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('LOANS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'LOANS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <HandCoins className="w-3.5 h-3.5" />
+          <span>Loans ({stats?.loans?.total ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('PAYMENTS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'PAYMENTS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <Receipt className="w-3.5 h-3.5" />
+          <span>Payments & Receipts ({stats?.payments ?? 0})</span>
+        </button>
+
+        <button
+          onClick={() => handleTabChange('CASH_TRANSACTIONS')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'CASH_TRANSACTIONS'
+              ? 'bg-[#1f6337] text-white shadow-xs'
+              : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-[#edf5ef]'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Cashbook Transactions ({stats?.cashTransactions ?? 0})</span>
+        </button>
+      </div>
+
+      {/* Helpful Hint / Read-Only Warning */}
+      {!canEdit ? (
+        <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#2a1b11] dark:via-[#342215] dark:to-[#2a1b11] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-[#164b29] dark:text-amber-200 shadow-xs">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-500/25 border border-amber-400/40 dark:border-amber-600/40 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4 text-amber-800 dark:text-amber-400 shrink-0" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-200 dark:bg-amber-900/80 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700/60">
+                  Read-Only Inspection
+                </span>
+                <span className="font-bold text-xs text-[#164b29] dark:text-stone-100">
+                  Cross-Branch Inspection Active
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900/80 dark:text-amber-300/80 mt-0.5">
+                Viewing another branch as Branch Admin / Manager. All inline cell editing, data modifications, and record deletions are locked.
+              </p>
+            </div>
+          </div>
+          <span className="hidden sm:inline-block px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider bg-amber-500/20 dark:bg-amber-500/30 text-amber-950 dark:text-amber-200 border border-amber-400/40 shrink-0">
+            Locked
+          </span>
+        </div>
+      ) : (
+        <div className="bg-amber-50/80 dark:bg-[#251810] border border-amber-200/80 dark:border-[#244733] rounded-2xl p-3 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+            <span>
+              <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-amber-200/60 dark:bg-amber-900/60 rounded text-[10px] font-mono border border-amber-300/60 dark:border-amber-700/60">Enter</kbd> or click outside to save instantly.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 4: GROUPS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'GROUPS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#ffffff] p-3 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={grpSearch}
+                  onChange={(e) => setGrpSearch(e.target.value)}
+                  placeholder="Search group code #, name, area, or collector..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+
+              <ShowFilterBar
+                staffList={staffUsersData?.users || []}
+                staffValue={grpStaffFilter}
+                onStaffChange={setGrpStaffFilter}
+                statusValue={grpStatusFilter}
+                onStatusChange={setGrpStatusFilter}
+                statusOptions={[
+                  { value: 'ALL', label: 'All Statuses' },
+                  { value: 'LIVE', label: 'LIVE' },
+                  { value: 'CLOSED', label: 'CLOSED' }
+                ]}
+              />
+
+              <select
+                value={grpDay}
+                onChange={(e) => setGrpDay(e.target.value)}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Collection Days</option>
+                <option value="MONDAY">MONDAY Route</option>
+                <option value="TUESDAY">TUESDAY Route</option>
+                <option value="WEDNESDAY">WEDNESDAY Route</option>
+                <option value="THURSDAY">THURSDAY Route</option>
+                <option value="FRIDAY">FRIDAY Route</option>
+                <option value="SATURDAY">SATURDAY Route</option>
+                <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center">
+              Showing {sortedGroups.length} Groups
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                  <tr>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'code_asc' ? 'code_desc' : 'code_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Group Code"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Group #</span>
+                        {grpSortBy === 'code_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'code_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'name_asc' ? 'name_desc' : 'name_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Group Name"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Group Name</span>
+                        {grpSortBy === 'name_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'name_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'day_asc' ? 'day_desc' : 'day_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Route Day"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Route Day</span>
+                        {grpSortBy === 'day_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'day_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'area_asc' ? 'area_desc' : 'area_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Operational Area"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Operational Area</span>
+                        {grpSortBy === 'area_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'area_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'staff_asc' ? 'staff_desc' : 'staff_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Collector Officer"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Collector Officer</span>
+                        {grpSortBy === 'staff_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'staff_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'activeLoans_desc' ? 'activeLoans_asc' : 'activeLoans_desc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to toggle sort by Active Loans"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Active Loans</span>
+                        {grpSortBy === 'activeLoans_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'activeLoans_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'outstanding_desc' ? 'outstanding_asc' : 'outstanding_desc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to toggle sort by Outstanding Balance"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Total Outstanding</span>
+                        {grpSortBy === 'outstanding_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'outstanding_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th
+                      onClick={() => setGrpSortBy(s => s === 'status_asc' ? 'status_desc' : 'status_asc')}
+                      className="px-4 py-3 cursor-pointer hover:bg-[#cce0d1] select-none transition"
+                      title="Click to sort by Status"
+                    >
+                      <div className="flex items-center gap-1">
+                        <span>Status</span>
+                        {grpSortBy === 'status_asc' && <ArrowUp className="w-3 h-3 text-amber-800" />}
+                        {grpSortBy === 'status_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
+                      </div>
+                    </th>
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dcebe0]">
+                  {isGrpLoading ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        Loading master groups...
+                      </td>
+                    </tr>
+                  ) : sortedGroups.length > 0 ? (
+                    sortedGroups.map((g: any) => (
+                      <tr key={g._id} className="hover:bg-[#f2f8f4] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap">
+                          <InlineTextCell
+                            value={g.groupCode}
+                            type="number"
+                            prefix="#"
+                            nowrap={true}
+                            className="font-mono font-bold text-stone-900"
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { groupCode: parseInt(val) || g.groupCode }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-bold text-stone-900">
+                          <InlineTextCell
+                            value={g.name}
+                            className="font-bold text-stone-900"
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { name: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <InlineSelectCell
+                            value={g.collectionDay}
+                            options={[
+                              { label: 'MONDAY', value: 'MONDAY' },
+                              { label: 'TUESDAY', value: 'TUESDAY' },
+                              { label: 'WEDNESDAY', value: 'WEDNESDAY' },
+                              { label: 'THURSDAY', value: 'THURSDAY' },
+                              { label: 'FRIDAY', value: 'FRIDAY' },
+                              { label: 'SATURDAY', value: 'SATURDAY' },
+                              { label: 'SUNDAY', value: 'SUNDAY' },
+                              { label: 'MONTHLY', value: 'MONTHLY' }
+                            ]}
+                            badgeClassName={() =>
+                              'px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#1f6337] text-white border border-emerald-800/60 shadow-2xs'
+                            }
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { collectionDay: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-medium text-stone-700">
+                          <InlineTextCell
+                            value={g.area || ''}
+                            placeholder="Set area..."
+                            className="font-medium text-stone-700"
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { area: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-bold text-stone-800">
+                          <InlineTextCell
+                            value={g.assignedStaffName || g.staffName || ''}
+                            placeholder="Assign collector..."
+                            className="font-bold text-stone-800"
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { assignedStaffName: val, collectorName: val, staffName: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div>
+                            <span className={`inline-block font-black text-xs px-2 py-0.5 rounded-md ${
+                              (g.activeLoans || 0) > 0 ? 'bg-amber-100 text-amber-950 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-emerald-800/60' : 'text-stone-400'
+                            }`}>
+                              {g.activeLoans || 0} Active
+                            </span>
+                            <span className="block text-stone-400 dark:text-stone-400 text-[11px] mt-0.5">
+                              ({g.totalLoans || 0} total)
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono font-black text-rose-800">
+                          ₹{(g.totalOutstanding || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-4 py-3">
+                          <InlineSelectCell
+                            value={g.status === 'CLOSED' ? 'CLOSED' : 'LIVE'}
+                            options={[
+                              { label: 'LIVE', value: 'LIVE' },
+                              { label: 'CLOSED', value: 'CLOSED' }
+                            ]}
+                            badgeClassName={(v) =>
+                              v === 'LIVE'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-700 border border-stone-300'
+                            }
+                            onSave={async (val) => {
+                              await updateGroupMutation.mutateAsync({
+                                id: g._id,
+                                data: { status: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {canEdit ? (
+                            <button
+                              onClick={() => handleOpenEditGroup(g)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                              title="Open full edit modal"
+                            >
+                              <Edit3 className="w-3 h-3 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+                          ) : (
+                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        No groups found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 3: INSTALLMENTS & SCHEDULE EDITOR */}
+      {/* ============================================================== */}
+      {activeTab === 'INSTALLMENTS' && (
+        <div className="space-y-4">
+          {/* Loan Picker / Search */}
+          <div className="bg-[#ffffff] p-4 rounded-2xl border border-[#cde0d3] shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
+                  <CalendarDays className="w-4 h-4 text-amber-700" />
+                  <span>{scheduleLoan ? `${getInstallmentUnits(scheduleLoan).isMonthly ? 'Monthly' : 'Weekly'} Installment Schedule & Ledger Editor` : 'Installment Schedule & Ledger Editor'}</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Select ANY borrower across all loans in the database. Edit dates, dues, paid sums, and statuses inline with immediate live saving.
+                </p>
+              </div>
+
+              {/* Realignment tool */}
+              {canEdit && selectedLoanId && scheduleLoan && (
+                <button
+                  onClick={() => {
+                    const u = getInstallmentUnits(scheduleLoan);
+                    const cadenceDesc = u.isMonthly ? 'exact monthly schedule intervals starting from month 1' : 'exact 7-day intervals starting from week 1';
+                    if (window.confirm(`Re-align all ${installments.length} installment dates for loan ${scheduleLoan.loanNumber} based on its collection route (${scheduleLoan.collectionDay}) on ${cadenceDesc}? This will fix any ledger sheet typos or discrepancies.`)) {
+                      realignDatesMutation.mutate(selectedLoanId);
+                    }
+                  }}
+                  disabled={realignDatesMutation.isPending}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-bold border border-amber-300 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                  title={isMonthlyLoan(scheduleLoan) ? 'Align all monthly due dates cleanly' : 'Align all weekly dates on a strict 7-day cadence'}
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 text-amber-700 ${realignDatesMutation.isPending ? 'animate-spin' : ''}`} />
+                  <span>{realignDatesMutation.isPending ? 'Re-aligning Dates...' : (isMonthlyLoan(scheduleLoan) ? 'Auto-Align Monthly Dates' : 'Auto-Align Weekly Dates')}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Filters Row */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              <div className="relative">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={instSearch}
+                  onChange={(e) => setInstSearch(e.target.value)}
+                  placeholder="Filter by borrower name, loan #, or phone..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={instRouteFilter}
+                onChange={(e) => setInstRouteFilter(e.target.value)}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Route Days ({allLoans.length} Loans)</option>
+                <option value="MONDAY">MONDAY Route</option>
+                <option value="TUESDAY">TUESDAY Route</option>
+                <option value="WEDNESDAY">WEDNESDAY Route</option>
+                <option value="THURSDAY">THURSDAY Route</option>
+                <option value="FRIDAY">FRIDAY Route</option>
+                <option value="SATURDAY">SATURDAY Route</option>
+                <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
+              </select>
+
+              <select
+                value={instGroupFilter}
+                onChange={(e) => setInstGroupFilter(e.target.value)}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600 truncate"
+              >
+                <option value="ALL">All Groups ({groups.length} Groups)</option>
+                {groups.map((g: any) => (
+                  <option key={g._id} value={g._id}>
+                    #{g.groupCode} - {g.name} ({g.collectionDay})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Direct Loan Selector Dropdown */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-stone-600 flex items-center justify-between">
+                <span>Select Loan Account ({filteredScheduleLoans.length} available):</span>
+                {selectedLoanId && (
+                  <button
+                    onClick={() => setSelectedLoanId('')}
+                    className="text-amber-800 hover:underline text-[10px] cursor-pointer"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </label>
+              <select
+                value={selectedLoanId}
+                onChange={(e) => setSelectedLoanId(e.target.value)}
+                className="w-full px-3 py-2.5 bg-white border-2 border-amber-500/60 rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-700 shadow-xs"
+              >
+                <option value="">-- Click to choose borrower / loan account --</option>
+                {filteredScheduleLoans.map((l: any) => (
+                  <option key={l._id} value={l._id}>
+                    [{l.collectionDay} • GRP #{l.groupId?.groupCode || '?'}] {l.customerName || l.customerId?.name} — {l.loanNumber} (₹{l.principal?.toLocaleString('en-IN')} | Bal: ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}) [{l.status}]
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Quick Loan Selection Chips (Scrollable list of all matching loans) */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-h-28 overflow-y-auto flex-wrap border-t border-[#dcebe0] pt-2">
+              {isAllLoansLoading ? (
+                <span className="text-xs text-stone-400 py-1">Loading loans...</span>
+              ) : filteredScheduleLoans.length > 0 ? (
+                filteredScheduleLoans.map((l: any) => (
+                  <button
+                    key={l._id}
+                    onClick={() => setSelectedLoanId(l._id)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-bold transition cursor-pointer border flex items-center gap-1.5 ${
+                      selectedLoanId === l._id
+                        ? 'bg-[#1f6337] text-white border-emerald-800/60 shadow-xs ring-2 ring-amber-400/50'
+                        : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#edf5ef]'
+                    }`}
+                  >
+                    <span>{l.customerName || l.customerId?.name}</span>
+                    <span className="font-mono text-[10px] opacity-75">({l.loanNumber})</span>
+                    <span className={`text-[9px] px-1 py-0.2 rounded font-black ${
+                      (l.outstandingTotal || 0) > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <span className="text-xs text-stone-400 py-1">No loans matching current filter.</span>
+              )}
+            </div>
+          </div>
+
+          {/* Schedule Detail Table */}
+          {selectedLoanId ? (
+            scheduleLoan ? (
+              <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden space-y-3">
+                {/* Header Summary */}
+                <div className="p-4 bg-[#edf5ef] border-b border-[#cde0d3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-black text-stone-900 text-sm">
+                        {scheduleLoan.customerName || scheduleLoan.customerId?.name}
+                      </h4>
+                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-[#cde0d3]">
+                        {scheduleLoan.loanNumber}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 uppercase">
+                        {scheduleLoan.collectionDay} ROUTE
+                      </span>
+                    </div>
+                    <p className="text-xs text-stone-600 mt-0.5 font-medium">
+                      Group: {scheduleLoan.groupId?.name} &bull; Principal: ₹{scheduleLoan.principal?.toLocaleString('en-IN')} &bull; Tenure: {scheduleLoan.tenureWeeks} {getInstallmentUnits(scheduleLoan).plural}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-4 text-xs font-bold">
+                    <div>
+                      <span className="text-stone-500 text-[10px] uppercase block">Total Paid</span>
+                      <span className="text-emerald-700 font-mono text-sm">₹{scheduleLoan.totalPaid?.toLocaleString('en-IN')}</span>
+                    </div>
+                    <div>
+                      <span className="text-stone-500 text-[10px] uppercase block">Outstanding</span>
+                      <span className="text-rose-800 font-mono text-sm">₹{scheduleLoan.outstandingTotal?.toLocaleString('en-IN')}</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Installments Table with Direct Inline Editing */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#f5faf6] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#dcebe0]">
+                      <tr>
+                        <SortableTh label={`${getInstallmentUnits(scheduleLoan).singular} #`} sortKey="installmentNumber" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Due Date" sortKey="dueDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Collected Date" sortKey="paidDate" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Expected Due" sortKey="expectedAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Principal" sortKey="allocatedPrincipal" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Interest" sortKey="allocatedInterest" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Savings" sortKey="allocatedSavings" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Paid Amount" sortKey="paidAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Remaining Bal" sortKey="balanceAmount" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" defaultDir="desc" />
+                        <SortableTh label="Status" sortKey="status" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <SortableTh label="Remarks" sortKey="remarks" sortState={masterSorts.installments || null} onSort={(k, d) => toggleMasterSort('installments', k, d)} className="py-2.5" />
+                        <th className="px-4 py-2.5 text-right">{canEdit ? 'Actions' : ''}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#dcebe0]">
+                      {isInstLoading ? (
+                        <tr>
+                          <td colSpan={12} className="py-12 text-center text-stone-400 font-medium">
+                            Loading schedule installments...
+                          </td>
+                        </tr>
+                      ) : installments.length > 0 ? (
+                        sortRowsByKey(installments, masterSorts.installments || null, {
+                          installmentNumber: (i: any) => Number(i.installmentNumber || 0),
+                          dueDate: (i: any) => i.dueDate || '',
+                          paidDate: (i: any) => i.paidDate || '',
+                          expectedAmount: (i: any) => Number(i.expectedAmount || 0),
+                          allocatedPrincipal: (i: any) => Number(i.allocatedPrincipal || 0),
+                          allocatedInterest: (i: any) => Number(i.allocatedInterest || 0),
+                          allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
+                          paidAmount: (i: any) => Number(i.paidAmount || 0),
+                          balanceAmount: (i: any) => Number(i.balanceAmount || 0),
+                          status: (i: any) => i.status || '',
+                          remarks: (i: any) => i.remarks || ''
+                        }).map((ins: any) => {
+                          const hasMulti = Boolean(ins.payments && ins.payments.length > 1);
+                          // Default open: collapsedRows[ins._id] is undefined -> !collapsedRows[ins._id] is true
+                          const isExpanded = !collapsedRows[ins._id];
+
+                          return (
+                            <React.Fragment key={ins._id}>
+                              <tr className={`transition ${hasMulti ? 'bg-amber-50/20 hover:bg-amber-50/40' : 'hover:bg-[#edf5ef]'}`}>
+                                <td className="px-4 py-2.5 font-mono font-bold text-stone-900">
+                                  <div className="flex items-center gap-1.5">
+                                    {hasMulti && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setCollapsedRows(prev => ({ ...prev, [ins._id]: !prev[ins._id] }))}
+                                        className="p-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-950 transition cursor-pointer shadow-2xs"
+                                        title={isExpanded ? "Collapse collection breakdown" : "Expand collection breakdown"}
+                                      >
+                                        {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                                      </button>
+                                    )}
+                                    <span>{getInstallmentUnits(scheduleLoan).shortCode}{ins.installmentNumber}</span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <InlineDateCell
+                                    value={ins.dueDate}
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { dueDate: val }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  {hasMulti ? (
+                                    <div className="flex flex-col gap-0.5">
+                                      <div className="flex items-center gap-1">
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-200 text-amber-950 border border-amber-300">
+                                          {ins.payments.length} Collections
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setCollapsedRows(prev => ({ ...prev, [ins._id]: !prev[ins._id] }))}
+                                          className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
+                                        >
+                                          {isExpanded ? 'Hide' : 'Show'}
+                                        </button>
+                                      </div>
+                                      <span className="text-[10px] text-stone-500 font-medium">
+                                        Latest: {ins.paidDate ? new Date(ins.paidDate).toLocaleDateString('en-GB') : '-'}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <InlineDateCell
+                                      value={ins.paidDate}
+                                      onSave={async (val) => {
+                                        await updateInstMutation.mutateAsync({
+                                          id: ins._id,
+                                          data: { paidDate: val }
+                                        });
+                                      }}
+                                    />
+                                  )}
+                                </td>
+                                <td className="px-4 py-2.5 font-mono font-black text-stone-900">
+                                  <InlineTextCell
+                                    value={ins.expectedAmount}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono font-black text-stone-900"
+                                    onSave={async (val) => {
+                                      const exp = parseFloat(val) || 0;
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: {
+                                          expectedAmount: exp,
+                                          balanceAmount: Math.max(0, exp - (ins.paidAmount || 0))
+                                        }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 font-mono text-stone-600">
+                                  <InlineTextCell
+                                    value={ins.allocatedPrincipal || 0}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono text-stone-600"
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { allocatedPrincipal: parseFloat(val) || 0 }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 font-mono text-stone-600">
+                                  <InlineTextCell
+                                    value={ins.allocatedInterest || 0}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono text-stone-600"
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { allocatedInterest: parseFloat(val) || 0 }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 font-mono text-stone-600">
+                                  <InlineTextCell
+                                    value={ins.allocatedSavings || 0}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono text-stone-600"
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { allocatedSavings: parseFloat(val) || 0 }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 font-mono font-bold text-emerald-700">
+                                  <InlineTextCell
+                                    value={ins.paidAmount || 0}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono font-bold text-emerald-700"
+                                    onSave={async (val) => {
+                                      const paid = parseFloat(val) || 0;
+                                      const exp = ins.expectedAmount || 0;
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: {
+                                          paidAmount: paid,
+                                          balanceAmount: Math.max(0, exp - paid),
+                                          status: paid >= exp && exp > 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'PENDING'),
+                                          ...(paid === 0 ? { paidDate: '' } : {})
+                                        }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 font-mono font-bold text-rose-700">
+                                  <InlineTextCell
+                                    value={ins.balanceAmount || 0}
+                                    type="number"
+                                    prefix="₹"
+                                    className="font-mono font-bold text-rose-700"
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { balanceAmount: parseFloat(val) || 0 }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <InlineSelectCell
+                                    value={ins.status || 'PENDING'}
+                                    options={[
+                                      { label: 'PAID', value: 'PAID' },
+                                      { label: 'PENDING', value: 'PENDING' },
+                                      { label: 'OVERDUE', value: 'OVERDUE' },
+                                      { label: 'PARTIAL', value: 'PARTIAL' }
+                                    ]}
+                                    badgeClassName={(v) =>
+                                      v === 'PAID'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                        : v === 'OVERDUE'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300'
+                                        : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
+                                    }
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: val === 'PENDING'
+                                          ? {
+                                              status: 'PENDING',
+                                              paidDate: '',
+                                              paidAmount: 0,
+                                              balanceAmount: ins.expectedAmount || 0
+                                            }
+                                          : { status: val }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 min-w-[160px]">
+                                  <InlineTextCell
+                                    value={ins.remarks || ''}
+                                    placeholder="Add note..."
+                                    wrap={true}
+                                    className="font-medium text-stone-500 italic"
+                                    onSave={async (val) => {
+                                      await updateInstMutation.mutateAsync({
+                                        id: ins._id,
+                                        data: { remarks: val }
+                                      });
+                                    }}
+                                  />
+                                </td>
+                                <td className="px-4 py-2.5 text-right">
+                                  {canEdit ? (
+                                    <button
+                                      onClick={() => handleOpenEditInst(ins)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                                      title={`Open ${getInstallmentUnits(scheduleLoan).lowerSingular} edit modal`}
+                                    >
+                                      <Edit3 className="w-3 h-3 text-amber-700" />
+                                      <span>Edit</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                                  )}
+                                </td>
+                              </tr>
+
+                              {/* OPTION A: EXPANDABLE SUB-ROWS FOR MULTI-COLLECTION INSTALLMENTS (DEFAULT OPEN) */}
+                              {hasMulti && isExpanded && ins.payments.map((p: any, pIdx: number) => (
+                                <tr key={p._id || pIdx} className="bg-amber-50/40 hover:bg-amber-100/50 border-b border-amber-100 text-xs transition">
+                                  {/* Sub-row label with indentation */}
+                                  <td className="px-4 py-2 pl-9 font-mono font-bold text-[#164b29]">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <span className="text-amber-600 font-black text-sm">↳</span>
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-[10px] font-black text-amber-950">
+                                        Part {pIdx + 1}
+                                      </span>
+                                    </span>
+                                  </td>
+
+                                  {/* Scheduled Due Date */}
+                                  <td className="px-4 py-2 font-mono text-stone-400 text-[11px]">
+                                    {ins.dueDate ? new Date(ins.dueDate).toLocaleDateString('en-GB') : '-'}
+                                  </td>
+
+                                  {/* Collected Date: Live Editable Inline to Move Between Cashbook Days! */}
+                                  <td className="px-4 py-2">
+                                    <div className="flex items-center gap-1.5">
+                                      <InlineDateCell
+                                        value={p.paymentDate}
+                                        onSave={async (newDate) => {
+                                          await updatePaymentMutation.mutateAsync({
+                                            id: p._id,
+                                            data: { paymentDate: newDate }
+                                          });
+                                        }}
+                                      />
+                                      <span className="text-[9px] font-black uppercase tracking-wider bg-stone-100 text-stone-700 px-1 py-0.5 rounded border border-stone-200">
+                                        {p.paymentMethod || 'CASH'}
+                                      </span>
+                                    </div>
+                                  </td>
+
+                                  {/* Receipt Number */}
+                                  <td className="px-4 py-2 font-mono font-bold text-[#164b29] text-[11px]">
+                                    {p.receiptNumber}
+                                  </td>
+
+                                  {/* Principal portion */}
+                                  <td className="px-4 py-2 font-mono text-stone-600 text-[11px]">
+                                    ₹{p.principalPortion?.toLocaleString('en-IN') || 0}
+                                  </td>
+
+                                  {/* Interest portion */}
+                                  <td className="px-4 py-2 font-mono text-stone-600 text-[11px]">
+                                    ₹{p.interestPortion?.toLocaleString('en-IN') || 0}
+                                  </td>
+
+                                  {/* Savings portion */}
+                                  <td className="px-4 py-2 font-mono text-stone-600 text-[11px]">
+                                    ₹{p.savingsPortion?.toLocaleString('en-IN') || 0}
+                                  </td>
+
+                                  {/* Amount Collected in this Part */}
+                                  <td className="px-4 py-2 font-mono font-black text-emerald-800 text-xs">
+                                    ₹{p.amount?.toLocaleString('en-IN')}
+                                  </td>
+
+                                  {/* Sub-row has no separate remaining balance */}
+                                  <td className="px-4 py-2 font-mono text-stone-400 text-[11px]">
+                                    -
+                                  </td>
+
+                                  {/* Status badge */}
+                                  <td className="px-4 py-2">
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                      COLLECTED
+                                    </span>
+                                  </td>
+
+                                  {/* Remarks */}
+                                  <td className="px-4 py-2 text-[11px] text-stone-600 italic min-w-[160px] whitespace-normal break-words" title={p.remarks}>
+                                    {p.remarks || `Part ${pIdx + 1} collection`}
+                                  </td>
+
+                                  {/* Status / Sync pill */}
+                                  <td className="px-4 py-2 text-right">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                      <span>Cashbook Synced</span>
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </React.Fragment>
+                          );
+                        })
+                      ) : (
+                        <tr>
+                          <td colSpan={12} className="py-12 text-center text-stone-400 font-medium">
+                            No installments found for this loan.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-[#ffffff] p-12 text-center text-xs text-stone-400 font-medium rounded-2xl border border-[#cde0d3]">
+                Loading selected loan details...
+              </div>
+            )
+          ) : (
+            <div className="bg-[#ffffff] p-12 text-center text-stone-400 font-medium rounded-2xl border border-[#cde0d3] text-xs space-y-2">
+              <CalendarDays className="w-8 h-8 text-stone-300 mx-auto" />
+              <p className="font-bold text-stone-700 text-sm">Select a Loan Account Above</p>
+              <p>Click on any borrower chip or dropdown above to view and edit its entire repayment schedule.</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 1: CUSTOMERS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'CUSTOMERS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#ffffff] p-3 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-1">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={custSearch}
+                  onChange={(e) => { setCustSearch(e.target.value); setCustPage(1); }}
+                  placeholder="Search by customer name, phone, customer ID..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+              <div className="relative sm:w-48">
+                <MapPin className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={custArea}
+                  onChange={(e) => { setCustArea(e.target.value); setCustPage(1); }}
+                  placeholder="Filter area..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end sm:self-center">
+              Page {custPagination.page} of {custPagination.pages || 1} • Total {custPagination.total} Borrowers
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                  <tr>
+                    <SortableTh label="Customer ID" sortKey="customerId" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Borrower Name" sortKey="name" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Contact Number" sortKey="phone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Operational Area" sortKey="area" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Active Group" sortKey="group" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Loan Cycles" sortKey="cycles" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} defaultDir="desc" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dcebe0]">
+                  {isCustLoading ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        Loading master customers...
+                      </td>
+                    </tr>
+                  ) : customers.length > 0 ? (
+                    sortRowsByKey(customers, masterSorts.customers || null, {
+                      customerId: (c: any) => c.customerId || '',
+                      name: (c: any) => c.name || '',
+                      phone: (c: any) => c.phone || '',
+                      nomineePhone: (c: any) => c.nomineePhone || '',
+                      area: (c: any) => c.area || '',
+                      group: (c: any) => c.activeGroupId?.name || '',
+                      cycles: (c: any) => Number(c.loans?.length || 0),
+                      status: (c: any) => c.status || 'ACTIVE'
+                    }).map((c: any) => (
+                      <tr key={c._id} className="hover:bg-[#f2f8f4] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900">{c.customerId}</td>
+                        <td className="px-4 py-3 font-bold text-stone-900">
+                          <InlineTextCell
+                            value={c.name}
+                            className="font-bold text-stone-900"
+                            onSave={async (val) => {
+                              await updateCustMutation.mutateAsync({
+                                id: c._id,
+                                data: { name: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono text-stone-700">
+                          <InlineTextCell
+                            value={c.phone || ''}
+                            placeholder="Set phone..."
+                            className="font-mono text-stone-700"
+                            onSave={async (val) => {
+                              await updateCustMutation.mutateAsync({
+                                id: c._id,
+                                data: { phone: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono text-stone-500">
+                          <InlineTextCell
+                            value={c.nomineePhone || ''}
+                            placeholder="Set phone..."
+                            className="font-mono text-stone-500"
+                            onSave={async (val) => {
+                              await updateCustMutation.mutateAsync({
+                                id: c._id,
+                                data: { nomineePhone: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-medium text-stone-700">
+                          <InlineTextCell
+                            value={c.area || ''}
+                            placeholder="Set area..."
+                            className="font-medium text-stone-700"
+                            onSave={async (val) => {
+                              await updateCustMutation.mutateAsync({
+                                id: c._id,
+                                data: { area: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3">
+                          {c.activeGroupId ? (
+                            <div>
+                              <span className="font-bold text-stone-900 block">{c.activeGroupId.name}</span>
+                              <span className="text-[10px] text-amber-800 font-bold uppercase">{c.activeGroupId.collectionDay}</span>
+                            </div>
+                          ) : (
+                            <span className="text-stone-400 italic text-[11px]">Unassigned</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {c.loans?.length > 0 ? (
+                              c.loans.map((ln: any, idx: number) => (
+                                <button
+                                  key={idx}
+                                  onClick={() => {
+                                    setSelectedLoanId(ln._id);
+                                    handleTabChange('INSTALLMENTS');
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer transition hover:opacity-80 ${
+                                    ln.status === 'ACTIVE' || ln.status === 'OVERDUE' || ln.status === 'LIVE_OD' || ln.status === 'CLOSED_OD'
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      : 'bg-stone-100 text-stone-600 border border-stone-200'
+                                  }`}
+                                  title={`${ln.loanNumber} (Cycle ${ln.cycle || idx + 1}) - ₹${ln.principal?.toLocaleString()} (${ln.status}) - Click to open schedule`}
+                                >
+                                  C{ln.cycle || idx + 1}: ₹{(ln.principal / 1000)}k
+                                </button>
+                              ))
+                            ) : (
+                              <span className="text-stone-400 italic text-[10px]">No loans</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <InlineSelectCell
+                            value={c.status || 'ACTIVE'}
+                            options={[
+                              { label: 'ACTIVE', value: 'ACTIVE' },
+                              { label: 'INACTIVE', value: 'INACTIVE' },
+                              { label: 'BLOCKED', value: 'BLOCKED' }
+                            ]}
+                            badgeClassName={(v) =>
+                              v === 'ACTIVE'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-200'
+                            }
+                            onSave={async (val) => {
+                              await updateCustMutation.mutateAsync({
+                                id: c._id,
+                                data: { status: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {canEdit ? (
+                            <button
+                              onClick={() => handleOpenEditCust(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+                          ) : (
+                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        No customers found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#f2f8f4] border-t border-[#cde0d3] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {customers.length} of {custPagination.total} customers
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setCustPage(p => Math.max(1, p - 1))}
+                  disabled={custPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {custPage} / {custPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setCustPage(p => Math.min(custPagination.pages || 1, p + 1))}
+                  disabled={custPage >= (custPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 2: LOANS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'LOANS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#ffffff] p-3 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={loanSearch}
+                  onChange={(e) => { setLoanSearch(e.target.value); setLoanPage(1); }}
+                  placeholder="Search loan #, borrower name, phone, area..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={loanRouteDay}
+                onChange={(e) => { setLoanRouteDay(e.target.value); setLoanPage(1); }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Route Days</option>
+                <option value="MONDAY">MONDAY Route</option>
+                <option value="TUESDAY">TUESDAY Route</option>
+                <option value="WEDNESDAY">WEDNESDAY Route</option>
+                <option value="THURSDAY">THURSDAY Route</option>
+                <option value="FRIDAY">FRIDAY Route</option>
+                <option value="SATURDAY">SATURDAY Route</option>
+                <option value="SUNDAY">SUNDAY Route</option>
+                <option value="MONTHLY">MONTHLY Route</option>
+              </select>
+
+              <select
+                value={loanStatus}
+                onChange={(e) => { setLoanStatus(e.target.value); setLoanPage(1); }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="LIVE_OD">PENDING</option>
+                <option value="CLOSED_OD">OVERDUE</option>
+                <option value="BAD_DEBT">BAD_DEBT</option>
+                <option value="CLOSED">CLOSED</option>
+                <option value="SETTLED">SETTLED</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center">
+              Page {loanPagination.page} of {loanPagination.pages || 1} • Total {loanPagination.total} Loans
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                  <tr>
+                    <SortableTh label="Loan Account #" sortKey="loanNumber" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Borrower / Member" sortKey="customerName" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Principal Amount" sortKey="principal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Contractual Due" sortKey="totalPayable" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Paid Amount" sortKey="totalPaid" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Outstanding Balance" sortKey="outstandingTotal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dcebe0]">
+                  {isLoansLoading ? (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        Loading master loans...
+                      </td>
+                    </tr>
+                  ) : loans.length > 0 ? (
+                    sortRowsByKey(loans, masterSorts.loans || null, {
+                      loanNumber: (l: any) => l.loanNumber || '',
+                      customerName: (l: any) => l.customerName || l.customerId?.name || '',
+                      groupRoute: (l: any) => `${l.groupId?.name || ''} ${l.collectionDay || ''}`,
+                      principal: (l: any) => Number(l.principal || 0),
+                      totalPayable: (l: any) => Number(l.totalPayable || 0),
+                      totalPaid: (l: any) => Number(l.totalPaid || 0),
+                      outstandingTotal: (l: any) => Number(l.outstandingTotal || 0),
+                      status: (l: any) => l.status || ''
+                    }).map((l: any) => (
+                      <tr key={l._id} className="hover:bg-[#f2f8f4] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900">
+                          <div>
+                            <span>{l.loanNumber}</span>
+                            <span className="block text-[10px] text-amber-800 font-semibold">Cycle {l.cycle || 1}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="font-bold text-stone-900 block">{l.customerName || l.customerId?.name}</span>
+                          <span className="font-mono text-stone-500 text-[11px]">{l.customerPhone || l.customerId?.phone}</span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="font-bold text-stone-900 block">{l.groupId?.name || 'Group'}</span>
+                          <InlineSelectCell
+                            value={l.collectionDay}
+                            options={[
+                              { label: 'MONDAY', value: 'MONDAY' },
+                              { label: 'TUESDAY', value: 'TUESDAY' },
+                              { label: 'WEDNESDAY', value: 'WEDNESDAY' },
+                              { label: 'THURSDAY', value: 'THURSDAY' },
+                              { label: 'FRIDAY', value: 'FRIDAY' },
+                              { label: 'SATURDAY', value: 'SATURDAY' },
+                              { label: 'SUNDAY', value: 'SUNDAY' },
+                              { label: 'MONTHLY', value: 'MONTHLY' }
+                            ]}
+                            badgeClassName={() => 'text-[10px] font-bold text-amber-900 uppercase'}
+                            onSave={async (val) => {
+                              await updateLoanMutation.mutateAsync({
+                                id: l._id,
+                                data: { collectionDay: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900">
+                          <InlineTextCell
+                            value={l.principal}
+                            type="number"
+                            prefix="₹"
+                            className="font-mono font-bold text-stone-900"
+                            onSave={async (val) => {
+                              await updateLoanMutation.mutateAsync({
+                                id: l._id,
+                                data: { principal: parseFloat(val) || 0 }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono text-stone-700">
+                          <InlineTextCell
+                            value={l.totalPayable}
+                            type="number"
+                            prefix="₹"
+                            className="font-mono text-stone-700"
+                            onSave={async (val) => {
+                              const tp = parseFloat(val) || 0;
+                              await updateLoanMutation.mutateAsync({
+                                id: l._id,
+                                data: {
+                                  totalPayable: tp,
+                                  outstandingTotal: Math.max(0, tp - (l.totalPaid || 0))
+                                }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono font-bold text-emerald-700">₹{l.totalPaid?.toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3 font-mono font-black text-rose-800">₹{l.outstandingTotal?.toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3">
+                          <InlineSelectCell
+                            value={l.status || 'ACTIVE'}
+                            options={[
+                              { label: 'ACTIVE', value: 'ACTIVE' },
+                              { label: 'PENDING', value: 'LIVE_OD' },
+                              { label: 'OVERDUE', value: 'CLOSED_OD' },
+                              { label: 'BAD_DEBT', value: 'BAD_DEBT' },
+                              { label: 'CLOSED', value: 'CLOSED' },
+                              { label: 'SETTLED', value: 'SETTLED' }
+                            ]}
+                            badgeClassName={(v) =>
+                              v === 'ACTIVE'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : v === 'CLOSED_OD'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300'
+                                : v === 'LIVE_OD'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
+                                : v === 'BAD_DEBT'
+                                ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300'
+                                : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-stone-100 text-stone-600 border border-stone-300'
+                            }
+                            onSave={async (val) => {
+                              await updateLoanMutation.mutateAsync({
+                                id: l._id,
+                                data: { status: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => {
+                                setSelectedLoanId(l._id);
+                                handleTabChange('INSTALLMENTS');
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-xs border border-[#cde0d3] transition cursor-pointer"
+                              title={`Inspect ${getInstallmentUnits(l).lowerPlural} schedule`}
+                            >
+                              <CalendarDays className="w-3 h-3 text-amber-700" />
+                              <span>Schedule</span>
+                            </button>
+
+                            {canEdit ? (
+                              <button
+                                onClick={() => handleOpenEditLoan(l)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                                title="Edit all fields of loan"
+                              >
+                                <Edit3 className="w-3 h-3 text-amber-700" />
+                                <span>Edit</span>
+                              </button>
+                            ) : (
+                              <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
+                        No loans found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#f2f8f4] border-t border-[#cde0d3] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {loans.length} of {loanPagination.total} loans
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setLoanPage(p => Math.max(1, p - 1))}
+                  disabled={loanPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {loanPage} / {loanPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setLoanPage(p => Math.min(loanPagination.pages || 1, p + 1))}
+                  disabled={loanPage >= (loanPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 5: PAYMENTS & RECEIPTS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'PAYMENTS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#ffffff] p-3 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 flex-wrap">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={paySearch}
+                  onChange={(e) => {
+                    setPaySearch(e.target.value);
+                    setPayPage(1);
+                  }}
+                  placeholder="Search receipt #, borrower name, phone, loan #, or group..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={payMethod}
+                onChange={(e) => {
+                  setPayMethod(e.target.value);
+                  setPayPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Payment Modes</option>
+                <option value="CASH">CASH Receipts</option>
+                <option value="UPI">UPI Digital</option>
+                <option value="BANK_TRANSFER">Bank Transfer</option>
+                <option value="CHEQUE">Cheque</option>
+              </select>
+
+              <select
+                value={payStatus}
+                onChange={(e) => {
+                  setPayStatus(e.target.value);
+                  setPayPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Status</option>
+                <option value="COMPLETED">Recorded Receipts</option>
+                <option value="REVERSED">Reversed / Voided</option>
+              </select>
+
+              {/* Date Filter */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#cde0d3] rounded-xl px-2 py-1">
+                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <input
+                  type="date"
+                  value={payStartDate}
+                  onChange={(e) => { setPayStartDate(e.target.value); setPayPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="Start Date"
+                />
+                <span className="text-stone-400 text-xs">to</span>
+                <input
+                  type="date"
+                  value={payEndDate}
+                  onChange={(e) => { setPayEndDate(e.target.value); setPayPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="End Date"
+                />
+                {(payStartDate || payEndDate) && (
+                  <button
+                    onClick={() => { setPayStartDate(''); setPayEndDate(''); setPayPage(1); }}
+                    className="p-0.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Page Limit */}
+              <select
+                value={payLimit}
+                onChange={(e) => { setPayLimit(Number(e.target.value)); setPayPage(1); }}
+                className="px-2.5 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center shrink-0">
+              Showing {paymentsList.length} of {payPagination.total} Receipts
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                  <tr>
+                    <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap shrink-0 min-w-[170px]" />
+                    <SortableTh label="Payment Date" sortKey="paymentDate" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" defaultDir="desc" />
+                    <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[150px]" />
+                    <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[140px]" />
+                    <SortableTh label="Loan Account" sortKey="loanNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Mode" sortKey="paymentMethod" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Amount (₹)" sortKey="amount" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} align="right" className="whitespace-nowrap shrink-0 min-w-[90px]" defaultDir="desc" />
+                    <SortableTh label="Collector" sortKey="collector" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[120px]" />
+                    <SortableTh label="Remarks / Purpose" sortKey="remarks" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[200px]" />
+                    <SortableTh label="Status" sortKey="status" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
+                    <th className="px-4 py-3 text-right whitespace-nowrap">{canDelete ? 'Delete' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dcebe0]">
+                  {isPayLoading ? (
+                    <tr>
+                      <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
+                        Loading master payment receipts...
+                      </td>
+                    </tr>
+                  ) : paymentsList.length > 0 ? (
+                    sortRowsByKey(paymentsList, masterSorts.payments || null, {
+                      receiptNumber: (p: any) => p.receiptNumber || '',
+                      paymentDate: (p: any) => p.paymentDate || '',
+                      customerName: (p: any) => p.customerId?.name || p.customerName || '',
+                      groupRoute: (p: any) => p.groupId?.name || '',
+                      loanNumber: (p: any) => p.loanId?.loanNumber || '',
+                      paymentMethod: (p: any) => p.paymentMethod || 'CASH',
+                      amount: (p: any) => Number(p.amount || 0),
+                      collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Manager',
+                      remarks: (p: any) => p.remarks || p.referenceNo || '',
+                      status: (p: any) => (p.isReversed ? 'REVERSED' : 'RECORDED')
+                    }).map((p: any) => (
+                      <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap shrink-0 min-w-[170px]">
+                          <InlineTextCell
+                            value={p.receiptNumber}
+                            nowrap={true}
+                            className="font-mono font-bold text-[#164b29] whitespace-nowrap shrink-0"
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { receiptNumber: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineDateCell
+                            value={p.paymentDate}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { paymentDate: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[150px]">
+                          <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Borrower'}</div>
+                          <div className="text-[10px] text-stone-500 font-mono whitespace-normal break-words mt-0.5">
+                            {p.customerId?.phone || p.customerPhone || '-'}
+                            {p.customerId?.customerId ? ` • ${p.customerId.customerId}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 min-w-[140px]">
+                          <div className="font-semibold text-stone-800 whitespace-normal break-words leading-tight">{p.groupId?.name || '-'}</div>
+                          <span className="text-[10px] font-bold text-stone-500 uppercase tracking-tight block mt-0.5">
+                            {p.groupId?.collectionDay || p.collectionDay || '-'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="font-mono font-semibold text-stone-800">{p.loanId?.loanNumber || '-'}</span>
+                          {p.loanId?.principal ? (
+                            <p className="text-[10px] text-stone-500">₹{p.loanId.principal.toLocaleString('en-IN')}</p>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={p.paymentMethod || 'CASH'}
+                            options={[
+                              { label: 'CASH', value: 'CASH' },
+                              { label: 'UPI', value: 'UPI' },
+                              { label: 'BANK_TRANSFER', value: 'BANK_TRANSFER' },
+                              { label: 'CHEQUE', value: 'CHEQUE' }
+                            ]}
+                            badgeClassName={(val) => {
+                              if (val === 'CASH') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
+                              if (val === 'UPI') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-300';
+                              if (val === 'BANK_TRANSFER') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300';
+                              return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300';
+                            }}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { paymentMethod: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-black text-stone-900 whitespace-nowrap shrink-0 min-w-[90px]">
+                          <InlineTextCell
+                            value={p.amount}
+                            type="number"
+                            prefix="₹"
+                            className="font-mono font-black text-stone-900 whitespace-nowrap justify-end"
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { amount: parseFloat(val) || 0 }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[120px]">
+                          <span className="text-stone-700 font-medium whitespace-normal break-words leading-snug">
+                            {p.collectorId?.name || p.collectorName || 'Branch Manager'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 min-w-[200px]">
+                          <InlineTextCell
+                            value={p.remarks || p.referenceNo || ''}
+                            placeholder="Add remarks..."
+                            wrap={true}
+                            className="text-stone-600 leading-relaxed font-normal whitespace-normal break-words"
+                            title={p.remarks || p.referenceNo || 'Add remarks...'}
+                            onSave={async (val) => {
+                              await updateMasterPaymentMutation.mutateAsync({
+                                id: p._id,
+                                data: { remarks: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {p.isReversed ? (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+                              REVERSED
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                              RECORDED
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(p.branchId) || selectedBranchId).canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Are you sure you want to permanently delete payment receipt ${p.receiptNumber} of ₹${(p.amount || 0).toLocaleString('en-IN')}? This will automatically revert the loan installment's paid amount and remove it from daily cashbook ledger.`)) {
+                                  deleteMasterPaymentMutation.mutate(p._id);
+                                }
+                              }}
+                              disabled={deleteMasterPaymentMutation.isPending}
+                              title="Delete receipt and revert installment"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
+                        No payment receipts found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#f2f8f4] border-t border-[#cde0d3] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {paymentsList.length} of {payPagination.total} receipts
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setPayPage(p => Math.max(1, p - 1))}
+                  disabled={payPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {payPage} / {payPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setPayPage(p => Math.min(payPagination.pages || 1, p + 1))}
+                  disabled={payPage >= (payPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 6: CASHBOOK TRANSACTIONS MASTER */}
+      {/* ============================================================== */}
+      {activeTab === 'CASH_TRANSACTIONS' && (
+        <div className="space-y-4">
+          {/* Controls Bar */}
+          <div className="bg-[#ffffff] p-3 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-1 flex-wrap">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={txSearch}
+                  onChange={(e) => {
+                    setTxSearch(e.target.value);
+                    setTxPage(1);
+                  }}
+                  placeholder="Search voucher / ref #, category, narration, or entity..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+                />
+              </div>
+
+              <select
+                value={txType}
+                onChange={(e) => {
+                  setTxType(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Flows (Credits & Debits)</option>
+                <option value="CREDIT">CREDIT (Inflow / Receipts)</option>
+                <option value="DEBIT">DEBIT (Outflow / Payments)</option>
+              </select>
+
+              <select
+                value={txAccount}
+                onChange={(e) => {
+                  setTxAccount(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Accounts (Cash & Bank)</option>
+                <option value="CASH">CASH (Physical Vault Safe)</option>
+                <option value="BANK">BANK (Savings / Current)</option>
+              </select>
+
+              <select
+                value={txEntityType}
+                onChange={(e) => {
+                  setTxEntityType(e.target.value);
+                  setTxPage(1);
+                }}
+                className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="ALL">All Transaction Categories</option>
+                <option value="COLLECTION">COLLECTION</option>
+                <option value="DISBURSEMENT">DISBURSEMENT</option>
+                <option value="EXPENSE">EXPENSE</option>
+                <option value="PARTNER_CONTRIBUTION">PARTNER_CONTRIBUTION</option>
+                <option value="PARTNER_DRAWING">PARTNER_DRAWING</option>
+                <option value="TRANSFER">TRANSFER</option>
+                <option value="OTHER">OTHER</option>
+              </select>
+
+              {/* Date Filter */}
+              <div className="flex items-center gap-1.5 bg-white border border-[#cde0d3] rounded-xl px-2 py-1">
+                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <input
+                  type="date"
+                  value={txStartDate}
+                  onChange={(e) => { setTxStartDate(e.target.value); setTxPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="Start Date"
+                />
+                <span className="text-stone-400 text-xs">to</span>
+                <input
+                  type="date"
+                  value={txEndDate}
+                  onChange={(e) => { setTxEndDate(e.target.value); setTxPage(1); }}
+                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  title="End Date"
+                />
+                {(txStartDate || txEndDate) && (
+                  <button
+                    onClick={() => { setTxStartDate(''); setTxEndDate(''); setTxPage(1); }}
+                    className="p-0.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {/* Page Limit */}
+              <select
+                value={txLimit}
+                onChange={(e) => { setTxLimit(Number(e.target.value)); setTxPage(1); }}
+                className="px-2.5 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={250}>250 / page</option>
+              </select>
+            </div>
+
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center shrink-0">
+              Showing {cashTransactionsList.length} of {txPagination.total} Vouchers
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                  <tr>
+                    <SortableTh label="Voucher / Ref #" sortKey="vNo" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap shrink-0 min-w-[170px]" />
+                    <SortableTh label="Transaction Date" sortKey="transactionDate" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" defaultDir="desc" />
+                    <SortableTh label="Flow / Direction" sortKey="type" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Account" sortKey="accountType" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <SortableTh label="Category" sortKey="category" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[140px]" />
+                    <SortableTh label="Description / Narration" sortKey="description" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[220px]" />
+                    <SortableTh label="Amount (₹)" sortKey="amount" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} align="right" className="whitespace-nowrap shrink-0 min-w-[90px]" defaultDir="desc" />
+                    <SortableTh label="Branch" sortKey="branch" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="min-w-[120px]" />
+                    <SortableTh label="Entity Type" sortKey="entityType" sortState={masterSorts.cashTx || null} onSort={(k, d) => toggleMasterSort('cashTx', k, d)} className="whitespace-nowrap" />
+                    <th className="px-4 py-3 text-right whitespace-nowrap">{canDelete ? 'Delete' : ''}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dcebe0]">
+                  {isTxLoading ? (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-stone-400 font-medium">
+                        Loading cashbook journal transactions...
+                      </td>
+                    </tr>
+                  ) : cashTransactionsList.length > 0 ? (
+                    sortRowsByKey(cashTransactionsList, masterSorts.cashTx || null, {
+                      vNo: (tx: any) => tx.vNo || '',
+                      transactionDate: (tx: any) => tx.transactionDate || '',
+                      type: (tx: any) => tx.type || '',
+                      accountType: (tx: any) => tx.accountType || '',
+                      category: (tx: any) => tx.category || '',
+                      description: (tx: any) => tx.description || '',
+                      amount: (tx: any) => Number(tx.amount || 0),
+                      branch: (tx: any) => tx.branchId?.name || tx.branchName || '',
+                      entityType: (tx: any) => tx.relatedEntityType || ''
+                    }).map((tx: any) => (
+                      <tr key={tx._id} className="hover:bg-[#f2f8f4] transition">
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap shrink-0 min-w-[170px]">
+                          <InlineTextCell
+                            value={tx.vNo || '-'}
+                            nowrap={true}
+                            className="font-mono font-bold text-[#164b29] whitespace-nowrap shrink-0"
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { vNo: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineDateCell
+                            value={tx.transactionDate}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { transactionDate: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={tx.type}
+                            options={[
+                              { label: 'CREDIT (Inflow)', value: 'CREDIT' },
+                              { label: 'DEBIT (Outflow)', value: 'DEBIT' }
+                            ]}
+                            badgeClassName={(val) =>
+                              val === 'CREDIT'
+                                ? 'px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'px-2 py-0.5 rounded-lg text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300'
+                            }
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { type: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <InlineSelectCell
+                            value={tx.accountType || 'CASH'}
+                            options={[
+                              { label: 'CASH (Safe)', value: 'CASH' },
+                              { label: 'BANK (Account)', value: 'BANK' }
+                            ]}
+                            badgeClassName={(val) =>
+                              val === 'CASH'
+                                ? 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
+                                : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-300'
+                            }
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { accountType: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[140px]">
+                          <InlineTextCell
+                            value={tx.category || '-'}
+                            wrap={true}
+                            className="font-bold text-stone-900 leading-snug whitespace-normal break-words"
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { category: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[220px]">
+                          <InlineTextCell
+                            value={tx.description || '-'}
+                            wrap={true}
+                            className="text-stone-700 leading-relaxed font-normal whitespace-normal break-words"
+                            title={tx.description || 'Click to edit narration'}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { description: val }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-black whitespace-nowrap shrink-0 min-w-[90px]">
+                          <InlineTextCell
+                            value={tx.amount}
+                            type="number"
+                            prefix="₹"
+                            className={`font-mono font-black whitespace-nowrap justify-end ${tx.type === 'CREDIT' ? 'text-emerald-700' : 'text-rose-700'}`}
+                            onSave={async (val) => {
+                              await updateMasterTxMutation.mutateAsync({
+                                id: tx._id,
+                                data: { amount: parseFloat(val) || 0 }
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="px-4 py-3 min-w-[120px]">
+                          <span className="text-stone-600 font-medium whitespace-normal break-words leading-snug">
+                            {tx.branchId?.name ? `${tx.branchId.name} (${tx.branchId.code || ''})` : '-'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-stone-100 text-stone-700 border border-stone-200">
+                            {tx.relatedEntityType || 'GENERAL'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(tx.branchId) || selectedBranchId).canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Are you sure you want to permanently delete cash transaction voucher ${tx.vNo || 'entry'} of ₹${(tx.amount || 0).toLocaleString('en-IN')}? This will remove it from the double-entry daily ledger.`)) {
+                                  deleteMasterTxMutation.mutate(tx._id);
+                                }
+                              }}
+                              disabled={deleteMasterTxMutation.isPending}
+                              title="Delete voucher from cashbook ledger"
+                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-stone-400 font-medium">
+                        No cashbook transactions found matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="px-4 py-3 bg-[#f2f8f4] border-t border-[#cde0d3] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {cashTransactionsList.length} of {txPagination.total} vouchers
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setTxPage(p => Math.max(1, p - 1))}
+                  disabled={txPage <= 1}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {txPage} / {txPagination.pages || 1}
+                </span>
+                <button
+                  onClick={() => setTxPage(p => Math.min(txPagination.pages || 1, p + 1))}
+                  disabled={txPage >= (txPagination.pages || 1)}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* EDIT CUSTOMER MODAL */}
+      {/* ============================================================== */}
+      {editingCustomer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit Borrower: {editingCustomer.name}</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Update customer contact information, operational area, and permanent identity credentials.
+                </p>
+              </div>
+              <button onClick={() => setEditingCustomer(null)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateCustMutation.mutate({ id: editingCustomer._id, data: custForm });
+              }}
+              className="space-y-3.5"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={custForm.name || ''}
+                    onChange={(e) => setCustForm({ ...custForm, name: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Primary Mobile Phone</label>
+                  <input
+                    type="text"
+                    value={custForm.phone || ''}
+                    onChange={(e) => setCustForm({ ...custForm, phone: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Nominee Contact Phone</label>
+                  <input
+                    type="text"
+                    value={custForm.nomineePhone || ''}
+                    onChange={(e) => setCustForm({ ...custForm, nomineePhone: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Nominee Full Name</label>
+                  <input
+                    type="text"
+                    value={custForm.nomineeName || ''}
+                    onChange={(e) => setCustForm({ ...custForm, nomineeName: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Operational Area</label>
+                  <input
+                    type="text"
+                    value={custForm.area || ''}
+                    onChange={(e) => setCustForm({ ...custForm, area: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Account Status</label>
+                  <select
+                    value={custForm.status || 'ACTIVE'}
+                    onChange={(e) => setCustForm({ ...custForm, status: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                  >
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="INACTIVE">INACTIVE</option>
+                    <option value="BLOCKED">BLOCKED</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-bold text-stone-800">Residential Address</label>
+                <input
+                  type="text"
+                  value={custForm.address || ''}
+                  onChange={(e) => setCustForm({ ...custForm, address: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#dcebe0]">
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Smart Card #</label>
+                  <input
+                    type="text"
+                    value={custForm.smartCardNumber || ''}
+                    onChange={(e) => setCustForm({ ...custForm, smartCardNumber: e.target.value })}
+                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Aadhaar #</label>
+                  <input
+                    type="text"
+                    value={custForm.aadharNumber || ''}
+                    onChange={(e) => setCustForm({ ...custForm, aadharNumber: e.target.value })}
+                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Voter ID #</label>
+                  <input
+                    type="text"
+                    value={custForm.voterIdNumber || ''}
+                    onChange={(e) => setCustForm({ ...custForm, voterIdNumber: e.target.value })}
+                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">PAN #</label>
+                  <input
+                    type="text"
+                    value={custForm.panNumber || ''}
+                    onChange={(e) => setCustForm({ ...custForm, panNumber: e.target.value })}
+                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setEditingCustomer(null)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateCustMutation.isPending}
+                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {updateCustMutation.isPending ? 'Saving...' : 'Save Customer Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* EDIT LOAN MODAL */}
+      {/* ============================================================== */}
+      {editingLoan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-[#ffffff] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit Loan: {editingLoan.loanNumber}</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Update contractual terms, principal, interest, paid sums, status, and route scheduling.
+                </p>
+              </div>
+              <button onClick={() => setEditingLoan(null)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateLoanMutation.mutate({ id: editingLoan._id, data: loanForm });
+              }}
+              className="space-y-3.5"
+            >
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Loan Account # *</label>
+                  <input
+                    type="text"
+                    required
+                    value={loanForm.loanNumber || ''}
+                    onChange={(e) => setLoanForm({ ...loanForm, loanNumber: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Loan Status *</label>
+                  <select
+                    value={loanForm.status || 'ACTIVE'}
+                    onChange={(e) => setLoanForm({ ...loanForm, status: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  >
+                    <option value="ACTIVE">ACTIVE</option>
+                    <option value="LIVE_OD">PENDING</option>
+                    <option value="CLOSED_OD">OVERDUE</option>
+                    <option value="BAD_DEBT">BAD_DEBT</option>
+                    <option value="CLOSED">CLOSED</option>
+                    <option value="SETTLED">SETTLED</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Route Day *</label>
+                  <select
+                    value={loanForm.collectionDay || 'MONDAY'}
+                    onChange={(e) => setLoanForm({ ...loanForm, collectionDay: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  >
+                    <option value="MONDAY">MONDAY</option>
+                    <option value="TUESDAY">TUESDAY</option>
+                    <option value="WEDNESDAY">WEDNESDAY</option>
+                    <option value="THURSDAY">THURSDAY</option>
+                    <option value="FRIDAY">FRIDAY</option>
+                    <option value="SATURDAY">SATURDAY</option>
+                    <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Principal (₹) *</label>
+                  <input
+                    type="number"
+                    required
+                    value={loanForm.principal || 0}
+                    onChange={(e) => {
+                      const p = parseFloat(e.target.value) || 0;
+                      setLoanForm({ ...loanForm, principal: p });
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Interest (₹) *</label>
+                  <input
+                    type="number"
+                    value={loanForm.interestAmount || 0}
+                    onChange={(e) => setLoanForm({ ...loanForm, interestAmount: parseFloat(e.target.value) || 0 })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Total Payable (₹) *</label>
+                  <input
+                    type="number"
+                    value={loanForm.totalPayable || 0}
+                    onChange={(e) => {
+                      const tp = parseFloat(e.target.value) || 0;
+                      setLoanForm({
+                        ...loanForm,
+                        totalPayable: tp,
+                        outstandingTotal: Math.max(0, tp - (loanForm.totalPaid || 0))
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-[#164b29]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Total Paid (₹)</label>
+                  <input
+                    type="number"
+                    value={loanForm.totalPaid || 0}
+                    onChange={(e) => {
+                      const paid = parseFloat(e.target.value) || 0;
+                      setLoanForm({
+                        ...loanForm,
+                        totalPaid: paid,
+                        outstandingTotal: Math.max(0, (loanForm.totalPayable || 0) - paid)
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-emerald-700"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Outstanding Balance (₹) *</label>
+                  <input
+                    type="number"
+                    value={loanForm.outstandingTotal || 0}
+                    onChange={(e) => setLoanForm({ ...loanForm, outstandingTotal: parseFloat(e.target.value) || 0 })}
+                    className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Loan Cycle (e.g. 1, 2, 3)</label>
+                  <input
+                    type="number"
+                    value={loanForm.cycle || 1}
+                    onChange={(e) => setLoanForm({ ...loanForm, cycle: parseInt(e.target.value) || 1 })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setEditingLoan(null)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateLoanMutation.isPending}
+                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {updateLoanMutation.isPending ? 'Saving...' : 'Save Loan Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* EDIT INSTALLMENT MODAL */}
+      {/* ============================================================== */}
+      {editingInstallment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit {getInstallmentUnits(scheduleLoan).singular} {editingInstallment.installmentNumber} Installment</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Adjust schedule due date, expected collection amount, or payment status.
+                </p>
+              </div>
+              <button onClick={() => setEditingInstallment(null)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateInstMutation.mutate({ id: editingInstallment._id, data: instForm });
+              }}
+              className="space-y-3.5"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Due Date (Expected) *</label>
+                  <input
+                    type="date"
+                    required
+                    value={instForm.dueDate || ''}
+                    onChange={(e) => setInstForm({ ...instForm, dueDate: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Collected Date (Paid)</label>
+                  <input
+                    type="date"
+                    value={instForm.paidDate || ''}
+                    onChange={(e) => setInstForm({ ...instForm, paidDate: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Expected Amount (₹) *</label>
+                  <input
+                    type="number"
+                    required
+                    value={instForm.expectedAmount || 0}
+                    onChange={(e) => {
+                      const exp = parseFloat(e.target.value) || 0;
+                      setInstForm({
+                        ...instForm,
+                        expectedAmount: exp,
+                        balanceAmount: Math.max(0, exp - (instForm.paidAmount || 0))
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Paid Amount (₹)</label>
+                  <input
+                    type="number"
+                    value={instForm.paidAmount || 0}
+                    onChange={(e) => {
+                      const paid = parseFloat(e.target.value) || 0;
+                      const exp = instForm.expectedAmount || 0;
+                      setInstForm({
+                        ...instForm,
+                        paidAmount: paid,
+                        balanceAmount: Math.max(0, exp - paid),
+                        status: paid >= exp && exp > 0 ? 'PAID' : (paid > 0 ? 'PARTIAL' : 'PENDING'),
+                        ...(paid === 0 ? { paidDate: '' } : {})
+                      });
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-emerald-700"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Status *</label>
+                  <select
+                    value={instForm.status || 'PENDING'}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value;
+                      if (nextStatus === 'PENDING') {
+                        setInstForm({
+                          ...instForm,
+                          status: 'PENDING',
+                          paidDate: '',
+                          paidAmount: 0,
+                          balanceAmount: instForm.expectedAmount || 0
+                        });
+                      } else {
+                        setInstForm({ ...instForm, status: nextStatus });
+                      }
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  >
+                    <option value="PAID">PAID</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="OVERDUE">OVERDUE</option>
+                    <option value="PARTIAL">PARTIAL</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Remaining Balance (₹)</label>
+                  <input
+                    type="number"
+                    value={instForm.balanceAmount || 0}
+                    onChange={(e) => setInstForm({ ...instForm, balanceAmount: parseFloat(e.target.value) || 0 })}
+                    className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Internal Notes / Remarks</label>
+                <input
+                  type="text"
+                  value={instForm.remarks || ''}
+                  onChange={(e) => setInstForm({ ...instForm, remarks: e.target.value })}
+                  placeholder="e.g. Account closure early payment"
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setEditingInstallment(null)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateInstMutation.isPending}
+                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {updateInstMutation.isPending ? 'Saving...' : `Save ${getInstallmentUnits(scheduleLoan).singular} Changes`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* EDIT GROUP MODAL */}
+      {/* ============================================================== */}
+      {editingGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <Edit3 className="w-5 h-5 text-amber-700" />
+                  <span>Edit Group #{editingGroup.groupCode}</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Update group collection day, name, operational area, or collector officer.
+                </p>
+              </div>
+              <button onClick={() => setEditingGroup(null)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateGroupMutation.mutate({ id: editingGroup._id, data: grpForm });
+              }}
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Group Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={grpForm.name || ''}
+                  onChange={(e) => setGrpForm({ ...grpForm, name: e.target.value })}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Group Code # *</label>
+                  <input
+                    type="number"
+                    required
+                    value={grpForm.groupCode || 0}
+                    onChange={(e) => setGrpForm({ ...grpForm, groupCode: parseInt(e.target.value) || 0 })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Route Day *</label>
+                  <select
+                    value={grpForm.collectionDay || 'MONDAY'}
+                    onChange={(e) => setGrpForm({ ...grpForm, collectionDay: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                  >
+                    <option value="MONDAY">MONDAY</option>
+                    <option value="TUESDAY">TUESDAY</option>
+                    <option value="WEDNESDAY">WEDNESDAY</option>
+                    <option value="THURSDAY">THURSDAY</option>
+                    <option value="FRIDAY">FRIDAY</option>
+                    <option value="SATURDAY">SATURDAY</option>
+                    <option value="SUNDAY">SUNDAY</option>
+                    <option value="MONTHLY">MONTHLY</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Operational Area</label>
+                  <input
+                    type="text"
+                    value={grpForm.area || ''}
+                    onChange={(e) => setGrpForm({ ...grpForm, area: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-stone-800 mb-1">Collector Staff</label>
+                  <input
+                    type="text"
+                    value={grpForm.assignedStaffName || ''}
+                    onChange={(e) => setGrpForm({ ...grpForm, assignedStaffName: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setEditingGroup(null)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateGroupMutation.isPending}
+                  className="px-5 py-2 bg-gradient-to-r from-amber-600 to-yellow-600 text-stone-950 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {updateGroupMutation.isPending ? 'Saving...' : 'Save Group Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MANUAL MERGE PROFILES MODAL */}
+      {/* ============================================================== */}
+      {isMergeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+          <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <div>
+                <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                  <GitMerge className="w-5 h-5 text-amber-700" />
+                  <span>Manual Customer Profile Merge Tool</span>
+                </h3>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Consolidate a duplicate borrower account into an existing primary borrower profile.
+                </p>
+              </div>
+              <button onClick={() => setIsMergeModalOpen(false)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">
+                  1. Duplicate Customer to Merge (Source - will be removed) *
+                </label>
+                <select
+                  value={mergeSourceId}
+                  onChange={(e) => setMergeSourceId(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                >
+                  <option value="">-- Select Duplicate Customer --</option>
+                  {allMergeCustomers.map((c: any) => (
+                    <option key={c._id} value={c._id}>
+                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">
+                  2. Primary Customer Profile to Keep (Target - will inherit all loans) *
+                </label>
+                <select
+                  value={mergeTargetId}
+                  onChange={(e) => setMergeTargetId(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                >
+                  <option value="">-- Select Target Primary Customer --</option>
+                  {allMergeCustomers.map((c: any) => (
+                    <option key={c._id} value={c._id}>
+                      {c.name} ({c.customerId} • {c.phone || 'no phone'} • {c.area})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-stone-700 space-y-1">
+                <p className="font-bold text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Merge Behavior:</span>
+                </p>
+                <p>• All past and active loans under the source customer will be safely transferred to the target profile.</p>
+                <p>• Loan cycles will be chronologically sequenced (Cycle 1, Cycle 2, etc.).</p>
+                <p>• The source customer ID will be closed and removed from the active registry.</p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                <button
+                  type="button"
+                  onClick={() => setIsMergeModalOpen(false)}
+                  className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={mergeCustMutation.isPending || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId}
+                  onClick={() => {
+                    mergeCustMutation.mutate({
+                      sourceCustomerId: mergeSourceId,
+                      targetCustomerId: mergeTargetId
+                    });
+                  }}
+                  className="px-5 py-2 bg-[#163322] hover:bg-black text-amber-300 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                >
+                  {mergeCustMutation.isPending ? 'Merging...' : 'Confirm & Consolidate Profiles'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+export default MasterData;

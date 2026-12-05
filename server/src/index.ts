@@ -1,0 +1,107 @@
+import express from 'express';
+import cors from 'cors';
+import zlib from 'zlib';
+import { ENV } from './config/env';
+import { connectDB } from './config/db';
+import { errorHandler } from './middleware/errorHandler';
+
+import authRoutes from './routes/authRoutes';
+import branchRoutes from './routes/branchRoutes';
+import userRoutes from './routes/userRoutes';
+import customerRoutes from './routes/customerRoutes';
+import groupRoutes from './routes/groupRoutes';
+import loanRoutes from './routes/loanRoutes';
+import collectionRoutes from './routes/collectionRoutes';
+import pendingRoutes from './routes/pendingRoutes';
+import cashbookRoutes from './routes/cashbookRoutes';
+import expenseRoutes from './routes/expenseRoutes';
+import transferRoutes from './routes/transferRoutes';
+import reportRoutes from './routes/reportRoutes';
+import dashboardRoutes from './routes/dashboardRoutes';
+import enquiryRoutes from './routes/enquiryRoutes';
+import loanTierRoutes from './routes/loanTierRoutes';
+import masterDataRoutes from './routes/masterDataRoutes';
+import logRoutes from './routes/logRoutes';
+import notificationRoutes from './routes/notificationRoutes';
+import { tenantMiddleware } from './config/tenantContext';
+
+export const app = express();
+
+app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true, maxAge: 86400 }));
+app.use(express.json());
+app.use((req, res, next) => {
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (!acceptEnc.includes('gzip')) {
+    next();
+    return;
+  }
+
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    if (res.headersSent) {
+      return origJson(body);
+    }
+    let jsonStr: string;
+    try {
+      jsonStr = JSON.stringify(body);
+    } catch {
+      return origJson(body);
+    }
+    const rawBuf = Buffer.from(jsonStr, 'utf8');
+    if (rawBuf.length < 1024) {
+      return origJson(body);
+    }
+
+    zlib.gzip(rawBuf, (err, compressed) => {
+      if (res.headersSent) return;
+      if (err) {
+        origJson(body);
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.removeHeader('Content-Length');
+      res.end(compressed);
+    });
+    return res;
+  }) as any;
+  next();
+});
+app.use(tenantMiddleware);
+
+// Health checks
+app.get(['/', '/health', '/api/health'], (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString(), app: 'VIGO MFI API' });
+});
+
+// API Routes
+app.use(['/api/auth', '/auth'], authRoutes);
+app.use('/api/branches', branchRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/customers', customerRoutes);
+app.use('/api/groups', groupRoutes);
+app.use('/api/loans', loanRoutes);
+app.use('/api/collections', collectionRoutes);
+app.use('/api/pending', pendingRoutes);
+app.use('/api/cashbook', cashbookRoutes);
+app.use('/api/expenses', expenseRoutes);
+app.use('/api/transfers', transferRoutes);
+app.use('/api/reports', reportRoutes);
+app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/enquiries', enquiryRoutes);
+app.use('/api/loan-tiers', loanTierRoutes);
+app.use('/api/master-data', masterDataRoutes);
+app.use('/api/logs', logRoutes);
+app.use('/api/notifications', notificationRoutes);
+
+// Error Handler
+app.use(errorHandler);
+
+if (process.env.NODE_ENV !== 'test') {
+  connectDB().then(() => {
+    app.listen(ENV.PORT, () => {
+      console.log(`VIGO MFI API Server running on port ${ENV.PORT}`);
+    });
+  });
+}

@@ -1,0 +1,694 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* VIGO Micro Finance Forest Emerald & Leaf Gold Palette */
+  --color-brand-50: #f2fbf4;
+  --color-brand-100: #e0f5e6;
+  --color-brand-200: #bfeacf;
+  --color-brand-300: #8ed8ab;
+  --color-brand-400: #52be7f;
+  --color-brand-500: #2d7d46; /* VIGO Leaf Emerald */
+  --color-brand-600: #1f6337; /* VIGO Signature Forest Green */
+  --color-brand-700: #164b29; /* Deep Canopy Green */
+  --color-brand-800: #113a20; /* Dark Pine */
+  --color-brand-900: #0d2b18; /* Deep Evergreen */
+  --color-brand-950: #081b0f;
+
+  --color-gold-50: #fefcf3;
+  --color-gold-100: #fcf5dc;
+  --color-gold-200: #f7e6b2;
+  --color-gold-300: #f1d483;
+  --color-gold-400: #ecc26a; /* VIGO Emblem Golden Leaf */
+  --color-gold-500: #d4a13e; /* Warm Burnished Gold */
+  --color-gold-600: #b58225;
+  --color-gold-700: #8c6118;
+
+  --color-copper-50: #f4f9f1;
+  --color-copper-100: #e4efe0;
+  --color-copper-200: #c7dec0;
+  --color-copper-400: #7d9b68; /* VIGO Wordmark Sage Green */
+  --color-copper-500: #5c7f47;
+  --color-copper-600: #466535;
+  --color-copper-700: #354e28;
+  --color-copper-800: #273b1d;
+
+  --color-espresso-900: #112419;
+  --color-espresso-950: #0b1710;
+}
+
+@layer base {
+  body {
+    background-color: #f6faf7;
+    color: #102418;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+    touch-action: manipulation;
+  }
+
+  a, button, input, select, textarea {
+    touch-action: manipulation;
+  }
+}
+
+.perf-list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+/* Custom Gradients matching VIGO Micro Finance Logo */
+.bg-gradient-gold {
+  background: linear-gradient(135deg, #ecc26a 0%, #d4a13e 55%, #b58225 100%);
+}
+
+.bg-gradient-copper {
+  background: linear-gradient(135deg, #2d7d46 0%, #1f6337 55%, #164b29 100%);
+}
+
+.bg-gradient-dark-espresso {
+  background: linear-gradient(180deg, #112419 0%, #0b1710 100%);
+}
+
+.text-gradient-gold {
+  background: linear-gradient(135deg, #f1d483 0%, #ecc26a 50%, #d4a13e 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Custom scrollbars for data-dense tables with clean mint-sage tint */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #edf5ef;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #bfd5c6;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #8eb59b;
+}
+
+/* ======================================================== */
+/* VIGO MFI HIGH-PERFORMANCE CARD SYSTEM                    */
+/* ======================================================== */
+.glass-card {
+  background: #ffffff !important;
+  border: 1px solid #cde0d3 !important;
+  box-shadow: 0 1px 3px 0 rgba(16, 36, 24, 0.05), 0 1px 2px -1px rgba(16, 36, 24, 0.04) !important;
+}
+
+html.dark .glass-card {
+  background: #112419 !important;
+  border: 1px solid #244733 !important;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.35) !important;
+}
+
+.glass-skeleton {
+  background: #eef6f0 !important;
+  border: 1px solid #cde0d3 !important;
+  animation: pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite !important;
+}
+
+html.dark .glass-skeleton {
+  background: #173122 !important;
+  border: 1px solid #244733 !important;
+}
+
+/* ======================================================== */
+/* VIGO MFI DARK FOREST THEME PALETTE & GLOBAL ADAPTATION   */
+/* ======================================================== */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark body {
+  background-color: #0b1710 !important;
+  color: #ffffff !important;
+}
+
+/* Enforce high contrast text on dark mode content */
+html.dark,
+html.dark body,
+html.dark p:not([class*="text-emerald-"]):not([class*="text-rose-"]):not([class*="text-sky-"]):not([class*="text-teal-"]):not([class*="text-purple-"]),
+html.dark span:not([class*="text-emerald-"]):not([class*="text-rose-"]):not([class*="text-sky-"]):not([class*="text-teal-"]):not([class*="text-purple-"]),
+html.dark h1,
+html.dark h2,
+html.dark h3,
+html.dark h4,
+html.dark h5,
+html.dark h6,
+html.dark label,
+html.dark strong,
+html.dark b,
+html.dark em,
+html.dark th,
+html.dark td,
+html.dark div:not([class*="text-emerald-"]):not([class*="text-rose-"]):not([class*="text-sky-"]):not([class*="text-teal-"]),
+html.dark a,
+html.dark button:not([class*="text-emerald-"]):not([class*="text-rose-"]),
+html.dark .text-stone-950,
+html.dark .text-stone-900,
+html.dark .text-stone-800,
+html.dark .text-stone-700,
+html.dark .text-stone-600,
+html.dark .text-slate-950,
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-slate-700,
+html.dark .text-slate-600,
+html.dark .text-gray-950,
+html.dark .text-gray-900,
+html.dark .text-gray-800,
+html.dark .text-gray-700,
+html.dark .text-gray-600,
+html.dark .text-zinc-950,
+html.dark .text-zinc-900,
+html.dark .text-zinc-800,
+html.dark .text-zinc-700,
+html.dark .text-zinc-600,
+html.dark .text-amber-950,
+html.dark .text-amber-900,
+html.dark .text-amber-800,
+html.dark .text-amber-950\/80,
+html.dark .text-amber-900\/80 {
+  color: #ffffff;
+}
+
+html.dark .text-stone-500,
+html.dark .text-stone-400,
+html.dark .text-slate-500,
+html.dark .text-slate-400,
+html.dark .text-gray-500,
+html.dark .text-gray-400,
+html.dark .text-zinc-500,
+html.dark .text-zinc-400 {
+  color: #a9c6b4 !important;
+}
+
+html.dark .text-amber-700,
+html.dark .text-amber-600,
+html.dark .text-amber-500,
+html.dark .text-brand-700,
+html.dark .text-brand-600 {
+  color: #ecc26a !important;
+}
+
+html.dark .text-emerald-700,
+html.dark .text-emerald-800 {
+  color: #34d399 !important;
+}
+
+html.dark .text-rose-700,
+html.dark .text-rose-800 {
+  color: #fb7185 !important;
+}
+
+/* Dark forest surface overrides for cards, tables, panels across all pages */
+html.dark .bg-\[\#fffdfa\],
+html.dark .bg-\[\#fbf9f5\],
+html.dark .bg-\[\#f6faf7\],
+html.dark .bg-\[\#ffffff\],
+html.dark .bg-\[\#fdfbf7\],
+html.dark .bg-white,
+html.dark .bg-white\/80,
+html.dark .bg-white\/90 {
+  background-color: #112419 !important;
+}
+
+html.dark .bg-\[\#f6f0e4\],
+html.dark .bg-\[\#f9f5ed\],
+html.dark .bg-\[\#faf6ee\],
+html.dark .bg-\[\#ece3d4\],
+html.dark .bg-\[\#fbf7f0\],
+html.dark .bg-\[\#fcf9f2\],
+html.dark .bg-\[\#eae0d0\],
+html.dark .bg-\[\#ede3d0\],
+html.dark .bg-\[\#ede3d0\]\/60,
+html.dark .bg-\[\#edf5ef\],
+html.dark .bg-\[\#f2f8f4\],
+html.dark .bg-\[\#eef6f0\],
+html.dark .bg-stone-50,
+html.dark .bg-stone-100,
+html.dark .bg-slate-50,
+html.dark .bg-slate-100,
+html.dark .bg-gray-50,
+html.dark .bg-gray-100,
+html.dark .bg-zinc-50,
+html.dark .bg-zinc-100 {
+  background-color: #173122 !important;
+}
+
+html.dark .border-\[\#ece3d4\],
+html.dark .border-\[\#ded3be\],
+html.dark .border-\[\#e5dcce\],
+html.dark .border-\[\#eae0d0\],
+html.dark .border-\[\#f4ede1\],
+html.dark .border-\[\#cde0d3\],
+html.dark .border-\[\#d9e8de\],
+html.dark .border-stone-100,
+html.dark .border-stone-200,
+html.dark .border-stone-300,
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-300,
+html.dark .border-gray-100,
+html.dark .border-gray-200,
+html.dark .border-gray-300,
+html.dark .border-zinc-200,
+html.dark .border-zinc-300 {
+  border-color: #244733 !important;
+}
+
+html.dark input:not([type="checkbox"]):not([type="radio"]):not(.login-input),
+html.dark select,
+html.dark textarea {
+  background-color: #173122 !important;
+  color: #ffffff !important;
+  border-color: #244733 !important;
+}
+
+/* Crisp high-contrast Login typing surface across light, dark & browser autofill modes */
+input.login-input,
+html.dark input.login-input {
+  background-color: #f4fbf6 !important;
+  color: #0c2215 !important;
+  border-color: #cde0d3 !important;
+}
+
+input.login-input::placeholder {
+  color: #5c7a67 !important;
+  opacity: 1;
+}
+
+input.login-input:-webkit-autofill,
+input.login-input:-webkit-autofill:hover,
+input.login-input:-webkit-autofill:focus,
+html.dark input.login-input:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px #f4fbf6 inset !important;
+  -webkit-text-fill-color: #0c2215 !important;
+  caret-color: #0c2215 !important;
+}
+
+html.dark input:focus,
+html.dark select:focus,
+html.dark textarea:focus {
+  border-color: #2d7d46 !important;
+  outline: none;
+}
+
+html.dark ::-webkit-scrollbar-track {
+  background: #0b1710;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #244733;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #336348;
+}
+
+/* Dark mode for tables across all pages */
+table thead th {
+  border-bottom: 1px solid #cde0d3;
+}
+
+html.dark table thead th {
+  border-bottom: 1px solid #244733 !important;
+}
+
+html.dark table thead,
+html.dark table thead th,
+html.dark table thead tr {
+  background-color: #173122 !important;
+  color: #ffffff !important;
+  border-color: #244733 !important;
+}
+
+html.dark table tfoot,
+html.dark table tfoot td,
+html.dark table tfoot tr {
+  background-color: #173122 !important;
+  border-color: #244733 !important;
+  color: #ffffff !important;
+}
+
+html.dark table tbody tr {
+  background-color: #112419 !important;
+  border-top: none !important;
+  border-bottom: none !important;
+}
+
+html.dark table tbody td {
+  color: #ffffff !important;
+  border-top: none !important;
+  border-bottom: none !important;
+}
+
+/* Eliminate horizontal divider lines between table body rows across light & dark mode */
+table tbody tr,
+table tbody td,
+table tbody.divide-y > :not([hidden]) ~ :not([hidden]),
+html.dark table tbody.divide-y > :not([hidden]) ~ :not([hidden]),
+.divide-\[\#ece3d4\] > tr ~ tr,
+.divide-\[\#ded3be\] > tr ~ tr,
+.divide-\[\#cde0d3\] > tr ~ tr,
+html.dark .divide-\[\#ece3d4\] > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-\[\#ded3be\] > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-\[\#cde0d3\] > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-stone-200 > :not([hidden]) ~ :not([hidden]) {
+  border-top-width: 0 !important;
+  border-bottom-width: 0 !important;
+  border-top-color: transparent !important;
+  border-bottom-color: transparent !important;
+}
+
+html.dark table tbody tr:hover,
+html.dark table tr.hover\:bg-\[\#faf6ee\]:hover,
+html.dark table tr.hover\:bg-\[\#fbf7f0\]:hover,
+html.dark table tr.hover\:bg-\[\#edf5ef\]:hover,
+html.dark table tr.hover\:bg-amber-50\/40:hover,
+html.dark table tr.hover\:bg-emerald-50\/40:hover,
+html.dark table tr.hover\:bg-slate-50\/80:hover,
+html.dark table tr.hover\:bg-slate-50:hover,
+html.dark table tr.hover\:bg-stone-50:hover,
+html.dark table tr.hover\:bg-rose-50\/30:hover {
+  background-color: #173122 !important;
+}
+
+html.dark .hover\:bg-\[\#faf6ee\]:hover,
+html.dark .hover\:bg-\[\#fbf7f0\]:hover,
+html.dark .hover\:bg-\[\#fcf9f2\]:hover,
+html.dark .hover\:bg-\[\#f6f0e4\]:hover,
+html.dark .hover\:bg-\[\#edf5ef\]:hover,
+html.dark .hover\:bg-stone-50:hover,
+html.dark .hover\:bg-stone-100:hover,
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-white:hover {
+  background-color: #1c3b29 !important;
+}
+
+html.dark .hover\:bg-amber-50:hover,
+html.dark .hover\:bg-amber-100:hover,
+html.dark .hover\:bg-amber-200:hover,
+html.dark .group:hover .group-hover\:bg-amber-50 {
+  background-color: rgba(236, 194, 106, 0.22) !important;
+}
+
+html.dark .hover\:bg-emerald-50:hover,
+html.dark .hover\:bg-emerald-100:hover {
+  background-color: rgba(16, 185, 129, 0.22) !important;
+}
+
+html.dark .hover\:bg-rose-50:hover,
+html.dark .hover\:bg-rose-100:hover {
+  background-color: rgba(244, 63, 94, 0.22) !important;
+}
+
+/* Native date/time picker icons visible in dark mode */
+html.dark input[type="date"],
+html.dark input[type="month"],
+html.dark input[type="time"] {
+  color-scheme: dark;
+}
+
+/* Opacity & surface pastel backgrounds in dark mode */
+html.dark .bg-emerald-100,
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/20,
+html.dark .bg-emerald-50\/30,
+html.dark .bg-emerald-50\/40,
+html.dark .bg-emerald-50\/60,
+html.dark .bg-emerald-100\/50,
+html.dark .bg-emerald-100\/60,
+html.dark .bg-emerald-100\/70,
+html.dark .bg-emerald-200,
+html.dark .bg-emerald-200\/80,
+html.dark .bg-\[\#f5f8f5\] {
+  background-color: rgba(16, 185, 129, 0.2) !important;
+  color: #6ee7b7 !important;
+  border-color: rgba(16, 185, 129, 0.4) !important;
+}
+
+html.dark .bg-rose-100,
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/30,
+html.dark .bg-rose-50\/40,
+html.dark .bg-rose-50\/50,
+html.dark .bg-rose-50\/60,
+html.dark .bg-rose-100\/60,
+html.dark .bg-rose-100\/70,
+html.dark .bg-rose-200 {
+  background-color: rgba(244, 63, 94, 0.2) !important;
+  color: #fda4af !important;
+  border-color: rgba(244, 63, 94, 0.4) !important;
+}
+
+html.dark .bg-amber-100,
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/30,
+html.dark .bg-amber-50\/40,
+html.dark .bg-amber-50\/60,
+html.dark .bg-amber-50\/80,
+html.dark .bg-amber-100\/50,
+html.dark .bg-amber-100\/60,
+html.dark .bg-amber-100\/70,
+html.dark .bg-amber-100\/80,
+html.dark .bg-amber-100\/90,
+html.dark .bg-amber-200,
+html.dark .bg-amber-200\/40,
+html.dark .bg-amber-200\/80,
+html.dark .bg-yellow-50,
+html.dark .bg-yellow-100 {
+  background-color: rgba(245, 158, 11, 0.2) !important;
+  color: #fcd34d !important;
+  border-color: rgba(245, 158, 11, 0.4) !important;
+}
+
+html.dark .bg-sky-100,
+html.dark .bg-sky-50,
+html.dark .bg-sky-50\/60,
+html.dark .bg-sky-100\/70,
+html.dark .bg-blue-100,
+html.dark .bg-blue-50 {
+  background-color: rgba(14, 165, 233, 0.2) !important;
+  color: #7dd3fc !important;
+  border-color: rgba(14, 165, 233, 0.4) !important;
+}
+
+html.dark .bg-indigo-100,
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-100\/70 {
+  background-color: rgba(99, 102, 241, 0.22) !important;
+  color: #a5b4fc !important;
+  border-color: rgba(99, 102, 241, 0.4) !important;
+}
+
+html.dark .bg-purple-100,
+html.dark .bg-purple-50,
+html.dark .bg-purple-50\/70,
+html.dark .bg-purple-100\/70 {
+  background-color: rgba(168, 85, 247, 0.2) !important;
+  color: #d8b4fe !important;
+  border-color: rgba(168, 85, 247, 0.4) !important;
+}
+
+html.dark .bg-teal-100,
+html.dark .bg-teal-50,
+html.dark .bg-teal-50\/60,
+html.dark .bg-teal-100\/70 {
+  background-color: rgba(20, 184, 166, 0.2) !important;
+  color: #5eead4 !important;
+  border-color: rgba(20, 184, 166, 0.4) !important;
+}
+
+/* Readable dark-mode chromatic text colors when no explicit dark:text-* class is set */
+html.dark .text-emerald-950:not([class*="dark:text-"]),
+html.dark .text-emerald-900:not([class*="dark:text-"]),
+html.dark .text-emerald-800:not([class*="dark:text-"]) {
+  color: #6ee7b7 !important;
+}
+html.dark .text-emerald-700:not([class*="dark:text-"]),
+html.dark .text-emerald-600:not([class*="dark:text-"]) {
+  color: #34d399 !important;
+}
+
+html.dark .text-rose-950:not([class*="dark:text-"]),
+html.dark .text-rose-900:not([class*="dark:text-"]),
+html.dark .text-rose-800:not([class*="dark:text-"]) {
+  color: #fda4af !important;
+}
+html.dark .text-rose-700:not([class*="dark:text-"]),
+html.dark .text-rose-600:not([class*="dark:text-"]) {
+  color: #fb7185 !important;
+}
+
+html.dark .text-purple-950:not([class*="dark:text-"]),
+html.dark .text-purple-900:not([class*="dark:text-"]),
+html.dark .text-purple-800:not([class*="dark:text-"]) {
+  color: #d8b4fe !important;
+}
+html.dark .text-purple-700:not([class*="dark:text-"]),
+html.dark .text-purple-600:not([class*="dark:text-"]) {
+  color: #c084fc !important;
+}
+
+html.dark .text-indigo-950:not([class*="dark:text-"]),
+html.dark .text-indigo-900:not([class*="dark:text-"]),
+html.dark .text-indigo-800:not([class*="dark:text-"]),
+html.dark .text-indigo-700:not([class*="dark:text-"]),
+html.dark .text-indigo-600:not([class*="dark:text-"]) {
+  color: #a5b4fc !important;
+}
+
+html.dark .text-sky-900:not([class*="dark:text-"]),
+html.dark .text-sky-800:not([class*="dark:text-"]),
+html.dark .text-sky-700:not([class*="dark:text-"]),
+html.dark .text-blue-900:not([class*="dark:text-"]),
+html.dark .text-blue-800:not([class*="dark:text-"]),
+html.dark .text-blue-700:not([class*="dark:text-"]) {
+  color: #7dd3fc !important;
+}
+
+html.dark .text-teal-900:not([class*="dark:text-"]),
+html.dark .text-teal-800:not([class*="dark:text-"]),
+html.dark .text-teal-700:not([class*="dark:text-"]) {
+  color: #5eead4 !important;
+}
+
+html.dark .text-amber-700:not([class*="dark:text-"]),
+html.dark .text-amber-600:not([class*="dark:text-"]) {
+  color: #ecc26a !important;
+}
+
+/* Settled & Closed Badges in Dark Mode */
+html.dark .bg-stone-200 {
+  background-color: rgba(120, 113, 108, 0.35) !important;
+  color: #f5f5f4 !important;
+  border-color: rgba(168, 162, 158, 0.45) !important;
+}
+
+html.dark kbd {
+  background-color: #244733 !important;
+  color: #ecc26a !important;
+}
+
+/* Light-mode adaptive theming for Manager Formal Loan Creation modal */
+html:not(.dark) .formal-loan-modal {
+  background-color: #ffffff !important;
+  border-color: #cde0d3 !important;
+  color: #102418 !important;
+}
+
+html:not(.dark) .formal-loan-modal .bg-\[\#140e0a\],
+html:not(.dark) .formal-loan-modal .bg-\[\#0d1c13\] {
+  background-color: #edf5ef !important;
+}
+
+html:not(.dark) .formal-loan-modal .bg-\[\#160f0b\],
+html:not(.dark) .formal-loan-modal .bg-\[\#112419\] {
+  background-color: #ffffff !important;
+}
+
+html:not(.dark) .formal-loan-modal .bg-\[\#1e1610\],
+html:not(.dark) .formal-loan-modal .bg-\[\#173122\] {
+  background-color: #ffffff !important;
+}
+
+html:not(.dark) .formal-loan-modal [class*="border-amber-950"],
+html:not(.dark) .formal-loan-modal [class*="border-amber-800"],
+html:not(.dark) .formal-loan-modal [class*="border-amber-700"],
+html:not(.dark) .formal-loan-modal [class*="border-emerald-950"],
+html:not(.dark) .formal-loan-modal [class*="border-emerald-800"],
+html:not(.dark) .formal-loan-modal [class*="border-emerald-700"] {
+  border-color: #cde0d3 !important;
+}
+
+html:not(.dark) .formal-loan-modal .text-amber-50,
+html:not(.dark) .formal-loan-modal .text-amber-100,
+html:not(.dark) .formal-loan-modal .text-amber-200,
+html:not(.dark) .formal-loan-modal .text-emerald-50,
+html:not(.dark) .formal-loan-modal .text-emerald-100,
+html:not(.dark) .formal-loan-modal .text-emerald-200 {
+  color: #102418 !important;
+}
+
+html:not(.dark) .formal-loan-modal .text-amber-300,
+html:not(.dark) .formal-loan-modal .text-emerald-300 {
+  color: #164b29 !important;
+}
+
+html:not(.dark) .formal-loan-modal .text-amber-400,
+html:not(.dark) .formal-loan-modal .text-emerald-400 {
+  color: #1f6337 !important;
+}
+
+html:not(.dark) .formal-loan-modal .text-stone-300,
+html:not(.dark) .formal-loan-modal .text-stone-400 {
+  color: #57534e !important;
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: spin-slow 12s linear infinite;
+}
+
+/* Print styling for receipts and reports */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .printable-area {
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+}
+
+/* Mobile Safe Area & PWA Display Enhancements */
+.pb-safe {
+  padding-bottom: max(0.5rem, calc(0.35rem + env(safe-area-inset-bottom, 0px))) !important;
+}
+
+@supports (padding-bottom: env(safe-area-inset-bottom)) {
+  .pb-safe {
+    padding-bottom: max(0.5rem, calc(0.4rem + env(safe-area-inset-bottom))) !important;
+  }
+}
+
+html, body {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* Ensure mobile tables have smooth momentum scroll */
+.overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Responsive modal scaling on small mobile viewports */
+@media (max-width: 640px) {
+  .modal-dialog-responsive {
+    width: 95vw !important;
+    max-width: 95vw !important;
+    margin: 0.5rem auto !important;
+  }
+}
