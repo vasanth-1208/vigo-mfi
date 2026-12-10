@@ -1,8 +1,8 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Branch } from '../types';
 import { api } from '../services/api';
-import { useAuth } from './AuthContext';
+import { BranchContext, useAuth } from './appContexts';
 import { ALL_PAGE_KEYS } from '../utils/permissionKeys';
 import {
   extractBranchId,
@@ -11,43 +11,23 @@ import {
   hasMinPermission
 } from '../utils/permissions';
 
-interface BranchContextType {
-  branches: Branch[];
-  accessibleBranches: Branch[];
-  selectedBranchId: string;
-  setSelectedBranchId: (id: string) => void;
-  selectedBranch: Branch | null;
-  refreshBranches: () => void;
-  canSwitchBranch: boolean;
-  canViewConsolidated: boolean;
-  isReadOnlyBranch: boolean;
-}
-
-const BranchContext = createContext<BranchContextType | undefined>(undefined);
-
 const CACHED_BRANCHES_KEY = 'vigo_cached_branches';
+
+const readCachedBranches = (): Branch[] => {
+  try {
+    const raw = localStorage.getItem(CACHED_BRANCHES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+};
 
 export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
   const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
-  const [branches, setBranches] = useState<Branch[]>(() => {
-    try {
-      const raw = localStorage.getItem(CACHED_BRANCHES_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [branches, setBranches] = useState<Branch[]>(readCachedBranches);
 
   const staffBranchId = extractBranchId(user?.branchId) || extractBranchId(user?.branch);
-  const accessibleBranches = getAccessibleBranches(user, branches);
-  const canViewConsolidated = Boolean(isAdmin || accessibleBranches.length >= 2);
-  const canSwitchBranch = Boolean(
-    isAdmin ||
-      accessibleBranches.length > 1 ||
-      (accessibleBranches.length === 1 && accessibleBranches[0]._id !== staffBranchId)
-  );
-
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => {
     const raw = localStorage.getItem('vigo_selected_branch');
     const cleaned = extractBranchId(raw);
@@ -57,7 +37,17 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return cleaned;
   });
 
-  const applyBranchesList = (branchList: Branch[]) => {
+  const effectiveBranches = user ? branches : [];
+  const effectiveSelectedBranchId = user ? selectedBranchId : '';
+  const accessibleBranches = getAccessibleBranches(user, effectiveBranches);
+  const canViewConsolidated = Boolean(isAdmin || accessibleBranches.length >= 2);
+  const canSwitchBranch = Boolean(
+    isAdmin ||
+      accessibleBranches.length > 1 ||
+      (accessibleBranches.length === 1 && accessibleBranches[0]._id !== staffBranchId)
+  );
+
+  const applyBranchesList = useCallback((branchList: Branch[]) => {
     setBranches(branchList);
     const permittedBranches = getAccessibleBranches(user, branchList);
     const defaultBranch =
@@ -101,17 +91,20 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         localStorage.setItem('vigo_selected_branch', chosenId);
       }
     }
-  };
+  }, [user, staffBranchId, isAdmin]);
 
-  const loadBranches = () => {
+  const loadBranches = useCallback(() => {
     if (!user) return;
     if (!navigator.onLine) {
-      if (branches.length > 0) {
-        applyBranchesList(branches);
-      } else if (!canSwitchBranch && staffBranchId) {
-        setSelectedBranchId(staffBranchId);
-        localStorage.setItem('vigo_selected_branch', staffBranchId);
-      }
+      Promise.resolve().then(() => {
+        const cached = readCachedBranches();
+        if (cached.length > 0) {
+          applyBranchesList(cached);
+        } else if (!canSwitchBranch && staffBranchId) {
+          setSelectedBranchId(staffBranchId);
+          localStorage.setItem('vigo_selected_branch', staffBranchId);
+        }
+      });
       return;
     }
     api.getBranches()
@@ -127,23 +120,20 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       })
       .catch((err) => {
         console.warn('Failed to load branches online, using cached copy:', err);
-        if (branches.length > 0) {
-          applyBranchesList(branches);
+        const cached = readCachedBranches();
+        if (cached.length > 0) {
+          applyBranchesList(cached);
         } else if (!canSwitchBranch && staffBranchId) {
           setSelectedBranchId(staffBranchId);
           localStorage.setItem('vigo_selected_branch', staffBranchId);
         }
       });
-  };
+  }, [user, canSwitchBranch, staffBranchId, applyBranchesList]);
 
   useEffect(() => {
-    if (!user) {
-      setBranches([]);
-      setSelectedBranchId('');
-      return;
-    }
+    if (!user) return;
     loadBranches();
-  }, [user, isAdmin, isBranchAdmin, isManager]);
+  }, [user, isAdmin, isBranchAdmin, isManager, loadBranches]);
 
   const handleSetSelectedBranch = (id: string) => {
     if (!canSwitchBranch) return;
@@ -163,15 +153,15 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     queryClient.invalidateQueries();
   };
 
-  const selectedBranch = selectedBranchId
-    ? (branches.find((b) => b._id === selectedBranchId) ||
-      (user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === selectedBranchId
+  const selectedBranch = effectiveSelectedBranchId
+    ? (effectiveBranches.find((b) => b._id === effectiveSelectedBranchId) ||
+      (user?.branch && typeof user.branch === 'object' && extractBranchId(user.branch) === effectiveSelectedBranchId
         ? (user.branch as any)
         : null))
     : null;
 
   // Read-only globally if non-MAIN_ADMIN in Consolidated mode OR if every accessible page in effectiveSelectedId is VIEW-only
-  const effectiveSelectedId = selectedBranchId || (!canSwitchBranch ? staffBranchId : '');
+  const effectiveSelectedId = effectiveSelectedBranchId || (!canSwitchBranch ? staffBranchId : '');
   const hasAnyEditablePageInBranch = Boolean(
     user &&
       effectiveSelectedId &&
@@ -182,9 +172,9 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   return (
     <BranchContext.Provider
       value={{
-        branches,
+        branches: effectiveBranches,
         accessibleBranches,
-        selectedBranchId,
+        selectedBranchId: effectiveSelectedBranchId,
         setSelectedBranchId: handleSetSelectedBranch,
         selectedBranch,
         refreshBranches: loadBranches,
@@ -196,10 +186,4 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       {children}
     </BranchContext.Provider>
   );
-};
-
-export const useBranch = () => {
-  const ctx = useContext(BranchContext);
-  if (!ctx) throw new Error('useBranch must be used within a BranchProvider');
-  return ctx;
 };

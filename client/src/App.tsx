@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { AuthProvider, useAuth } from './context/AuthContext';
-import { BranchProvider, useBranch } from './context/BranchContext';
+import { AuthProvider } from './context/AuthContext';
+import { BranchProvider } from './context/BranchContext';
+import { useAuth, useBranch } from './context/appContexts';
 import { SidebarProvider } from './context/SidebarContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { PwaProvider } from './context/PwaContext';
@@ -27,6 +28,7 @@ import { Loans } from './pages/Loans';
 import { LoanDetail } from './pages/LoanDetail';
 import { LoanEnquiries } from './pages/LoanEnquiries';
 import { LoanTiers } from './pages/LoanTiers';
+import { ReloanEligible } from './pages/ReloanEligible';
 import { MasterData } from './pages/MasterData';
 import { Collections } from './pages/Collections';
 import { Pending, OverduePage, BadDebtsPage } from './pages/Pending';
@@ -38,6 +40,7 @@ import { Logs } from './pages/Logs';
 import { Reports } from './pages/Reports';
 import { Branches } from './pages/Branches';
 import { Staff } from './pages/Staff';
+import { KmTracker } from './pages/KmTracker';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -159,7 +162,7 @@ const NoBranchAccessNotice: React.FC = () => (
 );
 
 const PermissionRoute: React.FC<{
-  pageKey: string;
+  pageKey: string | string[];
   children: React.ReactNode;
 }> = ({ pageKey, children }) => {
   const { user } = useAuth();
@@ -167,7 +170,10 @@ const PermissionRoute: React.FC<{
   if (!user) {
     return <Navigate to="/login" replace />;
   }
-  if (!hasPageAccess(user, pageKey, selectedBranchId)) {
+  const hasAccess = Array.isArray(pageKey)
+    ? pageKey.some((k) => hasPageAccess(user, k, selectedBranchId))
+    : hasPageAccess(user, pageKey, selectedBranchId);
+  if (!hasAccess) {
     const fallback = getFirstAllowedPath(user, selectedBranchId);
     if (!fallback) {
       return <NoBranchAccessNotice />;
@@ -182,6 +188,9 @@ const HomeOrRedirect: React.FC = () => {
   const { selectedBranchId } = useBranch();
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  if (user.role === 'COLLECTION_STAFF' && hasPageAccess(user, 'collections', selectedBranchId)) {
+    return <Navigate to="/collections" replace />;
   }
   if (!hasPageAccess(user, 'dashboard', selectedBranchId)) {
     const fallback = getFirstAllowedPath(user, selectedBranchId);
@@ -245,6 +254,7 @@ export const App: React.FC = () => {
                 <Route path="groups" element={<PermissionRoute pageKey="groups"><Groups /></PermissionRoute>} />
                 <Route path="groups/:id" element={<PermissionRoute pageKey="groups"><GroupDetail /></PermissionRoute>} />
                 <Route path="enquiries" element={<PermissionRoute pageKey="enquiries"><LoanEnquiries /></PermissionRoute>} />
+                <Route path="reloans" element={<PermissionRoute pageKey={['loans', 'enquiries']}><ReloanEligible /></PermissionRoute>} />
                 <Route path="loans" element={<PermissionRoute pageKey="loans"><Loans /></PermissionRoute>} />
                 <Route path="loans/:id" element={<PermissionRoute pageKey="loans"><LoanDetail /></PermissionRoute>} />
                 <Route path="loan-tiers" element={<PermissionRoute pageKey="loan-tiers"><LoanTiers /></PermissionRoute>} />
@@ -254,6 +264,7 @@ export const App: React.FC = () => {
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="approvals" element={<Navigate to="/loans" replace />} />
                 <Route path="collections" element={<PermissionRoute pageKey="collections"><Collections /></PermissionRoute>} />
+                <Route path="km-tracker" element={<KmTracker />} />
                 <Route path="pending" element={<PermissionRoute pageKey="pending"><Pending /></PermissionRoute>} />
                 <Route path="overdue" element={<PermissionRoute pageKey="overdue"><OverduePage /></PermissionRoute>} />
                 <Route path="bad-debts" element={<PermissionRoute pageKey="bad-debts"><BadDebtsPage /></PermissionRoute>} />

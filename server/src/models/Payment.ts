@@ -12,6 +12,13 @@ export interface IPaymentAllocation {
   savingsPortion: number;
 }
 
+export interface IPaymentWaivedInstallment {
+  installmentId: mongoose.Types.ObjectId;
+  installmentNumber: number;
+  waivedAmount: number;
+  prevPaidDate?: Date | null;
+}
+
 export interface IPayment extends Document {
   receiptNumber: string;
   clientMutationId?: string;
@@ -23,9 +30,11 @@ export interface IPayment extends Document {
   paymentDate: Date;
   amount: number;
   paymentMethod: PaymentMethod;
+  currentAccountId?: string;
   referenceNo: string;
   remarks: string;
   allocations: IPaymentAllocation[];
+  waivedInstallments?: IPaymentWaivedInstallment[];
   isReversed: boolean;
   reversedBy: mongoose.Types.ObjectId | null;
   reversalReason: string;
@@ -46,6 +55,7 @@ const PaymentSchema: Schema = new Schema(
     paymentDate: { type: Date, default: Date.now },
     amount: { type: Number, required: true },
     paymentMethod: { type: String, enum: ['CASH', 'UPI', 'BANK_TRANSFER', 'DISCOUNT', 'SETTLEMENT'], default: 'CASH' },
+    currentAccountId: { type: String, default: '' },
     referenceNo: { type: String, default: '' },
     remarks: { type: String, default: '' },
     allocations: [
@@ -56,6 +66,14 @@ const PaymentSchema: Schema = new Schema(
         principalPortion: { type: Number, default: 0 },
         interestPortion: { type: Number, default: 0 },
         savingsPortion: { type: Number, default: 0 }
+      }
+    ],
+    waivedInstallments: [
+      {
+        installmentId: { type: Schema.Types.ObjectId, ref: 'Installment' },
+        installmentNumber: { type: Number },
+        waivedAmount: { type: Number, default: 0 },
+        prevPaidDate: { type: Date, default: null }
       }
     ],
     isReversed: { type: Boolean, default: false },

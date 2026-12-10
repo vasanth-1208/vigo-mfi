@@ -43,10 +43,10 @@ router.get('/daily', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
-    const { startDate, endDate, date, staffId, status } = req.query as {
-      startDate?: string; endDate?: string; date?: string; staffId?: string; status?: string;
+    const { startDate, endDate, date, staffId, status, mode } = req.query as {
+      startDate?: string; endDate?: string; date?: string; staffId?: string; status?: string; mode?: 'LIVE' | 'OVERDUE' | 'ALL';
     };
-    const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status });
+    const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status, mode });
     res.json({ success: true, ...result });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -64,7 +64,8 @@ router.get('/daily/export', async (req: Request, res: Response) => {
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const filename = req.query.startDate && req.query.endDate
@@ -88,7 +89,8 @@ router.get('/weekly', async (req: Request, res: Response) => {
       branchId,
       allowedBranchIds,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.json({ success: true, ...data });
   } catch (error: any) {
@@ -104,7 +106,8 @@ router.get('/weekly/export', async (req: Request, res: Response) => {
       branchId,
       allowedBranchIds,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=weekly_report_${Date.now()}.xlsx`);
@@ -129,7 +132,8 @@ router.get('/monthly', async (req: Request, res: Response) => {
       year,
       month,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.json({ success: true, ...data });
   } catch (error: any) {
@@ -151,7 +155,8 @@ router.get('/monthly/export', async (req: Request, res: Response) => {
       year,
       month,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=monthly_report_${year}_${month}_${Date.now()}.xlsx`);
@@ -318,7 +323,8 @@ router.get('/profit-loss/export', async (req: Request, res: Response) => {
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string,
       staffId: req.query.staffId as string,
-      status: req.query.status as string
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     const filename = req.query.startDate && req.query.endDate

@@ -14,15 +14,16 @@ export function formatLoanStatusLabel(status?: string | null): string {
 }
 
 /**
- * Displays future uncollected `PENDING` installments (dueDate strictly after today IST)
+ * Displays today/future uncollected `PENDING` installments (`dueKey >= todayKey` IST)
  * as `UPCOMING` while preserving underlying `PENDING` backend status.
  */
 export function formatInstallmentStatusLabel(status?: string | null, dueDate?: string | Date | null): string {
   const s = String(status || '').trim();
-  if (s === 'PENDING' && dueDate) {
+  if (s === 'PENDING') {
+    if (!dueDate) return 'UPCOMING';
     const dueKey = getIstDateString(dueDate);
     const todayKey = getIstDateString();
-    if (dueKey > todayKey) return 'UPCOMING';
+    if (dueKey >= todayKey) return 'UPCOMING';
   }
   return s;
 }

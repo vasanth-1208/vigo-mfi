@@ -16,15 +16,15 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../services/api';
-import { formatProductTierName } from './Loans';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
+import { useScopedState } from '../hooks/useScopedState';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan, formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
 
 export const CustomerDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -53,11 +53,7 @@ export const CustomerDetail: React.FC = () => {
   });
   const [editFormError, setEditFormError] = useState('');
 
-  const [selectedLoanId, setSelectedLoanId] = useState<string | null>(null);
-
-  React.useEffect(() => {
-    setSelectedLoanId(null);
-  }, [id]);
+  const [selectedLoanId, setSelectedLoanId] = useScopedState<string | null>(null, id || '');
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customer', id],
@@ -194,8 +190,28 @@ export const CustomerDetail: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-[300px]">
-        <p className="text-xs text-slate-400">Loading customer profile...</p>
+      <div className="space-y-6 animate-pulse">
+        <div className="h-5 w-36 bg-stone-200 dark:bg-stone-800 rounded-md" />
+        <div className="glass-skeleton p-6 rounded-2xl space-y-4">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/20" />
+            <div className="space-y-2 flex-1">
+              <div className="h-6 w-48 bg-stone-300 dark:bg-stone-700 rounded-md" />
+              <div className="h-3.5 w-64 bg-stone-200 dark:bg-stone-800 rounded-md" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-16 bg-stone-200/70 dark:bg-stone-800/70 rounded-xl" />
+            ))}
+          </div>
+        </div>
+        <div className="glass-skeleton p-5 rounded-2xl space-y-3">
+          <div className="h-4 w-44 bg-stone-300 dark:bg-stone-700 rounded-md" />
+          {[0, 1, 2, 3, 4].map((r) => (
+            <div key={r} className="h-9 bg-stone-200/70 dark:bg-stone-800/70 rounded-lg" />
+          ))}
+        </div>
       </div>
     );
   }
@@ -489,7 +505,7 @@ export const CustomerDetail: React.FC = () => {
                 }`}
               >
                 <div className="flex items-center justify-between mb-2">
-                  <span className="font-mono text-xs font-bold text-stone-700">{l.loanNumber}</span>
+                  <span title={l.loanNumber} className="font-mono text-xs font-bold text-stone-700">{formatShortLoanNumber(l.loanNumber)}</span>
                   <div className="flex items-center gap-1.5">
                     {isSelected && (
                       <span className="bg-[#1f6337] text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
@@ -507,7 +523,7 @@ export const CustomerDetail: React.FC = () => {
                     </span>
                   </div>
                 </div>
-                <p className="text-xs text-stone-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks, dbTiers)}</p>
+                <p className="text-xs text-stone-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks, dbTiers, l.interestAmount)}</p>
                 {(l.groupId?.collectionDay || l.collectionDay) && (
                   <div className="flex items-center gap-1.5 flex-wrap mt-1">
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
@@ -562,8 +578,8 @@ export const CustomerDetail: React.FC = () => {
           <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-slate-800">
-                  Repayment Schedule — Cycle {currentLoan.cycle} ({currentLoan.loanNumber})
+                <h3 title={currentLoan.loanNumber} className="text-sm font-bold text-slate-800">
+                  Repayment Schedule — Cycle {currentLoan.cycle} ({formatShortLoanNumber(currentLoan.loanNumber)})
                 </h3>
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                   currentLoan.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' :
@@ -751,7 +767,7 @@ export const CustomerDetail: React.FC = () => {
               {/* Section 1: Basic Information */}
               <div className="space-y-3">
                 <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
-                  1. Borrower Basic Information
+                  1. Customer Basic Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -920,7 +936,7 @@ export const CustomerDetail: React.FC = () => {
                       type="text"
                       value={editFormData.notes}
                       onChange={(e) => setEditFormData({ ...editFormData, notes: e.target.value })}
-                      placeholder="Any additional borrower remarks..."
+                      placeholder="Any additional customer remarks..."
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>

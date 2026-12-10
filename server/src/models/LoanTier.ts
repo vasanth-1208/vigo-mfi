@@ -6,7 +6,7 @@ export interface IAmortizationSlab {
   principal: number;
   interest: number;
   savings: number;
-  total: number;
+  total?: number;
 }
 
 export interface IWeekAmortization {
@@ -14,7 +14,7 @@ export interface IWeekAmortization {
   principal: number;
   interest: number;
   savings: number;
-  total: number;
+  total?: number;
 }
 
 export interface ILoanTier extends Document {
@@ -39,13 +39,17 @@ export interface ILoanTier extends Document {
 export function expandSlabsToSchedule(slabs: IAmortizationSlab[]): IWeekAmortization[] {
   const schedule: IWeekAmortization[] = [];
   for (const slab of slabs) {
+    const p = Number(slab.principal || 0);
+    const intr = Number(slab.interest || 0);
+    const sav = Number(slab.savings || 0);
+    const computedTotal = slab.total !== undefined ? Number(slab.total) : p + intr + sav;
     for (let w = slab.fromWeek; w <= slab.toWeek; w++) {
       schedule.push({
         week: w,
-        principal: slab.principal,
-        interest: slab.interest,
-        savings: slab.savings,
-        total: slab.total
+        principal: p,
+        interest: intr,
+        savings: sav,
+        total: computedTotal
       });
     }
   }

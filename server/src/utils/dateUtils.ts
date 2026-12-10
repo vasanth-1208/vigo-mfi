@@ -118,9 +118,13 @@ export function doesMonthlyScheduleMatchDate(grp: any, grpLoans: any[], targetDa
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
     const targetWeekday = dayNames[targetDate.getUTCDay()];
     const targetOrdinal = Math.ceil(targetDate.getUTCDate() / 7);
+    const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
     const reqWeekday = String(ref.monthlyWeekday || '').toUpperCase();
     const reqOrdinal = Number(ref.monthlyWeekOrdinal || 2);
-    return targetWeekday === reqWeekday && targetOrdinal === reqOrdinal;
+    const matchesOrdinal =
+      targetOrdinal === reqOrdinal ||
+      (reqOrdinal === 5 && targetOrdinal === 4 && targetDate.getUTCDate() + 7 > daysInMonth);
+    return targetWeekday === reqWeekday && matchesOrdinal;
   }
   return false;
 }

@@ -2,8 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, User, AlertCircle, ArrowRight, Eye, EyeOff, ShieldCheck, Loader2, WifiOff } from 'lucide-react';
 import { api, ApiError, isOfflineOrNetworkError } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { isPwa } from '../utils/authStorage';
+import { useAuth } from '../context/appContexts';
+import { isMobilePwa, isPwa } from '../utils/authStorage';
 import { saveOfflineAuthCredential, verifyOfflineLogin } from '../utils/offlineDb';
 
 export const Login: React.FC = () => {
@@ -14,7 +14,8 @@ export const Login: React.FC = () => {
   const [error, setError] = useState('');
   const { login, user, token, loading: authLoading, isOnline } = useAuth();
   const navigate = useNavigate();
-  const isPwaApp = isPwa();
+  const isStandalonePwa = isPwa();
+  const isPwaApp = isMobilePwa();
 
   useEffect(() => {
     if (!authLoading && token && user) {
@@ -227,8 +228,10 @@ export const Login: React.FC = () => {
           <p className="text-[11px] text-emerald-200/70 flex items-center justify-center gap-1.5 font-medium">
             <ShieldCheck className="w-3.5 h-3.5 text-[#ecc26a] shrink-0" />
             {isPwaApp
-              ? 'PWA App Mode: 3-Day Persistent Session'
-              : 'Web Browser: 6h Session (Auto-Logout on Tab Close)'}
+              ? 'Mobile PWA Mode: 5-Day Persistent Session'
+              : isStandalonePwa
+                ? 'Desktop PWA Mode: 6h Session (Auto-Logout on Window Close)'
+                : 'Web Browser: 6h Session (Auto-Logout on Tab Close)'}
           </p>
           <p className="text-[10px] text-emerald-200/45">
             VIGO MFI Core Banking • Authorized Access Only

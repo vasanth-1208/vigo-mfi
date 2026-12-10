@@ -1,30 +1,12 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { User } from '../types';
 import { api, ApiError, isOfflineOrNetworkError } from '../services/api';
-import { authStorage, isPwa } from '../utils/authStorage';
+import { authStorage, isMobilePwa } from '../utils/authStorage';
 import { clearQueryCacheStore, isJwtLocallyValid, refreshOfflineAuthSnapshot } from '../utils/offlineDb';
-
-interface AuthContextType {
-  user: User | null;
-  token: string | null;
-  loading: boolean;
-  isOnline: boolean;
-  isOfflineSession: boolean;
-  login: (token: string, user: User, isPwaClient?: boolean, offlineUnlock?: boolean) => void;
-  logout: () => void;
-  refreshUser: () => Promise<void>;
-  updateUserLocally: (fields: Partial<User>) => void;
-  isAdmin: boolean;
-  isBranchAdmin: boolean;
-  isManager: boolean;
-  isStaff: boolean;
-  isPwaApp: boolean;
-}
+import { AuthContext } from './appContexts';
 
 const OFFLINE_SESSION_FLAG = 'vigo_offline_session';
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
@@ -64,7 +46,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return true;
   });
 
-  const isPwaApp = isPwa();
+  const isPwaApp = isMobilePwa();
 
   const logout = useCallback(() => {
     setToken(null);
@@ -101,18 +83,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Validate session silently in background when online; NEVER log out on offline/network errors!
   useEffect(() => {
     if (!token) {
-      setLoading(false);
       return;
     }
 
     if (!navigator.onLine) {
       if (!isJwtLocallyValid(token)) {
-        logout();
-        setLoading(false);
-        return;
+        Promise.resolve().then(() => {
+          logout();
+          setLoading(false);
+        });
       }
-      // Offline: trust locally valid cached session so field officers never get locked out in dead zones
-      setLoading(false);
       return;
     }
 
@@ -143,6 +123,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (err instanceof ApiError && err.status === 401) {
           logout();
         } else if (!isOfflineOrNetworkError(err) && err?.status === 403) {
+          logout();
+        } else if (!isJwtLocallyValid(token)) {
           logout();
         } else {
           console.warn('Offline / backend wake-up session check deferred:', err?.message || err);
@@ -219,12 +201,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isManager = user?.role === 'BRANCH_MANAGER';
   const isStaff = user?.role === 'COLLECTION_STAFF';
 
+  const effectiveLoading = Boolean(token && isOnline && loading);
+
   return (
     <AuthContext.Provider
       value={{
         user,
         token,
-        loading,
+        loading: effectiveLoading,
         isOnline,
         isOfflineSession,
         login,
@@ -241,10 +225,4 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </AuthContext.Provider>
   );
-};
-
-export const useAuth = () => {
-  const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used within an AuthProvider');
-  return ctx;
 };

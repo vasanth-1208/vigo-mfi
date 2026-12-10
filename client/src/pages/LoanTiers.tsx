@@ -14,6 +14,7 @@ import { api } from '../services/api';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 
 interface SlabItem {
   fromWeek: number;
@@ -348,41 +349,25 @@ export const LoanTiers: React.FC = () => {
       {/* Tiers Table Container */}
       <div className="glass-card rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[920px] xl:min-w-0 xl:table-fixed text-left text-xs">
+          <table className="w-full min-w-[1040px] text-left text-xs">
             <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
               <tr>
-                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[21%] !px-2.5" />
-                <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
-                <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[8%] !px-2" />
-                <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[7%] !px-2" />
-                <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
-                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
-                <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
-                <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[7%] !px-2" />
-                <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="xl:w-[8%] !px-2" />
-                <SortableTh label="Status" sortKey="isActive" sortState={tierSortState} onSort={toggleTierSort} className="xl:w-[7%] !px-2" />
-                <th className="xl:w-[10%] px-2.5 py-3 text-right">Actions</th>
+                <SortableTh label="Product Name & Code" sortKey="name" sortState={tierSortState} onSort={toggleTierSort} className="!px-2.5 min-w-[180px]" />
+                <SortableTh label="Category" sortKey="category" sortState={tierSortState} onSort={toggleTierSort} className="!px-2" />
+                <SortableTh label="Repayment" sortKey="frequency" sortState={tierSortState} onSort={toggleTierSort} className="!px-2" />
+                <SortableTh label="Tenure" sortKey="tenureWeeks" sortState={tierSortState} onSort={toggleTierSort} className="!px-2" />
+                <SortableTh label="Principal" sortKey="principal" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="!px-2" />
+                <SortableTh label="Interest" sortKey="interestAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="!px-2" />
+                <SortableTh label="Doc Charges" sortKey="docCharges" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="!px-2" />
+                <SortableTh label="Savings" sortKey="savingsAmount" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="!px-2" />
+                <SortableTh label="Total Payable" sortKey="totalPayable" sortState={tierSortState} onSort={toggleTierSort} defaultDir="desc" className="!px-2" />
+                <SortableTh label="Status" sortKey="isActive" sortState={tierSortState} onSort={toggleTierSort} className="!px-2.5" />
+                <th className="px-3 py-3 text-right whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#dcebe0]">
               {isLoading ? (
-                <>
-                  {[...Array(6)].map((_, i) => (
-                    <tr key={i} className="animate-pulse border-b border-[#dcebe0]/70">
-                      <td className="px-4 py-3"><div className="h-4 w-36 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-16 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-20 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3"><div className="h-4 w-14 bg-stone-200 dark:bg-stone-700 rounded-md" /></td>
-                      <td className="px-4 py-3 text-right"><div className="h-6 w-20 bg-stone-200 dark:bg-stone-700 rounded-md ml-auto" /></td>
-                    </tr>
-                  ))}
-                </>
+                <GlassTableSkeleton rows={6} columns={11} density="compact" hasActionColumn={true} />
               ) : sortedTiers.length > 0 ? (
                 sortedTiers.map(tier => {
                   const isExpanded = expandedTierId === tier._id;
@@ -474,17 +459,17 @@ export const LoanTiers: React.FC = () => {
                               </button>
                             )}
 
-                            {canDelete && (
+                            {canDelete && tier.isActive === false && (
                               <button
                                 type="button"
                                 disabled={deleteMutation.isPending}
                                 onClick={() => {
-                                  if (confirm(`Delete custom tier ${tier.name}?`)) {
+                                  if (confirm(`Delete inactive tier ${tier.name}?`)) {
                                     deleteMutation.mutate(tier._id);
                                   }
                                 }}
                                 className="p-1.5 bg-white border border-[#cde0d3] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs disabled:opacity-50"
-                                title="Delete Tier"
+                                title="Delete Inactive Tier"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>

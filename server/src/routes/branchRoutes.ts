@@ -36,10 +36,38 @@ router.get('/:id', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', requirePagePermission('branches', 'DELETE'), async (req: Request, res: Response) => {
+const normalizeCurrentAccountsInput = (rawList: any, fallbackNumber?: string) => {
+  const list = Array.isArray(rawList)
+    ? rawList
+        .map((item: any) => ({
+          ...(item?._id ? { _id: item._id } : {}),
+          label: String(item?.label || '').trim(),
+          accountNumber: String(item?.accountNumber || '').trim(),
+          balance: Number.isFinite(Number(item?.balance)) ? Number(item.balance) : 0
+        }))
+        .filter((item: any) => item.accountNumber.length > 0)
+    : [];
+  if (list.length === 0 && fallbackNumber && String(fallbackNumber).trim()) {
+    list.push({ label: 'Primary CA', accountNumber: String(fallbackNumber).trim(), balance: 0 });
+  }
+  return list;
+};
+
+router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone } = req.body;
-    const branch = await Branch.create({ code, name, address, phone });
+    const { code, name, address, phone, currentAccountNumber, currentAccounts } = req.body;
+    const cleanedCAs = normalizeCurrentAccountsInput(currentAccounts, currentAccountNumber);
+    const primaryCa = cleanedCAs[0]?.accountNumber || String(currentAccountNumber || '').trim();
+    const initialBankBal = cleanedCAs.reduce((sum: number, c: any) => sum + (Number(c.balance) || 0), 0);
+    const branch = await Branch.create({
+      code,
+      name,
+      address,
+      phone,
+      currentAccountNumber: primaryCa,
+      currentAccounts: cleanedCAs,
+      bankBalance: initialBankBal
+    });
     if (String(branch.code || '').trim().toUpperCase() === ENV.SECONDARY_BRANCH_CODE) {
       registerSecondaryBranchId(String(branch._id));
     }
@@ -54,7 +82,7 @@ router.post('/', requirePagePermission('branches', 'DELETE'), async (req: Reques
 // Update branch (Requires EDIT permission on 'branches')
 router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone, cashBalance, bankBalance, active } = req.body;
+    const { code, name, address, phone, currentAccountNumber, currentAccounts, cashBalance, bankBalance, active } = req.body;
     const branch = await Branch.findById(req.params.id);
     if (!branch) {
       res.status(404).json({ success: false, message: 'Branch not found' });
@@ -66,11 +94,24 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
     if (name) branch.name = name;
     if (address !== undefined) branch.address = address;
     if (phone !== undefined) branch.phone = phone;
+    if (currentAccounts !== undefined) {
+      const cleanedCAs = normalizeCurrentAccountsInput(currentAccounts, currentAccountNumber);
+      branch.currentAccounts = cleanedCAs as any;
+      branch.currentAccountNumber = cleanedCAs[0]?.accountNumber || '';
+      const caSum = cleanedCAs.reduce((s: number, c: any) => s + (Number(c.balance) || 0), 0);
+      if (cleanedCAs.length > 0 && (caSum > 0 || bankBalance === undefined)) {
+        branch.bankBalance = caSum;
+      } else if (bankBalance !== undefined && Number.isFinite(Number(bankBalance))) {
+        branch.bankBalance = Number(bankBalance);
+      }
+    } else {
+      if (currentAccountNumber !== undefined) branch.currentAccountNumber = String(currentAccountNumber || '').trim();
+      if (bankBalance !== undefined && Number.isFinite(Number(bankBalance))) {
+        branch.bankBalance = Number(bankBalance);
+      }
+    }
     if (cashBalance !== undefined && Number.isFinite(Number(cashBalance))) {
       branch.cashBalance = Number(cashBalance);
-    }
-    if (bankBalance !== undefined && Number.isFinite(Number(bankBalance))) {
-      branch.bankBalance = Number(bankBalance);
     }
     if (active !== undefined) {
       branch.active = Boolean(active);

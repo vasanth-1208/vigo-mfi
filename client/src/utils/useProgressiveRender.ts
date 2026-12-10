@@ -10,20 +10,28 @@ export function useProgressiveRender(
   chunkSize = 50,
   immediate = false
 ): number {
-  const [visibleCount, setVisibleCount] = useState<number>(initialBatch);
+  const scopeKey = `${totalCount}:${initialBatch}`;
+  const [state, setState] = useState<{ key: string; count: number }>({
+    key: scopeKey,
+    count: initialBatch
+  });
 
-  useEffect(() => {
-    setVisibleCount(initialBatch);
-  }, [totalCount, initialBatch]);
+  const visibleCount = state.key === scopeKey ? state.count : initialBatch;
 
   useEffect(() => {
     if (immediate || totalCount <= initialBatch || visibleCount >= totalCount) return;
 
     const rafId = window.requestAnimationFrame(() => {
-      setVisibleCount((prev) => Math.min(totalCount, Math.max(initialBatch, prev) + chunkSize));
+      setState((prev) => {
+        const base = prev.key === scopeKey ? prev.count : initialBatch;
+        return {
+          key: scopeKey,
+          count: Math.min(totalCount, Math.max(initialBatch, base) + chunkSize)
+        };
+      });
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [visibleCount, totalCount, initialBatch, chunkSize, immediate]);
+  }, [visibleCount, totalCount, initialBatch, chunkSize, immediate, scopeKey]);
 
   if (immediate || totalCount <= initialBatch) return totalCount;
   return Math.min(totalCount, Math.max(initialBatch, visibleCount));

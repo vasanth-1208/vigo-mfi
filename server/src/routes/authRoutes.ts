@@ -10,6 +10,22 @@ import { withTenant } from '../config/tenantContext';
 
 const router = Router();
 
+/**
+ * Returns true when the login/setup request originates from a desktop/laptop OS or
+ * desktop Chromium Client Hint (`sec-ch-ua-mobile: ?0`), so extended PWA sessions are
+ * restricted strictly to mobile/tablet PWAs.
+ */
+function isDesktopClientRequest(req: Request): boolean {
+  const chMobile = String(req.headers['sec-ch-ua-mobile'] || '').trim();
+  if (chMobile === '?0') return true;
+  const ua = String(req.headers['user-agent'] || '');
+  const isExplicitMobileUa = /(Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile)/i.test(ua);
+  if (!isExplicitMobileUa && /(Windows NT|Win64|WOW64|CrOS|X11;\s*Linux)/i.test(ua)) {
+    return true;
+  }
+  return false;
+}
+
 // Check if system has been initialized with an admin
 router.get('/setup-status', async (req: Request, res: Response) => {
   try {
@@ -91,9 +107,9 @@ router.post('/setup-initial', async (req: Request, res: Response) => {
       });
     }
 
-    // Determine session lifetime: ONLY installed PWA gets 7 days; all web browsers (mobile & desktop) get 6 hours
-    const isPwaClient = clientType === 'PWA';
-    const expiresIn = isPwaClient ? '7d' : '6h';
+    // Determine session lifetime: ONLY mobile installed PWA gets 5 days; desktop PWAs & browsers get 6 hours
+    const isPwaClient = clientType === 'PWA' && !isDesktopClientRequest(req);
+    const expiresIn = isPwaClient ? '5d' : '6h';
 
     // Generate JWT token
     const token = jwt.sign(
@@ -152,10 +168,9 @@ router.post('/login', async (req: Request, res: Response) => {
     const branchIdStr = branchObj ? ((branchObj._id || branchObj).toString()) : null;
 
     // Session Security Policy:
-    // - ONLY installed PWA (Progressive Web App in standalone mode) gets 7 days (7d / 168 hours).
-    // - All web browsers (both mobile web browsers and desktop browsers) get 6 hours (6h).
-    const isPwaClient = clientType === 'PWA';
-    const expiresIn = isPwaClient ? '7d' : '6h';
+    // - ONLY Mobile installed PWA gets 5-day persistent session (5d); Laptop/Desktop PWAs and all browsers get 6 hours (6h).
+    const isPwaClient = clientType === 'PWA' && !isDesktopClientRequest(req);
+    const expiresIn = isPwaClient ? '5d' : '6h';
 
     const token = jwt.sign(
       {

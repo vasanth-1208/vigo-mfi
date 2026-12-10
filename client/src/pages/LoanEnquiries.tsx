@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
+import { useScopedState } from '../hooks/useScopedState';
 import { 
   ClipboardList, 
   Plus, 
@@ -30,8 +31,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { Enquiry, EnquiryMemberKYC } from '../types';
@@ -60,20 +60,19 @@ const GlassEnquiryCardSkeleton: React.FC = () => (
 export const LoanEnquiries: React.FC = () => {
   const { user, isAdmin, isBranchAdmin, isManager } = useAuth();
   const { selectedBranchId } = useBranch();
-  const { canCreate, canEdit, canDelete } = usePagePermission('enquiries');
+  const { canCreate, canDelete } = usePagePermission('enquiries');
   const queryClient = useQueryClient();
 
   const [searchTerm, setSearchTerm] = useState('');
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
   const [statusFilter, setStatusFilter] = useState('PENDING');
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
-  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [currentPage, setCurrentPage] = useScopedState<number>(
+    1,
+    `${selectedBranchId}|${statusFilter}|${debouncedSearchTerm}|${String(pageSize)}`
+  );
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [reviewModalEnquiry, setReviewModalEnquiry] = useState<Enquiry | null>(null);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [selectedBranchId, statusFilter, debouncedSearchTerm, pageSize]);
 
   // Multi-Member KYC modal state for the enquiry creator / staff
   const [kycModalEnquiry, setKycModalEnquiry] = useState<Enquiry | null>(null);
@@ -91,13 +90,13 @@ export const LoanEnquiries: React.FC = () => {
 
   const isMemberKycComplete = (m: EnquiryMemberKYC) =>
     Boolean(
-      m.memberName &&
-      m.spouseName &&
-      m.nomineeName &&
-      m.smartCardNumber &&
-      m.aadharNumber &&
-      m.voterIdNumber &&
-      m.panNumber
+      m.memberName?.trim() &&
+      m.spouseName?.trim() &&
+      m.nomineeName?.trim() &&
+      m.smartCardNumber?.trim() &&
+      m.aadharNumber?.trim() &&
+      m.voterIdNumber?.trim() &&
+      m.panNumber?.trim()
     );
 
   // Pre-load customer directory for quick KYC auto-fill (scoped to enquiry branch)
@@ -108,7 +107,7 @@ export const LoanEnquiries: React.FC = () => {
     enabled: !!kycModalEnquiry,
     staleTime: 5 * 60 * 1000
   });
-  const allCustomers = customersData?.customers || [];
+  const allCustomers = React.useMemo(() => customersData?.customers || [], [customersData?.customers]);
 
   const filteredExistingCustomers = React.useMemo(() => {
     if (!memberSearchTerm.trim()) return [];
@@ -144,15 +143,13 @@ export const LoanEnquiries: React.FC = () => {
     managerRemarks: ''
   });
 
-  const isManagerOrAdmin = canEdit && (isAdmin || isBranchAdmin || isManager);
-
   // Fetch enquiries
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm],
     queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 10000 })
   });
 
-  const enquiries: Enquiry[] = data?.enquiries || [];
+  const enquiries: Enquiry[] = useMemo(() => data?.enquiries || [], [data?.enquiries]);
   const totalCount = enquiries.length;
   const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
   const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
@@ -510,7 +507,7 @@ export const LoanEnquiries: React.FC = () => {
         <div>
           <h2 className="text-2xl font-black text-stone-900 tracking-tight">Loan Enquiries & Field Leads</h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
-            Field staff register prospective borrower enquiries. Branch managers visit the location to inspect and approve/reject with remarks.
+            Field staff register prospective customer enquiries. Branch managers visit the location to inspect and approve/reject with remarks.
           </p>
         </div>
 
@@ -732,7 +729,7 @@ export const LoanEnquiries: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Borrower KYC Card (Submitted by Logger / Staff) */}
+                  {/* Customer KYC Card (Submitted by Logger / Staff) */}
                   {(enquiry.kyc?.smartCardNumber || (enquiry.kyc?.members && enquiry.kyc.members.length > 0)) && (
                     <div className="mt-2.5 p-3 rounded-xl bg-[#f5f8f5] border border-emerald-200 text-xs">
                       <div className="flex items-center justify-between text-[10px] font-bold text-emerald-900 mb-1.5">
@@ -1114,7 +1111,7 @@ export const LoanEnquiries: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                  Contact / Borrower Name <span className="text-rose-500">*</span>
+                  Contact / Customer Name <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -1238,7 +1235,7 @@ export const LoanEnquiries: React.FC = () => {
                 <textarea
                   rows={3}
                   required
-                  placeholder="e.g. Visited the premises in Punjai Puliyampatti. Verified borrower home and business stability. 5 members confirmed..."
+                  placeholder="e.g. Visited the premises in Punjai Puliyampatti. Verified customer home and business stability. 5 members confirmed..."
                   value={reviewData.managerRemarks}
                   onChange={(e) => setReviewData({ ...reviewData, managerRemarks: e.target.value })}
                   className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-medium"
@@ -1275,7 +1272,7 @@ export const LoanEnquiries: React.FC = () => {
               <div>
                 <h2 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <CreditCard className="w-5 h-5 text-amber-700" />
-                  <span>Borrower Group KYC Verification ({kycMembers.length} Members)</span>
+                  <span>Customer Group KYC Verification ({kycMembers.length} Members)</span>
                 </h2>
                 <p className="text-xs text-stone-500 mt-1 font-medium">
                   Visit approved by manager for <strong className="text-stone-800">{kycModalEnquiry.name}</strong> ({kycModalEnquiry.place}). Please enter verified KYC documents for all <strong className="text-stone-800">{kycMembers.length} group members</strong>.
@@ -1410,7 +1407,7 @@ export const LoanEnquiries: React.FC = () => {
                           <span>Search Existing Customer (Auto-Fill Member #{activeMemberTab + 1})</span>
                         </span>
                         <span className="text-[10px] font-semibold text-stone-500">
-                          {allCustomers.length} Borrowers in Master Directory
+                          {allCustomers.length} Customers in Master Directory
                         </span>
                       </label>
                       <div className="relative">
@@ -1495,7 +1492,7 @@ export const LoanEnquiries: React.FC = () => {
                             ) : (
                               <div className="p-4 text-center space-y-1">
                                 <p className="text-xs font-bold text-stone-700">No matching customer found for "{memberSearchTerm}"</p>
-                                <p className="text-[10px] text-stone-500">You can type this member's details manually below to record a new borrower.</p>
+                                <p className="text-[10px] text-stone-500">You can type this member's details manually below to record a new customer.</p>
                               </div>
                             )}
                           </div>
@@ -1728,7 +1725,7 @@ export const LoanEnquiries: React.FC = () => {
                 </label>
                 <textarea
                   rows={2}
-                  placeholder="Notes from group borrower verification at site..."
+                  placeholder="Notes from group customer verification at site..."
                   value={kycRemarks}
                   onChange={(e) => setKycRemarks(e.target.value)}
                   className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-medium"

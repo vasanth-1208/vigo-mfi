@@ -13,6 +13,16 @@ export interface IStaffDenomination {
   sbAcc: number;
   caAcc: number;
   total: number;
+  expectedCollectionTotal?: number;
+  carriedForwardFromPrevDay?: number;
+  closedAt?: Date;
+  approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  submittedById?: mongoose.Types.ObjectId;
+  submittedAt?: Date;
+  approvedById?: mongoose.Types.ObjectId;
+  approvedByName?: string;
+  approvedAt?: Date;
+  rejectionReason?: string;
 }
 
 export interface IDenomination extends Document {
@@ -50,7 +60,17 @@ const StaffDenominationSchema = new Schema<IStaffDenomination>({
   coins: { type: Number, default: 0 },
   sbAcc: { type: Number, default: 0 },
   caAcc: { type: Number, default: 0 },
-  total: { type: Number, default: 0 }
+  total: { type: Number, default: 0 },
+  expectedCollectionTotal: { type: Number, default: 0 },
+  carriedForwardFromPrevDay: { type: Number, default: 0 },
+  closedAt: { type: Date },
+  approvalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
+  submittedById: { type: Schema.Types.ObjectId, ref: 'User' },
+  submittedAt: { type: Date },
+  approvedById: { type: Schema.Types.ObjectId, ref: 'User' },
+  approvedByName: { type: String, default: '' },
+  approvedAt: { type: Date },
+  rejectionReason: { type: String, default: '' }
 }, { _id: false });
 
 const DenominationSchema = new Schema<IDenomination>(

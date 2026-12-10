@@ -3,7 +3,7 @@ import React from 'react';
 interface StatCardProps {
   title: string;
   value: string | number;
-  subtitle?: string;
+  subtitle?: React.ReactNode;
   icon: React.ReactNode;
   trend?: string;
   color?: 'brand' | 'blue' | 'amber' | 'emerald' | 'rose' | 'slate';
@@ -30,7 +30,7 @@ export const StatCard: React.FC<StatCardProps> = ({
     <div className="glass-card p-5 rounded-2xl">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300 mb-1">{title}</p>
+          <p className="text-[11px] font-black uppercase tracking-wider text-stone-700 dark:text-stone-200 mb-1">{title}</p>
           <p className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">{value}</p>
           {subtitle && <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-medium">{subtitle}</p>}
         </div>

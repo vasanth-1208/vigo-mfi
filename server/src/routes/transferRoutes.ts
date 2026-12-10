@@ -18,6 +18,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { getIstTodayNoonUtc } from '../utils/dateUtils';
 
 const router = Router();
 
@@ -128,7 +129,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
     await withTenant(srcId, () =>
       CashTransaction.deleteMany({ relatedEntityType: 'BRANCH_TRANSFER', relatedEntityId: { $in: senderEntityIds } })
     );
-    invalidateLedgerCache(srcId, srcDate);
+    await invalidateLedgerCache(srcId, srcDate);
   }
 
   if (receiverWasCredited && dstId) {
@@ -139,7 +140,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
     await withTenant(dstId, () =>
       CashTransaction.deleteMany({ relatedEntityType: 'BRANCH_TRANSFER', relatedEntityId: { $in: recvEntityIds } })
     );
-    invalidateLedgerCache(dstId, dstDate);
+    await invalidateLedgerCache(dstId, dstDate);
   }
 }
 
@@ -214,7 +215,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // Step 1: Sender branch initiates transfer -> deducts from Sender immediately on sendDate, creates PENDING incoming request on Receiver
-router.post('/', requirePagePermission('transfers', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('transfers', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { sourceBranchId, destinationBranchId, amount, accountType = 'CASH', purpose, transferDate } = req.body;
     const transferAmt = parseFloat(amount);
@@ -245,7 +246,7 @@ router.post('/', requirePagePermission('transfers', 'DELETE'), async (req: Reque
 
     const srcCode = (srcBranch.code || 'PP').trim().toUpperCase();
     const dstCode = (dstBranch.code || 'PP').trim().toUpperCase();
-    const sendDate = transferDate ? new Date(transferDate) : new Date();
+    const sendDate = transferDate ? new Date(transferDate) : getIstTodayNoonUtc();
     const cleanPurpose = purpose || 'Inter-branch cash settlement';
 
     const [senderTransferNumber, receiverTransferNumber] = await Promise.all([
@@ -372,7 +373,7 @@ router.post('/:id/receive', requirePagePermission('transfers', 'EDIT'), async (r
       return;
     }
 
-    const acceptDate = req.body?.receivedDate ? new Date(req.body.receivedDate) : new Date();
+    const acceptDate = req.body?.receivedDate ? new Date(req.body.receivedDate) : getIstTodayNoonUtc();
     const docsInvolved = [pair.primary, ...(pair.counterpart ? [pair.counterpart] : [])];
     const incomingEntry = docsInvolved.find((d) => d.doc.direction === 'INCOMING') || pair.primary;
     const outgoingEntry = docsInvolved.find((d) => d.doc.direction === 'OUTGOING') || pair.primary;
@@ -466,7 +467,19 @@ router.put('/:id', requirePagePermission('transfers', 'EDIT'), async (req: Reque
     }
 
     const transfer = pair.primary.doc;
+    if (transfer.status === 'PROCESSING_RECEIVE' || pair.counterpart?.doc?.status === 'PROCESSING_RECEIVE') {
+      res.status(409).json({ success: false, message: 'Transfer is currently being received by destination branch. Please retry shortly.' });
+      return;
+    }
     if (!assertBranchActionPermission(req, res, 'transfers', 'EDIT', transfer.sourceBranchId)) return;
+    const reqDestId = String(req.body?.destinationBranchId || transfer.destinationBranchId || '');
+    if (
+      (transfer.status === 'COMPLETED' || reqDestId !== String(transfer.destinationBranchId || '')) &&
+      reqDestId &&
+      !assertBranchActionPermission(req, res, 'transfers', 'EDIT', reqDestId)
+    ) {
+      return;
+    }
 
     const {
       sourceBranchId,
@@ -613,8 +626,9 @@ router.put('/:id', requirePagePermission('transfers', 'EDIT'), async (req: Reque
 
     invalidateDashboardCache();
 
+    const targetRefreshId = branchesChanged && outgoingEntry ? outgoingEntry.doc._id : transfer._id;
     const refreshed = await withTenant(pair.primary.tenant, () =>
-      BranchTransfer.findById(transfer._id).lean()
+      BranchTransfer.findById(targetRefreshId).lean()
     );
     const [decorated] = await decorateTransfers(refreshed ? [refreshed] : []);
 
@@ -638,6 +652,10 @@ router.delete('/:id', requirePagePermission('transfers', 'DELETE'), async (req: 
     }
 
     const transfer = pair.primary.doc;
+    if (transfer.status === 'PROCESSING_RECEIVE' || pair.counterpart?.doc?.status === 'PROCESSING_RECEIVE') {
+      res.status(409).json({ success: false, message: 'Transfer is currently being processed as received. Please retry shortly.' });
+      return;
+    }
     if (!assertBranchActionPermission(req, res, 'transfers', 'DELETE', transfer.sourceBranchId)) return;
 
     await reverseTransferLedgerEffects(transfer);

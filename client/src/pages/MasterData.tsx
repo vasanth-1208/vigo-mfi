@@ -14,16 +14,11 @@ import {
   AlertTriangle,
   RotateCcw,
   GitMerge,
-  Filter,
   X,
-  Phone,
   MapPin,
-  ArrowRight,
-  ShieldCheck,
   Check,
   CalendarDays,
   FileSpreadsheet,
-  ArrowUpDown,
   ArrowUp,
   ArrowDown,
   Loader2,
@@ -31,21 +26,20 @@ import {
   ChevronRight,
   Trash2,
   Receipt,
-  FileText,
-  CreditCard,
-  ArrowDownLeft,
-  ArrowUpRight
+  FileText
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
+import { useScopedState } from '../hooks/useScopedState';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { getLocalDateString } from '../utils/dateUtils';
 import { getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 
 type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
 
@@ -111,12 +105,6 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
   const [currentVal, setCurrentVal] = useState(String(value ?? ''));
   const [isSaving, setIsSaving] = useState(false);
   const inputRef = React.useRef<HTMLInputElement | HTMLTextAreaElement>(null);
-
-  React.useEffect(() => {
-    if (!isEditing) {
-      setCurrentVal(String(value ?? ''));
-    }
-  }, [value, isEditing]);
 
   React.useEffect(() => {
     if (isEditing && inputRef.current) {
@@ -205,6 +193,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
     <div
       onClick={(e) => {
         e.stopPropagation();
+        setCurrentVal(String(value ?? ''));
         setIsEditing(true);
       }}
       title={title}
@@ -365,12 +354,6 @@ const InlineDateCell: React.FC<{
   const [dateStr, setDateStr] = useState(getIsoDate(value));
 
   React.useEffect(() => {
-    if (!isEditing) {
-      setDateStr(getIsoDate(value));
-    }
-  }, [value, isEditing]);
-
-  React.useEffect(() => {
     if (isEditing && inputRef.current) {
       inputRef.current.focus();
     }
@@ -466,6 +449,7 @@ const InlineDateCell: React.FC<{
     <div
       onClick={(e) => {
         e.stopPropagation();
+        setDateStr(getIsoDate(value));
         setIsEditing(true);
       }}
       title="Click to edit due date"
@@ -532,23 +516,15 @@ export const MasterData: React.FC = () => {
     }
   };
 
-  const [activeTab, setActiveTab] = useState<MasterTab>(() => {
-    if (subtab && pathToTab[subtab.toLowerCase()]) {
-      return pathToTab[subtab.toLowerCase()];
-    }
-    return 'GROUPS';
-  });
+  const activeTab: MasterTab = (subtab && pathToTab[subtab.toLowerCase()]) || 'GROUPS';
 
   useEffect(() => {
-    if (subtab && pathToTab[subtab.toLowerCase()]) {
-      setActiveTab(pathToTab[subtab.toLowerCase()]);
-    } else if (!subtab) {
+    if (!subtab) {
       navigate('/master-data/groups', { replace: true });
     }
   }, [subtab, navigate]);
 
   const handleTabChange = (tab: MasterTab) => {
-    setActiveTab(tab);
     navigate(tabToPath[tab]);
   };
 
@@ -623,23 +599,6 @@ export const MasterData: React.FC = () => {
     onError: (err: any) => alert(err.message || 'Failed to merge customers')
   });
 
-  const autoDeduplicateMutation = useMutation({
-    mutationFn: () => api.autoDeduplicateCustomers(),
-    onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
-      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      alert(res?.message || 'Auto-deduplication complete!');
-    },
-    onError: (err: any) => alert(err.message || 'Failed to run deduplication')
-  });
-
   // ================= TAB 2: LOANS STATE =================
   const [loanSearch, setLoanSearch] = useState('');
   const debouncedLoanSearch = useDebounce(loanSearch, 300);
@@ -680,16 +639,12 @@ export const MasterData: React.FC = () => {
   });
 
   // ================= TAB 3: INSTALLMENTS & SCHEDULE EDITOR STATE =================
-  const [selectedLoanId, setSelectedLoanId] = useState<string>('');
+  const [selectedLoanId, setSelectedLoanId] = useScopedState<string>('', selectedBranchId);
   const [instSearch, setInstSearch] = useState('');
   const [instRouteFilter, setInstRouteFilter] = useState('ALL');
   const [instGroupFilter, setInstGroupFilter] = useState('ALL');
   const [editingInstallment, setEditingInstallment] = useState<any | null>(null);
   const [instForm, setInstForm] = useState<any>({});
-
-  useEffect(() => {
-    setSelectedLoanId('');
-  }, [selectedBranchId]);
 
   const { data: allInstallmentGrpData } = useQuery({
     queryKey: ['masterGroupsAllForInstallments', selectedBranchId],
@@ -704,7 +659,7 @@ export const MasterData: React.FC = () => {
     queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all' }),
     enabled: activeTab === 'INSTALLMENTS'
   });
-  const allLoans: any[] = allLoansData?.loans || [];
+  const allLoans: any[] = React.useMemo(() => allLoansData?.loans || [], [allLoansData?.loans]);
 
   const { data: instData, isLoading: isInstLoading } = useQuery({
     queryKey: ['masterLoanInstallments', selectedLoanId],
@@ -771,6 +726,56 @@ export const MasterData: React.FC = () => {
     onError: (err: any) => alert(err.message || 'Failed to realign schedule dates')
   });
 
+  const invalidateMasterPortfolioQueries = () => {
+    const keys = [
+      'masterGroups',
+      'masterGroupsAllForInstallments',
+      'masterLoans',
+      'masterAllLoans',
+      'masterLoanInstallments',
+      'masterCustomers',
+      'masterPayments',
+      'masterCashTransactions',
+      'masterDataStats',
+      'groups',
+      'loans',
+      'customers',
+      'dailySheet',
+      'dailyCollections',
+      'dailyLedger',
+      'cashbook',
+      'reportDaily',
+      'reportWeekly',
+      'reportMonthly',
+      'reportPendingEmi',
+      'reportProfitLoss',
+      'dashboardMetrics',
+      'branches'
+    ];
+    keys.forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+  };
+
+  const deleteMasterLoanMutation = useMutation({
+    mutationFn: (id: string) => api.deleteMasterLoan(id),
+    onSuccess: (res: any, deletedId: string) => {
+      if (selectedLoanId === deletedId) setSelectedLoanId('');
+      if (editingLoan?._id === deletedId) setEditingLoan(null);
+      invalidateMasterPortfolioQueries();
+      alert(res?.message || 'Loan account deleted successfully from master database.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete loan account')
+  });
+
+  const handleDeleteMasterLoan = (loan: any) => {
+    if (!loan?._id) return;
+    const customerName = loan.customerName || loan.customerId?.name || 'Unknown Customer';
+    const ok = window.confirm(
+      `Are you sure you want to PERMANENTLY delete loan ${loan.loanNumber} (${customerName}, Principal ₹${Number(loan.principal || 0).toLocaleString('en-IN')})?\n\nThis will delete all its installment schedules, payment receipts, follow-ups, and linked cashbook entries, and reverse affected branch vault balances.`
+    );
+    if (!ok) return;
+    deleteMasterLoanMutation.mutate(loan._id);
+  };
+
   // ================= TAB 4: GROUPS STATE =================
   const [grpSearch, setGrpSearch] = useState('');
   const debouncedGrpSearch = useDebounce(grpSearch, 300);
@@ -803,7 +808,7 @@ export const MasterData: React.FC = () => {
     queryFn: () => api.getMasterGroups({ branchId: selectedBranchId, search: debouncedGrpSearch, collectionDay: grpDay }),
     enabled: activeTab === 'GROUPS' || activeTab === 'INSTALLMENTS'
   });
-  const groups: any[] = grpData?.groups || [];
+  const groups: any[] = React.useMemo(() => grpData?.groups || [], [grpData?.groups]);
 
   const sortedGroups = React.useMemo(() => {
     const selectedStaff = (staffUsersData?.users || []).find((u: any) => u._id === grpStaffFilter);
@@ -880,6 +885,40 @@ export const MasterData: React.FC = () => {
     },
     onError: (err: any) => alert(err.message || 'Failed to update group')
   });
+
+  const deleteMasterGroupMutation = useMutation({
+    mutationFn: ({ id, cascade }: { id: string; cascade?: boolean }) => api.deleteMasterGroup(id, cascade),
+    onSuccess: (res: any, vars) => {
+      if (editingGroup?._id === vars.id) setEditingGroup(null);
+      const selectedGroupId = scheduleLoan?.groupId?._id || scheduleLoan?.groupId;
+      if (selectedGroupId && String(selectedGroupId) === String(vars.id)) {
+        setSelectedLoanId('');
+      }
+      if (instGroupFilter === vars.id) setInstGroupFilter('ALL');
+      invalidateMasterPortfolioQueries();
+      alert(res?.message || 'Group deleted successfully from master database.');
+    },
+    onError: (err: any) => alert(err.message || 'Failed to delete group')
+  });
+
+  const handleDeleteMasterGroup = (group: any) => {
+    if (!group?._id) return;
+    const totalLoans = Number(group.totalLoans || 0);
+    if (totalLoans > 0) {
+      const ok = window.confirm(
+        `WARNING: Group "${group.name}" (#${group.groupCode}) has ${totalLoans} linked loan(s) (${group.activeLoans || 0} active).\n\nDeleting this group from Master Data will PERMANENTLY delete the group along with all its linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverse affected branch vault balances.\n\nAre you sure you want to permanently delete "${group.name}" and all its linked records?`
+      );
+      if (!ok) return;
+      deleteMasterGroupMutation.mutate({ id: group._id, cascade: true });
+      return;
+    }
+
+    const ok = window.confirm(
+      `Are you sure you want to permanently delete empty group "${group.name}" (#${group.groupCode})?`
+    );
+    if (!ok) return;
+    deleteMasterGroupMutation.mutate({ id: group._id, cascade: false });
+  };
 
   // ================= TAB 5: PAYMENTS & RECEIPTS MASTER STATE =================
   const [paySearch, setPaySearch] = useState('');
@@ -1053,7 +1092,7 @@ export const MasterData: React.FC = () => {
       if (instSearch.trim()) {
         const s = instSearch.toLowerCase();
         const matchCust = (l.customerName || l.customerId?.name || '').toLowerCase().includes(s);
-        const matchNum = (l.loanNumber || '').toLowerCase().includes(s);
+        const matchNum = matchesLoanNumberSearch(l.loanNumber, s);
         const matchGrp = (l.groupId?.name || '').toLowerCase().includes(s);
         const matchPhone = (l.customerPhone || l.customerId?.phone || '').includes(s);
         return matchCust || matchNum || matchGrp || matchPhone;
@@ -1147,23 +1186,9 @@ export const MasterData: React.FC = () => {
           </p>
         </div>
 
-        {/* Global Merge & Dedup Tools (Requires DELETE permission) */}
+        {/* Global Merge Tools (Requires DELETE permission) */}
         {canDelete && (
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => {
-                if (window.confirm('Run auto-deduplication to consolidate borrower profiles with matching phone numbers or identities into unified customer profiles? All loan cycles and repayment histories will be preserved.')) {
-                  autoDeduplicateMutation.mutate();
-                }
-              }}
-              disabled={autoDeduplicateMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-bold border border-amber-300 shadow-2xs transition cursor-pointer disabled:opacity-50"
-              title="Automatically merge profiles with identical phone or credentials"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 text-amber-700 ${autoDeduplicateMutation.isPending ? 'animate-spin' : ''}`} />
-              <span>{autoDeduplicateMutation.isPending ? 'Consolidating...' : 'Auto-Consolidate Duplicates'}</span>
-            </button>
-
             <button
               onClick={() => setIsMergeModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#163322] hover:bg-black text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
@@ -1183,7 +1208,7 @@ export const MasterData: React.FC = () => {
             <Users className="w-5 h-5" />
           </div>
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Unique Borrowers</p>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Unique Customers</p>
             <p className="text-xl font-black text-stone-900 mt-0.5">{stats?.customers?.total ?? 0}</p>
             <p className="text-[10px] text-stone-500 font-medium">{stats?.customers?.active ?? 0} Active in Master Directory</p>
           </div>
@@ -1298,8 +1323,8 @@ export const MasterData: React.FC = () => {
         </button>
       </div>
 
-      {/* Helpful Hint / Read-Only Warning */}
-      {!canEdit ? (
+      {/* Read-Only Warning */}
+      {!canEdit && (
         <div className="bg-gradient-to-r from-amber-50 via-amber-100/70 to-amber-50 dark:from-[#173122] dark:via-[#1f422e] dark:to-[#173122] border border-amber-300/90 dark:border-amber-700/70 rounded-2xl p-3.5 flex items-center justify-between text-xs text-[#164b29] dark:text-amber-200 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 dark:bg-amber-500/25 border border-amber-400/40 dark:border-amber-600/40 flex items-center justify-center shrink-0">
@@ -1322,15 +1347,6 @@ export const MasterData: React.FC = () => {
           <span className="hidden sm:inline-block px-2.5 py-1 rounded-xl text-[10px] font-black uppercase tracking-wider bg-amber-500/20 dark:bg-amber-500/30 text-amber-950 dark:text-amber-200 border border-amber-400/40 shrink-0">
             Locked
           </span>
-        </div>
-      ) : (
-        <div className="bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-2xl p-3 flex items-center justify-between text-xs text-[#164b29] dark:text-emerald-100 shadow-xs">
-          <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-[#1f6337] dark:text-[#ecc26a] shrink-0" />
-            <span>
-              <strong className="font-bold">Direct Inline Editing Active:</strong> Click directly on any table cell (dates, amounts, group names, collectors, phone numbers, or statuses) to edit inline without opening modals! Press <kbd className="px-1 py-0.5 bg-[#dcebe0] dark:bg-emerald-900/60 rounded text-[10px] font-mono border border-[#cde0d3] dark:border-emerald-700/60">Enter</kbd> or click outside to save instantly.
-            </span>
-          </div>
         </div>
       )}
 
@@ -1482,16 +1498,12 @@ export const MasterData: React.FC = () => {
                         {grpSortBy === 'status_desc' && <ArrowDown className="w-3 h-3 text-amber-800" />}
                       </div>
                     </th>
-                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                    <th className="px-4 py-3 text-right">{(canEdit || canDelete) ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isGrpLoading ? (
-                    <tr>
-                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
-                        Loading master groups...
-                      </td>
-                    </tr>
+                    <GlassTableSkeleton rows={6} columns={9} hasActionColumn={canEdit || canDelete} />
                   ) : sortedGroups.length > 0 ? (
                     sortedGroups.map((g: any) => (
                       <tr key={g._id} className="hover:bg-[#f2f8f4] transition">
@@ -1607,19 +1619,40 @@ export const MasterData: React.FC = () => {
                             }}
                           />
                         </td>
-                        <td className="px-4 py-3 text-right">
-                          {canEdit ? (
-                            <button
-                              onClick={() => handleOpenEditGroup(g)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                              title="Open full edit modal"
-                            >
-                              <Edit3 className="w-3 h-3 text-amber-700" />
-                              <span>Edit</span>
-                            </button>
-                          ) : (
-                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
-                          )}
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {(() => {
+                            const rowCanDelete = canDelete && getPageCapabilities(user, 'master-data', extractBranchId(g.branchId) || selectedBranchId).canDelete;
+                            if (!canEdit && !rowCanDelete) {
+                              return <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>;
+                            }
+                            return (
+                              <div className="flex items-center justify-end gap-1.5">
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditGroup(g)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                                    title="Open full edit modal"
+                                  >
+                                    <Edit3 className="w-3 h-3 text-amber-700" />
+                                    <span>Edit</span>
+                                  </button>
+                                )}
+                                {rowCanDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteMasterGroup(g)}
+                                    disabled={deleteMasterGroupMutation.isPending}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-200 transition cursor-pointer disabled:opacity-50"
+                                    title="Permanently delete group"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))
@@ -1651,7 +1684,7 @@ export const MasterData: React.FC = () => {
                   <span>{scheduleLoan ? `${getInstallmentUnits(scheduleLoan).isMonthly ? 'Monthly' : 'Weekly'} Installment Schedule & Ledger Editor` : 'Installment Schedule & Ledger Editor'}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Select ANY borrower across all loans in the database. Edit dates, dues, paid sums, and statuses inline with immediate live saving.
+                  Select ANY customer across all loans in the database. Edit dates, dues, paid sums, and statuses inline with immediate live saving.
                 </p>
               </div>
 
@@ -1683,7 +1716,7 @@ export const MasterData: React.FC = () => {
                   type="text"
                   value={instSearch}
                   onChange={(e) => setInstSearch(e.target.value)}
-                  placeholder="Filter by borrower name, loan #, or phone..."
+                  placeholder="Filter by customer name, loan #, or phone..."
                   className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
@@ -1736,10 +1769,10 @@ export const MasterData: React.FC = () => {
                 onChange={(e) => setSelectedLoanId(e.target.value)}
                 className="w-full px-3 py-2.5 bg-white border-2 border-amber-500/60 rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-amber-700 shadow-xs"
               >
-                <option value="">-- Click to choose borrower / loan account --</option>
+                <option value="">-- Click to choose customer / loan account --</option>
                 {filteredScheduleLoans.map((l: any) => (
                   <option key={l._id} value={l._id}>
-                    [{l.collectionDay} • GRP #{l.groupId?.groupCode || '?'}] {l.customerName || l.customerId?.name} — {l.loanNumber} (₹{l.principal?.toLocaleString('en-IN')} | Bal: ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}) [{l.status}]
+                    [{l.collectionDay} • GRP #{l.groupId?.groupCode || '?'}] {l.customerName || l.customerId?.name} — {formatShortLoanNumber(l.loanNumber)} (₹{l.principal?.toLocaleString('en-IN')} | Bal: ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}) [{l.status}]
                   </option>
                 ))}
               </select>
@@ -1761,7 +1794,7 @@ export const MasterData: React.FC = () => {
                     }`}
                   >
                     <span>{l.customerName || l.customerId?.name}</span>
-                    <span className="font-mono text-[10px] opacity-75">({l.loanNumber})</span>
+                    <span title={l.loanNumber} className="font-mono text-[10px] opacity-75">({formatShortLoanNumber(l.loanNumber)})</span>
                     <span className={`text-[9px] px-1 py-0.2 rounded font-black ${
                       (l.outstandingTotal || 0) > 0 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'
                     }`}>
@@ -1786,8 +1819,8 @@ export const MasterData: React.FC = () => {
                       <h4 className="font-black text-stone-900 text-sm">
                         {scheduleLoan.customerName || scheduleLoan.customerId?.name}
                       </h4>
-                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-[#cde0d3]">
-                        {scheduleLoan.loanNumber}
+                      <span title={scheduleLoan.loanNumber} className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-white border border-[#cde0d3]">
+                        {formatShortLoanNumber(scheduleLoan.loanNumber)}
                       </span>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 uppercase">
                         {scheduleLoan.collectionDay} ROUTE
@@ -1798,7 +1831,7 @@ export const MasterData: React.FC = () => {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-4 text-xs font-bold">
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-bold">
                     <div>
                       <span className="text-stone-500 text-[10px] uppercase block">Total Paid</span>
                       <span className="text-emerald-700 font-mono text-sm">₹{scheduleLoan.totalPaid?.toLocaleString('en-IN')}</span>
@@ -1807,6 +1840,18 @@ export const MasterData: React.FC = () => {
                       <span className="text-stone-500 text-[10px] uppercase block">Outstanding</span>
                       <span className="text-rose-800 font-mono text-sm">₹{scheduleLoan.outstandingTotal?.toLocaleString('en-IN')}</span>
                     </div>
+                    {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(scheduleLoan.branchId) || selectedBranchId).canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMasterLoan(scheduleLoan)}
+                        disabled={deleteMasterLoanMutation.isPending}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 shadow-2xs transition cursor-pointer disabled:opacity-50"
+                        title="Permanently delete this loan and all its installments/payments"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{deleteMasterLoanMutation.isPending ? 'Deleting...' : 'Delete Loan'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1831,11 +1876,7 @@ export const MasterData: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-[#dcebe0]">
                       {isInstLoading ? (
-                        <tr>
-                          <td colSpan={12} className="py-12 text-center text-stone-400 font-medium">
-                            Loading schedule installments...
-                          </td>
-                        </tr>
+                        <GlassTableSkeleton rows={6} columns={12} density="compact" hasActionColumn={canEdit} />
                       ) : installments.length > 0 ? (
                         sortRowsByKey(installments, masterSorts.installments || null, {
                           installmentNumber: (i: any) => Number(i.installmentNumber || 0),
@@ -2180,7 +2221,7 @@ export const MasterData: React.FC = () => {
             <div className="bg-[#ffffff] p-12 text-center text-stone-400 font-medium rounded-2xl border border-[#cde0d3] text-xs space-y-2">
               <CalendarDays className="w-8 h-8 text-stone-300 mx-auto" />
               <p className="font-bold text-stone-700 text-sm">Select a Loan Account Above</p>
-              <p>Click on any borrower chip or dropdown above to view and edit its entire repayment schedule.</p>
+              <p>Click on any customer chip or dropdown above to view and edit its entire repayment schedule.</p>
             </div>
           )}
         </div>
@@ -2217,7 +2258,7 @@ export const MasterData: React.FC = () => {
             </div>
 
             <div className="text-xs text-stone-500 font-bold self-end sm:self-center">
-              Page {custPagination.page} of {custPagination.pages || 1} • Total {custPagination.total} Borrowers
+              Page {custPagination.page} of {custPagination.pages || 1} • Total {custPagination.total} Customers
             </div>
           </div>
 
@@ -2228,23 +2269,19 @@ export const MasterData: React.FC = () => {
                 <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
                   <tr>
                     <SortableTh label="Customer ID" sortKey="customerId" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
-                    <SortableTh label="Borrower Name" sortKey="name" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
+                    <SortableTh label="Customer Name" sortKey="name" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
                     <SortableTh label="Contact Number" sortKey="phone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
                     <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
                     <SortableTh label="Operational Area" sortKey="area" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
                     <SortableTh label="Active Group" sortKey="group" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
                     <SortableTh label="Loan Cycles" sortKey="cycles" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} defaultDir="desc" />
                     <SortableTh label="Status" sortKey="status" sortState={masterSorts.customers || null} onSort={(k, d) => toggleMasterSort('customers', k, d)} />
-                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                    <th className="px-4 py-3 text-right">{(canEdit || canDelete) ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isCustLoading ? (
-                    <tr>
-                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
-                        Loading master customers...
-                      </td>
-                    </tr>
+                    <GlassTableSkeleton rows={6} columns={9} hasActionColumn={canEdit || canDelete} />
                   ) : customers.length > 0 ? (
                     sortRowsByKey(customers, masterSorts.customers || null, {
                       customerId: (c: any) => c.customerId || '',
@@ -2434,7 +2471,7 @@ export const MasterData: React.FC = () => {
                   type="text"
                   value={loanSearch}
                   onChange={(e) => { setLoanSearch(e.target.value); setLoanPage(1); }}
-                  placeholder="Search loan #, borrower name, phone, area..."
+                  placeholder="Search loan #, customer name, phone, area..."
                   className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
@@ -2482,23 +2519,19 @@ export const MasterData: React.FC = () => {
                 <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
                   <tr>
                     <SortableTh label="Loan Account #" sortKey="loanNumber" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
-                    <SortableTh label="Borrower / Member" sortKey="customerName" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
+                    <SortableTh label="Customer / Member" sortKey="customerName" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
                     <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
                     <SortableTh label="Principal Amount" sortKey="principal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
                     <SortableTh label="Contractual Due" sortKey="totalPayable" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
                     <SortableTh label="Paid Amount" sortKey="totalPaid" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
                     <SortableTh label="Outstanding Balance" sortKey="outstandingTotal" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} defaultDir="desc" />
                     <SortableTh label="Status" sortKey="status" sortState={masterSorts.loans || null} onSort={(k, d) => toggleMasterSort('loans', k, d)} />
-                    <th className="px-4 py-3 text-right">{canEdit ? 'Actions' : ''}</th>
+                    <th className="px-4 py-3 text-right">{(canEdit || canDelete) ? 'Actions' : ''}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isLoansLoading ? (
-                    <tr>
-                      <td colSpan={9} className="py-12 text-center text-stone-400 font-medium">
-                        Loading master loans...
-                      </td>
-                    </tr>
+                    <GlassTableSkeleton rows={6} columns={9} hasActionColumn={canEdit || canDelete} />
                   ) : loans.length > 0 ? (
                     sortRowsByKey(loans, masterSorts.loans || null, {
                       loanNumber: (l: any) => l.loanNumber || '',
@@ -2513,7 +2546,7 @@ export const MasterData: React.FC = () => {
                       <tr key={l._id} className="hover:bg-[#f2f8f4] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900">
                           <div>
-                            <span>{l.loanNumber}</span>
+                            <span title={l.loanNumber}>{formatShortLoanNumber(l.loanNumber)}</span>
                             <span className="block text-[10px] text-amber-800 font-semibold">Cycle {l.cycle || 1}</span>
                           </div>
                         </td>
@@ -2634,6 +2667,18 @@ export const MasterData: React.FC = () => {
                             ) : (
                               <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
                             )}
+
+                            {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(l.branchId) || selectedBranchId).canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMasterLoan(l)}
+                                disabled={deleteMasterLoanMutation.isPending}
+                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50"
+                                title="Permanently delete loan"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2695,7 +2740,7 @@ export const MasterData: React.FC = () => {
                     setPaySearch(e.target.value);
                     setPayPage(1);
                   }}
-                  placeholder="Search receipt #, borrower name, phone, loan #, or group..."
+                  placeholder="Search receipt #, customer name, phone, loan #, or group..."
                   className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
@@ -2783,7 +2828,7 @@ export const MasterData: React.FC = () => {
                   <tr>
                     <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap shrink-0 min-w-[170px]" />
                     <SortableTh label="Payment Date" sortKey="paymentDate" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" defaultDir="desc" />
-                    <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[150px]" />
+                    <SortableTh label="Customer / Contact" sortKey="customerName" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[150px]" />
                     <SortableTh label="Group & Route" sortKey="groupRoute" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="min-w-[140px]" />
                     <SortableTh label="Loan Account" sortKey="loanNumber" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
                     <SortableTh label="Mode" sortKey="paymentMethod" sortState={masterSorts.payments || null} onSort={(k, d) => toggleMasterSort('payments', k, d)} className="whitespace-nowrap" />
@@ -2796,11 +2841,7 @@ export const MasterData: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isPayLoading ? (
-                    <tr>
-                      <td colSpan={11} className="py-12 text-center text-stone-400 font-medium">
-                        Loading master payment receipts...
-                      </td>
-                    </tr>
+                    <GlassTableSkeleton rows={6} columns={11} hasActionColumn={canDelete} />
                   ) : paymentsList.length > 0 ? (
                     sortRowsByKey(paymentsList, masterSorts.payments || null, {
                       receiptNumber: (p: any) => p.receiptNumber || '',
@@ -2840,7 +2881,7 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 min-w-[150px]">
-                          <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Borrower'}</div>
+                          <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Customer'}</div>
                           <div className="text-[10px] text-stone-500 font-mono whitespace-normal break-words mt-0.5">
                             {p.customerId?.phone || p.customerPhone || '-'}
                             {p.customerId?.customerId ? ` • ${p.customerId.customerId}` : ''}
@@ -2853,7 +2894,7 @@ export const MasterData: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <span className="font-mono font-semibold text-stone-800">{p.loanId?.loanNumber || '-'}</span>
+                          <span title={p.loanId?.loanNumber || undefined} className="font-mono font-semibold text-stone-800">{formatShortLoanNumber(p.loanId?.loanNumber) || '-'}</span>
                           {p.loanId?.principal ? (
                             <p className="text-[10px] text-stone-500">₹{p.loanId.principal.toLocaleString('en-IN')}</p>
                           ) : null}
@@ -3118,11 +3159,7 @@ export const MasterData: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isTxLoading ? (
-                    <tr>
-                      <td colSpan={10} className="py-12 text-center text-stone-400 font-medium">
-                        Loading cashbook journal transactions...
-                      </td>
-                    </tr>
+                    <GlassTableSkeleton rows={6} columns={10} hasActionColumn={canDelete} />
                   ) : cashTransactionsList.length > 0 ? (
                     sortRowsByKey(cashTransactionsList, masterSorts.cashTx || null, {
                       vNo: (tx: any) => tx.vNo || '',
@@ -3320,7 +3357,7 @@ export const MasterData: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Borrower: {editingCustomer.name}</span>
+                  <span>Edit Customer: {editingCustomer.name}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update customer contact information, operational area, and permanent identity credentials.
@@ -3485,7 +3522,7 @@ export const MasterData: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Loan: {editingLoan.loanNumber}</span>
+                  <span title={editingLoan.loanNumber}>Edit Loan: {formatShortLoanNumber(editingLoan.loanNumber)}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update contractual terms, principal, interest, paid sums, status, and route scheduling.
@@ -3930,7 +3967,7 @@ export const MasterData: React.FC = () => {
                   <span>Manual Customer Profile Merge Tool</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Consolidate a duplicate borrower account into an existing primary borrower profile.
+                  Consolidate a duplicate customer account into an existing primary customer profile.
                 </p>
               </div>
               <button onClick={() => setIsMergeModalOpen(false)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">

@@ -30,7 +30,7 @@ export const ShowFilterBar: React.FC<ShowFilterBarProps> = ({
   staffList,
   staffValue = 'ALL',
   onStaffChange,
-  staffAllLabel = 'All Assigned Staff',
+  staffAllLabel = 'All Staff / Collectors',
   statusOptions,
   statusValue = 'ALL',
   onStatusChange,

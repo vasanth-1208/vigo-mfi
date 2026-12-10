@@ -11,7 +11,7 @@ import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
 import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
-import { recordCashbookEntry } from '../services/cashbookService';
+import { recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { getNextReceiptNumber } from '../services/receiptService';
@@ -30,6 +30,8 @@ import { Counter } from '../models/Counter';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
+import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import {
   ACTIVE_PORTFOLIO_STATUSES,
   OVERDUE_STATUSES,
@@ -38,6 +40,23 @@ import {
 } from '../utils/loanStatus';
 
 const router = Router();
+
+async function buildUniqueLoanNumber(
+  prefix: string,
+  branchCode: string,
+  groupCode: string | number,
+  customerCode: string
+): Promise<string> {
+  const base = `${prefix}-${branchCode}-LN-${groupCode}-${customerCode}`;
+  if (!(await Loan.exists({ loanNumber: base }))) {
+    return base;
+  }
+  let suffix = 2;
+  while (await Loan.exists({ loanNumber: `${base}-${suffix}` })) {
+    suffix++;
+  }
+  return `${base}-${suffix}`;
+}
 
 router.use(authenticate);
 router.use(enforceBranchScope);
@@ -85,9 +104,13 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
 
       if (req.user?.role === 'COLLECTION_STAFF') {
         const staffId = req.user?.id || req.user?._id;
+        const csGroupFilter: any = { staffId };
+        if (branch._id) csGroupFilter.branchId = branch._id;
+        const csGroupIds = await Group.find(csGroupFilter).distinct('_id');
         query.$or = [
           { assignedStaffId: staffId },
-          { 'verification.verifiedBy': staffId }
+          { 'verification.verifiedBy': staffId },
+          ...(csGroupIds.length > 0 ? [{ groupId: { $in: csGroupIds } }] : [])
         ];
       }
 
@@ -146,6 +169,7 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
       if (search && String(search).trim()) {
         const sTerm = String(search).trim();
         const sRegex = new RegExp(sTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const loanSearchRegex = buildLoanNumberSearchRegex(sTerm);
         const custFilter: any = { $or: [{ name: sRegex }, { phone: sRegex }, { customerId: sRegex }] };
         const grpFilter: any = { $or: [{ name: sRegex }, { groupCode: !isNaN(Number(sTerm)) ? Number(sTerm) : -1 }] };
         if (branch._id) {
@@ -159,7 +183,7 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
 
         const searchFilter = {
           $or: [
-            { loanNumber: sRegex },
+            { loanNumber: loanSearchRegex },
             { customerName: sRegex },
             { customerPhone: sRegex },
             { customerId: { $in: matchingCustomerIds } },
@@ -290,39 +314,10 @@ router.get('/:id', async (req: Request, res: Response) => {
       : null;
 
     const { installments, rawPayments } = await withTenant(located.tenant, async () => {
-      let insts = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
+      const insts = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
       const pays = await Payment.find({ loanId: loan._id, isReversed: false })
         .populate('collectorId', 'name')
         .sort({ paymentDate: -1 });
-
-      // Auto-repair installments only for standard non-custom loans whose tier code matches cleanly
-      const isCustomLoan = loan.loanCategory === 'CUSTOM' || loan.productType === 'CUSTOM' || (Array.isArray(loan.slabs) && loan.slabs.length > 0);
-      if (!isCustomLoan && loan.productType && loan.tenureWeeks && loan.principal && insts.length > 0) {
-        const preset = await LoanTier.findOne({
-          code: loan.productType,
-          frequency: loan.repaymentFrequency || 'WEEKLY',
-          isActive: true
-        }).lean();
-        if (preset && preset.schedule.length > 0) {
-          const firstPresetP = preset.schedule[0]?.principal;
-          if (firstPresetP && insts[0].allocatedPrincipal !== firstPresetP && insts[0].status === 'PENDING') {
-            for (const inst of insts) {
-              if (inst.status === 'PENDING' && inst.paidAmount === 0) {
-                const match = preset.schedule.find(s => s.week === inst.installmentNumber);
-                if (match) {
-                  inst.allocatedPrincipal = match.principal;
-                  inst.allocatedInterest = match.interest;
-                  inst.allocatedSavings = match.savings;
-                  inst.expectedAmount = match.total;
-                  inst.balanceAmount = match.total;
-                  await inst.save();
-                }
-              }
-            }
-            insts = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
-          }
-        }
-      }
 
       return { installments: insts, rawPayments: pays };
     });
@@ -400,11 +395,12 @@ router.post('/calculate', async (req: Request, res: Response) => {
 });
 
 // Apply for a loan (Requires DELETE permission - creating comes under DELETE)
-router.post('/apply', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { customerId, groupId, principal, productType, tenureWeeks, notes, assignedStaffId, cycle } = req.body;
-    if (!customerId || !groupId || !principal) {
-      res.status(400).json({ success: false, message: 'Customer, group, and principal are required' });
+    const principalNum = Number(principal);
+    if (!customerId || !groupId || !Number.isFinite(principalNum) || principalNum <= 0) {
+      res.status(400).json({ success: false, message: 'Customer, group, and positive principal are required' });
       return;
     }
 
@@ -435,7 +431,7 @@ router.post('/apply', requirePagePermission('loans', 'DELETE'), async (req: Requ
         principal: parseFloat(principal),
         productType,
         tenureWeeks: tenureWeeks ? parseInt(tenureWeeks) : undefined,
-        startDate: new Date(),
+        startDate: getIstTodayNoonUtc(),
         collectionDay: group.collectionDay,
         frequency: repaymentFrequency,
         monthlyScheduleType: group.monthlyScheduleType,
@@ -449,8 +445,7 @@ router.post('/apply', requirePagePermission('loans', 'DELETE'), async (req: Requ
       const priorCustomerLoansCount = await Loan.countDocuments({ customerId: customer._id });
       const parsedCycle = cycle !== undefined ? Math.floor(Number(cycle)) : 0;
       const effectiveCycle = parsedCycle >= 1 ? parsedCycle : Math.max(group.cycle || 1, priorCustomerLoansCount + 1);
-      const cycleSuffix = effectiveCycle > 1 ? `-C${effectiveCycle}` : '';
-      const loanNumber = `VIGO-${bCode}-LN-${group.groupCode}-${customer.customerId}${cycleSuffix}`;
+      const loanNumber = await buildUniqueLoanNumber('VIGO', bCode, group.groupCode, customer.customerId);
 
       let staffName = '';
       let initialStatus: any = 'SUBMITTED';
@@ -935,11 +930,16 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
       await Loan.findByIdAndDelete(loan._id);
 
       if (loan.groupId) {
-        const activeGroupCount = await Loan.countDocuments({
+        const activeGroupLoans = await Loan.find({
           groupId: loan.groupId,
-          status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+          status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] }
+        })
+          .select('status')
+          .lean();
+        await Group.findByIdAndUpdate(loan.groupId, {
+          totalMembers: activeGroupLoans.length,
+          status: activeGroupLoans.length > 0 ? 'LIVE' : 'CLOSED'
         });
-        await Group.findByIdAndUpdate(loan.groupId, { totalMembers: activeGroupCount });
       }
 
       if (loan.customerId) {
@@ -1112,7 +1112,7 @@ router.post('/:id/reject', requirePagePermission('loans', 'DELETE'), async (req:
 // Disburse Loan (Requires DELETE permission)
 router.post('/:id/disburse', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
   try {
-    const { disbursementDate = new Date() } = req.body;
+    const { disbursementDate = getIstTodayNoonUtc() } = req.body;
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id).populate('groupId'));
     if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'Loan not found' });
@@ -1269,7 +1269,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       return;
     }
 
-    const paymentDate = settlementDate ? new Date(settlementDate) : new Date();
+    const paymentDate = settlementDate ? new Date(settlementDate) : getIstTodayNoonUtc();
     const quote = calculateEarlySettlement(loan, paymentDate);
     const totalRemaining = quote.outstandingTotal;
     const discount = Math.max(0, parseFloat(String(discountAmount)) || 0);
@@ -1303,14 +1303,19 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       const planByInstId = new Map(plan.map((p) => [String(p.installmentId), p]));
 
       const allocations: any[] = [];
+      const waivedInstallments: any[] = [];
       for (const inst of unpaidInstallments) {
         const row = planByInstId.get(String(inst._id));
         if (!row) continue;
 
+        const prevPaidBefore = Number(inst.paidAmount || 0);
+        const prevPaidDateBefore = inst.paidDate || null;
+        const prevBalanceBefore = Number(inst.balanceAmount || 0);
+
         inst.paidAmount = row.newPaidAmount;
         inst.balanceAmount = 0;
         inst.status = row.status;
-        inst.paidDate = row.cashForInst > 0 ? paymentDate : null as any;
+        inst.paidDate = row.cashForInst > 0 ? paymentDate : (prevPaidBefore > 0 ? prevPaidDateBefore : (null as any));
         inst.remarks =
           discount > 0 && row.status === 'PAID'
             ? `Early Settled (Full Collected; ₹${discount} Discount Debited to Expenses)`
@@ -1327,6 +1332,15 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
             principalPortion: row.principalPortion,
             interestPortion: row.interestPortion,
             savingsPortion: row.savingsPortion
+          });
+        }
+        const waivedAmt = Math.max(0, prevBalanceBefore - Number(row.cashForInst || 0));
+        if (row.status === 'WAIVED' || waivedAmt > 0) {
+          waivedInstallments.push({
+            installmentId: inst._id,
+            installmentNumber: inst.installmentNumber,
+            waivedAmount: waivedAmt,
+            prevPaidDate: prevPaidDateBefore
           });
         }
       }
@@ -1352,7 +1366,8 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
             paymentMethod,
             referenceNo,
             remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : 'Refunded in cash'})). ${remarks}`.trim(),
-            allocations
+            allocations,
+            waivedInstallments
           });
           break;
         } catch (err: any) {
@@ -1370,7 +1385,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       // Update loan status to SETTLED with full collection totalPaid (discount stored purely as remark/reference)
       const prevPaidOnLoan = Number(loan!.totalPaid) || 0;
       loan!.status = 'SETTLED';
-      loan!.totalPaid = isDeductSavings ? (prevPaidOnLoan + fullCollectionAmt) : Number(loan!.totalPayable || (prevPaidOnLoan + fullCollectionAmt));
+      loan!.totalPaid = prevPaidOnLoan + fullCollectionAmt;
       loan!.outstandingPrincipal = 0;
       loan!.outstandingInterest = 0;
       loan!.outstandingTotal = 0;
@@ -1397,7 +1412,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
 
       const grpName = ((loan!.groupId as any)?.name || loan!.groupName || 'GROUP');
       const custDoc = loan!.customerId ? await Customer.findById(loan!.customerId).select('name').lean() : null;
-      const custName = (custDoc as any)?.name || loan!.customerName || 'BORROWER';
+      const custName = (custDoc as any)?.name || loan!.customerName || 'CUSTOMER';
 
       // Record cashbook inflow for full settlement collection amount
       if (fullCollectionAmt > 0) {
@@ -1455,17 +1470,14 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
 
       // If savings is returned separately in cash (not deducted from settlement payoff), record cashbook outflow
       if (!isDeductSavings && savingsAmount > 0) {
-        await recordCashbookEntry({
+        await recordSavingsReturnRefundOnClosure({
           branchId: loan!.branchId,
+          loanId: loan!._id,
+          loanNumber: loan!.loanNumber,
+          groupName: grpName,
+          savingsAmount,
           transactionDate: paymentDate,
-          type: 'DEBIT',
           accountType,
-          category: `SAVINGS RETURN REFUND - ${grpName}`,
-          amount: savingsAmount,
-          vNo: loan!.loanNumber,
-          relatedEntityType: 'SETTLEMENT',
-          relatedEntityId: loan!._id,
-          description: `Savings return refunded to customer upon account closure for loan ${loan!.loanNumber}`,
           createdById: req.user?.id
         });
       }
@@ -1495,7 +1507,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
 });
 
 // POST /api/loans/create-manager-loan - Formal Loan Creation by Manager
-router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       customerId,
@@ -1518,7 +1530,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
       year = new Date().getFullYear(),
       month = '',
       collectionDay = 'MONDAY',
-      loanDate = new Date(),
+      loanDate = getIstTodayNoonUtc(),
       selectedPresetCode,
       productType: incomingProductType,
       groupId,
@@ -1538,10 +1550,25 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
       monthlyWeekday = 'FRIDAY'
     } = req.body;
 
-    if (!customerName || !area || !loanAmount || !noOfWeeks) {
+    const custPhoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    const nomPhoneDigits = String(nomineePhone || '').replace(/\D/g, '');
+    const missingFields: string[] = [];
+    if (!String(customerName || '').trim()) missingFields.push('Customer Name');
+    if (custPhoneDigits.length < 10) missingFields.push('Customer Phone No (10 digits)');
+    if (!String(area || '').trim()) missingFields.push('Area / Place');
+    if (!String(nomineeName || '').trim()) missingFields.push('Nominee Name');
+    if (nomPhoneDigits.length < 10) missingFields.push('Nominee Phone No (10 digits)');
+    if (!String(aadharNumber || '').trim()) missingFields.push('Aadhaar Number');
+    if (!String(groupNo ?? '').trim()) missingFields.push('Group No');
+    if (!String(groupName || '').trim()) missingFields.push('Group Name');
+    if (!String(loanDate || '').trim()) missingFields.push('Loan Date');
+    if (!(Number(loanAmount) > 0)) missingFields.push('Loan Amount');
+    if (!(Number(noOfWeeks) > 0)) missingFields.push('Tenure Weeks / Months');
+
+    if (missingFields.length > 0) {
       res.status(400).json({
         success: false,
-        message: 'Customer Name, Area, Loan Amount, and Tenure Weeks are mandatory.'
+        message: `Mandatory fields missing: ${missingFields.join(', ')}.`
       });
       return;
     }
@@ -1667,21 +1694,28 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
         }
       }
 
-      // 3. Generate Loan Number (include cycle suffix on Cycle 2+ so repeated loans never collide)
+      // 3. Generate Loan Number (omit cycle suffix; fall back to -2/-3 only if base number collides)
       const priorCustomerLoansCount = await Loan.countDocuments({ customerId: customer._id });
       const parsedCycle = cycle !== undefined ? Math.floor(Number(cycle)) : 0;
       const effectiveCycle = parsedCycle >= 1 ? parsedCycle : Math.max(group.cycle || 1, priorCustomerLoansCount + 1);
-      const cycleSuffix = effectiveCycle > 1 ? `-C${effectiveCycle}` : '';
       const finalLoanNumber = loanNumber && String(loanNumber).trim()
         ? String(loanNumber).trim().toUpperCase()
-        : `VIGO-${bCode}-LN-${group.groupCode}-${customer.customerId}${cycleSuffix}`;
+        : await buildUniqueLoanNumber('VIGO', bCode, group.groupCode, customer.customerId);
 
       // 4. Calculate Total Payable and Weeks Split
-      const principalNum = parseFloat(String(loanAmount));
-      const interestNum = parseFloat(String(interest));
-      const docChargeNum = parseFloat(String(documentCharge));
-      const savingsNum = parseFloat(String(savingsAmount));
-      const tenureNum = parseInt(String(noOfWeeks));
+      const principalNum = parseFloat(String(loanAmount ?? ''));
+      const rawInterestNum = parseFloat(String(interest ?? '0'));
+      const rawDocChargeNum = parseFloat(String(documentCharge ?? '0'));
+      const rawSavingsNum = parseFloat(String(savingsAmount ?? '0'));
+      const interestNum = Number.isFinite(rawInterestNum) ? rawInterestNum : 0;
+      const docChargeNum = Number.isFinite(rawDocChargeNum) ? rawDocChargeNum : 0;
+      const savingsNum = Number.isFinite(rawSavingsNum) ? rawSavingsNum : 0;
+      const tenureNum = parseInt(String(noOfWeeks ?? ''), 10);
+      if (!Number.isFinite(principalNum) || principalNum <= 0 || !Number.isFinite(tenureNum) || tenureNum <= 0 || interestNum < 0 || docChargeNum < 0 || savingsNum < 0) {
+        const err: any = new Error('Loan amount & tenure must be greater than 0, and charges cannot be negative');
+        err.statusCode = 400;
+        throw err;
+      }
 
       let splitSchedule: any[] = weeksAmountSplit;
       const presetCandidate = selectedPresetCode || incomingProductType;
@@ -1723,6 +1757,24 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'DELETE'), as
               total: p + intr + sav
             };
           });
+        }
+      }
+
+      if (Array.isArray(splitSchedule) && splitSchedule.length > 0) {
+        if (splitSchedule.length !== tenureNum) {
+          const err: any = new Error(`Amortization schedule length (${splitSchedule.length}) must match tenure (${tenureNum}).`);
+          err.statusCode = 400;
+          throw err;
+        }
+        const splitP = splitSchedule.reduce((s, r) => s + (Number(r.principal) || 0), 0);
+        const splitI = splitSchedule.reduce((s, r) => s + (Number(r.interest) || 0), 0);
+        const splitS = splitSchedule.reduce((s, r) => s + (Number(r.savings) || 0), 0);
+        const splitTot = splitP + splitI + splitS;
+        const expectedTot = principalNum + interestNum + savingsNum;
+        if (Math.abs(splitTot - expectedTot) > 1) {
+          const err: any = new Error(`Amortization schedule total (₹${splitTot}) must match Principal + Interest + Savings (₹${expectedTot}).`);
+          err.statusCode = 400;
+          throw err;
         }
       }
 

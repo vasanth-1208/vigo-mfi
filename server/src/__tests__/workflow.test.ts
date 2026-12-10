@@ -719,6 +719,135 @@ describe('Transfers, Collections Reversal Approval, Logs RBAC, Chat & Notificati
     expect(mLoan1.routeRemaining).toBe(350);
   });
 
+  it('combines LIVE route totals and OVERDUE (CLOSED_OD) arrears totals cleanly in mode=ALL', async () => {
+    const custLive = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'VIGO-PP-CUST-8891',
+      name: 'Combined Mode Live Customer',
+      phone: '9888888891',
+      address: 'Punjai Puliyampatti'
+    });
+    const custOd = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'VIGO-PP-CUST-8892',
+      name: 'Combined Mode ClosedOD Customer',
+      phone: '9888888892',
+      address: 'Punjai Puliyampatti'
+    });
+    const grp = await Group.create({
+      branchId: plBranchId,
+      groupCode: 889,
+      name: 'COMBINED LIVE OD GROUP',
+      collectionDay: 'THURSDAY',
+      staffId: staffPlId,
+      staffName: 'PP Staff'
+    });
+
+    const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+    const todayNoon = new Date(`${todayIst}T12:00:00.000Z`);
+    const dayOffsets: Record<string, number> = { SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6 };
+    const dow = todayNoon.getUTCDay();
+    const diffThu = dayOffsets['THURSDAY'] - dow;
+    const thuDueUtc = new Date(todayNoon.getTime() + diffThu * 24 * 3600 * 1000);
+    const thuIso = thuDueUtc.toISOString().slice(0, 10);
+    const past1 = new Date(thuDueUtc.getTime() - 21 * 24 * 3600 * 1000);
+    const past2 = new Date(thuDueUtc.getTime() - 14 * 24 * 3600 * 1000);
+
+    const liveLoan = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'VIGO-PP-LN-8891',
+      customerId: custLive._id,
+      groupId: grp._id,
+      principal: 500,
+      interestRate: 10,
+      interestAmount: 50,
+      savingsAmount: 0,
+      totalPayable: 550,
+      tenureWeeks: 1,
+      installmentAmount: 550,
+      outstandingPrincipal: 500,
+      outstandingInterest: 50,
+      outstandingTotal: 550,
+      status: 'ACTIVE',
+      disbursedDate: past2,
+      collectionDay: 'THURSDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PP Staff'
+    });
+    const odLoan = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'VIGO-PP-LN-8892',
+      customerId: custOd._id,
+      groupId: grp._id,
+      principal: 1000,
+      interestRate: 10,
+      interestAmount: 100,
+      savingsAmount: 0,
+      totalPayable: 1100,
+      tenureWeeks: 2,
+      installmentAmount: 550,
+      outstandingPrincipal: 1000,
+      outstandingInterest: 100,
+      outstandingTotal: 1100,
+      status: 'CLOSED_OD',
+      disbursedDate: new Date(past1.getTime() - 7 * 24 * 3600 * 1000),
+      collectionDay: 'THURSDAY',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PP Staff'
+    });
+
+    await Installment.create([
+      {
+        loanId: liveLoan._id, customerId: custLive._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: thuDueUtc, expectedAmount: 550,
+        allocatedPrincipal: 500, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 550, status: 'PENDING'
+      },
+      {
+        loanId: odLoan._id, customerId: custOd._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: past1, expectedAmount: 550,
+        allocatedPrincipal: 500, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 550, status: 'OVERDUE'
+      },
+      {
+        loanId: odLoan._id, customerId: custOd._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 2, dueDate: past2, expectedAmount: 550,
+        allocatedPrincipal: 500, allocatedInterest: 50, allocatedSavings: 0,
+        paidAmount: 0, balanceAmount: 550, status: 'OVERDUE'
+      }
+    ]);
+
+    const [liveRes, odRes, allRes] = await Promise.all([
+      request(app)
+        .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=LIVE&date=${thuIso}`)
+        .set('Authorization', `Bearer ${mainAdminToken}`)
+        .set('x-force-refresh', '1')
+        .expect(200),
+      request(app)
+        .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=OVERDUE&date=${thuIso}`)
+        .set('Authorization', `Bearer ${mainAdminToken}`)
+        .set('x-force-refresh', '1')
+        .expect(200),
+      request(app)
+        .get(`/api/collections/daily-sheet?weekday=THURSDAY&branchId=${plBranchId}&mode=ALL&date=${thuIso}`)
+        .set('Authorization', `Bearer ${mainAdminToken}`)
+        .set('x-force-refresh', '1')
+        .expect(200)
+    ]);
+
+    const liveGrp = (liveRes.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+    const odGrp = (odRes.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+    const allGrp = (allRes.body.groups || []).find((g: any) => String(g.group?._id) === String(grp._id));
+
+    expect(liveGrp.expectedTotal).toBe(550);
+    expect(liveGrp.remainingDue).toBe(550);
+    expect(odGrp.expectedTotal).toBe(1100);
+    expect(odGrp.remainingDue).toBe(1100);
+    expect(allGrp.expectedTotal).toBe(1650);
+    expect(allGrp.remainingDue).toBe(1650);
+    expect(allGrp.members.map((m: any) => String(m.loanId))).toEqual([String(liveLoan._id), String(odLoan._id)]);
+  });
+
   it('marks only current route installment on targetInstallmentOnly Mark Paid while keeping FIFO for Action modal', async () => {
     const cust = await Customer.create({
       branchId: plBranchId,
@@ -909,5 +1038,126 @@ describe('Transfers, Collections Reversal Approval, Logs RBAC, Chat & Notificati
     expect(ow1After.status).toBe('PARTIAL');
     expect(ow1After.paidAmount).toBe(400);
     expect(ow1After.balanceAmount).toBe(350);
+  });
+
+  it('records Savings Return Refund DEBIT in Cashbook Ledger when weekly or monthly loan closes on final payment and reverses cleanly', async () => {
+    const cust = await Customer.create({
+      branchId: plBranchId,
+      customerId: 'VIGO-PP-CUST-9910',
+      name: 'Savings Closure Customer',
+      phone: '9999109910',
+      address: 'Pollachi'
+    });
+    const grp = await Group.create({
+      branchId: plBranchId,
+      groupCode: 991,
+      name: 'SAVINGS CLOSURE GRP',
+      collectionDay: 'MONTHLY',
+      staffId: staffPlId,
+      staffName: 'PL Staff'
+    });
+    const loan = await Loan.create({
+      branchId: plBranchId,
+      loanNumber: 'VIGO-PP-LN-9910',
+      customerId: cust._id,
+      groupId: grp._id,
+      principal: 2000,
+      interestRate: 20,
+      interestAmount: 400,
+      savingsAmount: 200,
+      totalPayable: 2600,
+      tenureWeeks: 2,
+      repaymentFrequency: 'MONTHLY',
+      collectionDay: 'MONTHLY',
+      installmentAmount: 1300,
+      outstandingPrincipal: 1000,
+      outstandingInterest: 200,
+      outstandingTotal: 1300,
+      totalPaid: 1300,
+      status: 'ACTIVE',
+      assignedStaffId: staffPlId,
+      assignedStaffName: 'PL Staff'
+    });
+    const [m1, m2] = await Installment.create([
+      {
+        loanId: loan._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 1, dueDate: new Date('2026-11-05T00:00:00Z'), expectedAmount: 1300,
+        allocatedPrincipal: 1000, allocatedInterest: 200, allocatedSavings: 100,
+        paidAmount: 1300, balanceAmount: 0, status: 'PAID', paidDate: new Date('2026-11-05T12:00:00Z')
+      },
+      {
+        loanId: loan._id, customerId: cust._id, groupId: grp._id, branchId: plBranchId,
+        installmentNumber: 2, dueDate: new Date('2026-12-05T00:00:00Z'), expectedAmount: 1300,
+        allocatedPrincipal: 1000, allocatedInterest: 200, allocatedSavings: 100,
+        paidAmount: 0, balanceAmount: 1300, status: 'PENDING'
+      }
+    ]);
+    expect(m1.status).toBe('PAID');
+
+    const closeDate = '2026-12-05';
+    const branchBefore: any = await Branch.findById(plBranchId).lean();
+    const cashBefore = Number(branchBefore?.cashBalance || 0);
+
+    const payRes = await request(app)
+      .post('/api/collections/record')
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .send({
+        loanId: String(loan._id),
+        installmentId: String(m2._id),
+        amount: 1300,
+        paymentMethod: 'CASH',
+        collectionDate: closeDate
+      })
+      .expect(201);
+
+    const closedLoan: any = await Loan.findById(loan._id).lean();
+    expect(closedLoan.status).toBe('CLOSED');
+    expect(closedLoan.outstandingTotal).toBe(0);
+
+    // Cashbook DEBIT entry recorded just like early settlement
+    const refundTx: any = await CashTransaction.findOne({
+      branchId: plBranchId,
+      relatedEntityType: 'SETTLEMENT',
+      relatedEntityId: loan._id,
+      type: 'DEBIT'
+    }).lean();
+    expect(refundTx).toBeTruthy();
+    expect(refundTx.amount).toBe(200);
+    expect(refundTx.vNo).toBe('VIGO-PP-LN-9910');
+    expect(refundTx.category).toContain('SAVINGS RETURN REFUND');
+
+    // Net vault cash increases by 1300 collected - 200 savings refunded = 1100
+    const branchAfterClose: any = await Branch.findById(plBranchId).lean();
+    expect(Number(branchAfterClose?.cashBalance || 0) - cashBefore).toBe(1100);
+
+    // Cashbook Daily Ledger displays the DEBIT entry with customer + group details
+    const ledgerRes = await request(app)
+      .get(`/api/cashbook/daily-ledger?branchId=${plBranchId}&date=${closeDate}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .expect(200);
+    const refundDebitRow = (ledgerRes.body.debits || []).find(
+      (d: any) => String(d.vNo || '') === 'VIGO-PP-LN-9910' && String(d.category || '').includes('SAVINGS RETURN REFUND')
+    );
+    expect(refundDebitRow).toBeTruthy();
+    expect(refundDebitRow.amount).toBe(200);
+    expect(refundDebitRow.particulars).toContain('Savings Closure Customer');
+
+    // Reversing final collection removes the Savings Return Refund CashTransaction and restores cash balance
+    await request(app)
+      .post(`/api/collections/reverse/${payRes.body.payment._id}`)
+      .set('Authorization', `Bearer ${mainAdminToken}`)
+      .expect(200);
+
+    const reopenedLoan: any = await Loan.findById(loan._id).lean();
+    expect(reopenedLoan.status).not.toBe('CLOSED');
+    const refundAfterReverse = await CashTransaction.findOne({
+      branchId: plBranchId,
+      relatedEntityType: 'SETTLEMENT',
+      relatedEntityId: loan._id,
+      type: 'DEBIT'
+    }).lean();
+    expect(refundAfterReverse).toBeNull();
+    const branchAfterReverse: any = await Branch.findById(plBranchId).lean();
+    expect(Number(branchAfterReverse?.cashBalance || 0)).toBe(cashBefore);
   });
 });

@@ -1,29 +1,15 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-
-interface PwaContextType {
-  isInstallable: boolean;
-  isInstalled: boolean;
-  installApp: () => Promise<void>;
-}
-
-const PwaContext = createContext<PwaContextType>({
-  isInstallable: false,
-  isInstalled: false,
-  installApp: async () => {}
-});
+import React, { useState, useEffect } from 'react';
+import { PwaContext } from './appContexts';
 
 export const PwaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState<boolean>(false);
-  const [isInstalled, setIsInstalled] = useState<boolean>(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => (
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches || (window.navigator as any).standalone === true)
+  ));
 
   useEffect(() => {
-    // Check if running in standalone mode (already installed)
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as any).standalone === true;
-    if (isStandalone) {
-      setIsInstalled(true);
-    }
 
     const handleBeforeInstall = (e: Event) => {
       // Prevent automatic mini-infobar so our custom install UI is shown
@@ -64,6 +50,4 @@ export const PwaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     </PwaContext.Provider>
   );
 };
-
-export const usePwa = () => useContext(PwaContext);
 

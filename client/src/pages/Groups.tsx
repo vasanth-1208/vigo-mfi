@@ -1,10 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, Trash2, X, Eye, EyeOff } from 'lucide-react';
+import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, Eye, EyeOff, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
@@ -23,6 +22,7 @@ export const Groups: React.FC = () => {
   const [search, setSearch] = useState('');
   const [staffFilter, setStaffFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'LIVE' | 'CLOSED' | 'ALL'>('LIVE');
+  const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
@@ -51,7 +51,7 @@ export const Groups: React.FC = () => {
   });
   const [editGroupError, setEditGroupError] = useState('');
 
-  const todayWeekday = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()];
+  const [todayWeekday] = useState<string>(() => ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'][new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()]);
 
   const { data: staffUsersData } = useQuery({
     queryKey: ['staffUsersList', selectedBranchId],
@@ -97,16 +97,6 @@ export const Groups: React.FC = () => {
     }
   });
 
-  const deleteGroupMutation = useMutation({
-    mutationFn: (id: string) => api.deleteGroup(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-    },
-    onError: (err: any) => {
-      alert(err.message || 'Failed to delete group');
-    }
-  });
-
   const handleOpenEdit = (g: any) => {
     setEditingGroup(g);
     setEditGroupForm({
@@ -134,12 +124,6 @@ export const Groups: React.FC = () => {
       id: editingGroup._id,
       data: editGroupForm
     });
-  };
-
-  const handleDeleteGroup = (g: any) => {
-    if (window.confirm(`Are you sure you want to permanently delete group "${g.name}" (Group #${g.groupCode})? This action cannot be undone.`)) {
-      deleteGroupMutation.mutate(g._id);
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -190,6 +174,28 @@ export const Groups: React.FC = () => {
 
   const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
   const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
+
+  const getMasonryCols = () => {
+    if (typeof window === 'undefined') return 3;
+    if (window.innerWidth >= 1024) return 3;
+    if (window.innerWidth >= 768) return 2;
+    return 1;
+  };
+  const [columnCount, setColumnCount] = useState<number>(getMasonryCols);
+
+  useEffect(() => {
+    const onResize = () => setColumnCount(getMasonryCols());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const masonryColumns = useMemo(() => {
+    const cols: any[][] = Array.from({ length: columnCount }, () => []);
+    renderedGroups.forEach((g: any, idx: number) => {
+      cols[idx % columnCount].push(g);
+    });
+    return cols;
+  }, [renderedGroups, columnCount]);
 
   return (
     <div className="space-y-6">
@@ -307,29 +313,50 @@ export const Groups: React.FC = () => {
       </div>
 
       {/* Grid of Groups */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
         {isLoading ? (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium glass-skeleton rounded-2xl">
-            Loading groups...
-          </div>
+          <>
+            {[1, 2, 3, 4, 5, 6].map((idx) => (
+              <div key={idx} className="glass-skeleton p-5 rounded-2xl space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-2 flex-1">
+                    <div className="h-5 w-44 bg-stone-300 dark:bg-stone-700 rounded-full" />
+                    <div className="h-5 w-36 bg-stone-300 dark:bg-stone-700 rounded-md" />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="h-5 w-12 bg-emerald-500/20 rounded-full" />
+                    <div className="w-7 h-7 bg-stone-200 dark:bg-stone-800 rounded-lg" />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </>
         ) : isError ? (
           <div className="col-span-full py-12 text-center text-xs text-rose-600 font-bold bg-rose-50/70 dark:bg-rose-950/30 rounded-2xl border border-rose-300 dark:border-rose-800">
             {(error as any)?.message || 'Failed to load groups. Please try again.'}
           </div>
         ) : renderedGroups.length > 0 ? (
-          renderedGroups.map((g: any) => {
+          masonryColumns.map((colGroups, colIdx) => (
+            <div key={`grp-col-${colIdx}`} className="flex flex-col gap-4">
+              {colGroups.map((g: any) => {
             const isBusinessLoanGroup = Number(g.groupCode) >= 9000;
             const grpBranchCode = (g.branchId?.code || selectedBranch?.code || '').toUpperCase();
+            const isExpanded = Boolean(expandedGroupIds[g._id]);
             return (
             <div
               key={g._id}
-              className="glass-card perf-list-card p-5 rounded-2xl space-y-3"
+              className="glass-card perf-list-card p-5 rounded-2xl"
             >
-              <div className="flex items-start justify-between">
-                <div>
+              <button
+                type="button"
+                onClick={() => setExpandedGroupIds(prev => ({ ...prev, [g._id]: !isExpanded }))}
+                className="w-full text-left flex items-start justify-between gap-2 cursor-pointer"
+                aria-expanded={isExpanded}
+              >
+                <div className="min-w-0">
                   <span 
                     title={g.cycle === 1 ? 'Cycle 1: Initial loan round' : `Cycle ${g.cycle}: Renewal loan round after successfully clearing previous cycle`}
-                    className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs inline-flex items-center gap-1.5"
+                    className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs inline-flex items-center gap-1.5 flex-wrap"
                   >
                     <span>
                       {isBusinessLoanGroup
@@ -343,109 +370,108 @@ export const Groups: React.FC = () => {
                   </span>
                   <h3 className="text-base font-black text-stone-900 mt-2">{g.name}</h3>
                 </div>
-                <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${
-                  g.status === 'LIVE' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-stone-100 text-stone-700 border border-stone-300'
-                }`}>
-                  {g.status}
-                </span>
-              </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${
+                    g.status === 'LIVE' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-stone-100 text-stone-700 border border-stone-300'
+                  }`}>
+                    {g.status}
+                  </span>
+                  <span className="p-1.5 rounded-lg bg-[#edf5ef] border border-[#cde0d3] text-[#164b29]">
+                    {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </span>
+                </div>
+              </button>
 
-              <div className="space-y-1.5 text-xs text-stone-600 pt-2 border-t border-[#dcebe0]">
-                <div className="flex items-center justify-between">
-                  <span className="text-stone-500 flex items-center gap-1 font-medium">
-                    <Calendar className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Collection Day:</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                    <span className="font-bold text-[#164b29] dark:!text-[#ecc26a] uppercase">{g.collectionDay}</span>
-                    {formatMonthlyScheduleLabel(g) && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
-                        {formatMonthlyScheduleLabel(g)}
+              {isExpanded && (
+                <div className="mt-3 space-y-3">
+                  <div className="space-y-1.5 text-xs text-stone-600 pt-2 border-t border-[#dcebe0]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-stone-500 flex items-center gap-1 font-medium">
+                        <Calendar className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Collection Day:</span>
                       </span>
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-stone-500 flex items-center gap-1 font-medium">
-                    <MapPin className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Area:</span>
-                  </span>
-                  <span className="font-bold text-stone-800">{g.area || '-'}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-stone-500 flex items-center gap-1 font-medium">
-                    <UserCheck className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Staff Collector:</span>
-                  </span>
-                  <span className="font-bold text-stone-800">{g.staffName || 'Unassigned'}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-stone-500 font-medium shrink-0">Group Head:</span>
-                  <div className="font-bold text-stone-800 flex items-center gap-1.5 flex-wrap justify-end">
-                    <span>{g.headName || '-'}</span>
-                    {g.headPhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(g.headPhone) && (
-                      g.headPhone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
-                        const trimmed = rawPh.trim();
-                        const digits = trimmed.replace(/[^0-9+]/g, '');
-                        if (!digits) return null;
-                        return (
-                          <a
-                            key={pIdx}
-                            href={`tel:${digits}`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#edf5ef] hover:bg-emerald-50 text-emerald-800 hover:text-emerald-900 font-mono text-[11px] font-bold rounded border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                            title={`Click to call ${g.headName} (${trimmed})`}
-                          >
-                            <Phone className="w-2.5 h-2.5 text-emerald-600" />
-                            <span>{trimmed}</span>
-                          </a>
-                        );
-                      })
-                    )}
+                      <span className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                        <span className="font-bold text-[#164b29] dark:!text-[#ecc26a] uppercase">{g.collectionDay}</span>
+                        {formatMonthlyScheduleLabel(g) && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
+                            {formatMonthlyScheduleLabel(g)}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-stone-500 flex items-center gap-1 font-medium">
+                        <MapPin className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Area:</span>
+                      </span>
+                      <span className="font-bold text-stone-800">{g.area || '-'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-stone-500 flex items-center gap-1 font-medium">
+                        <UserCheck className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Staff Collector:</span>
+                      </span>
+                      <span className="font-bold text-stone-800">{g.staffName || 'Unassigned'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-stone-500 font-medium shrink-0">Group Head:</span>
+                      <div className="font-bold text-stone-800 flex items-center gap-1.5 flex-wrap justify-end">
+                        <span>{g.headName || '-'}</span>
+                        {g.headPhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(g.headPhone) && (
+                          g.headPhone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
+                            const trimmed = rawPh.trim();
+                            const digits = trimmed.replace(/[^0-9+]/g, '');
+                            if (!digits) return null;
+                            return (
+                              <a
+                                key={pIdx}
+                                href={`tel:${digits}`}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#edf5ef] hover:bg-emerald-50 text-emerald-800 hover:text-emerald-900 font-mono text-[11px] font-bold rounded border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
+                                title={`Click to call ${g.headName} (${trimmed})`}
+                              >
+                                <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                                <span>{trimmed}</span>
+                              </a>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#dcebe0] flex items-center justify-between gap-2">
+                    <span className="text-xs text-stone-500 font-bold shrink-0">
+                      {g.totalMembers || 0} Members
+                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                      <Link
+                        to={`/groups/${g._id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-xs border border-[#cde0d3] transition cursor-pointer"
+                        title="View details"
+                      >
+                        <span>Details</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 text-amber-700" />
+                      </Link>
+
+                      {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canEdit && (
+                        <button
+                          onClick={() => handleOpenEdit(g)}
+                          className="inline-flex items-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                          title="Edit Group (All Fields)"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-
-              <div className="pt-3 border-t border-[#dcebe0] flex items-center justify-between gap-2">
-                <span className="text-xs text-stone-500 font-bold shrink-0">
-                  {g.totalMembers || 0} Members
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                  <Link
-                    to={`/groups/${g._id}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-xs border border-[#cde0d3] transition cursor-pointer"
-                    title="View details"
-                  >
-                    <span>Details</span>
-                    <ArrowUpRight className="w-3.5 h-3.5 text-amber-700" />
-                  </Link>
-
-                  {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canEdit && (
-                    <button
-                      onClick={() => handleOpenEdit(g)}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                      title="Edit Group (All Fields)"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-                      <span>Edit</span>
-                    </button>
-                  )}
-
-                  {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canDelete && (
-                    <button
-                      onClick={() => handleDeleteGroup(g)}
-                      disabled={deleteGroupMutation.isPending}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-xs border border-rose-300 transition cursor-pointer disabled:opacity-50"
-                      title="Delete Group (Admin Only)"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                      <span>Delete</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+              )}
             </div>
             );
-          })
+          })}
+            </div>
+          ))
         ) : (
           <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#112419]/70 backdrop-blur-xs rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
             {isStaff

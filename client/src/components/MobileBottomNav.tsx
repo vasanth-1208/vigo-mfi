@@ -20,9 +20,7 @@ import {
   Building2,
   UserCheck
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
-import { useSidebar } from '../context/SidebarContext';
+import { useAuth, useBranch, useSidebar } from '../context/appContexts';
 import { hasPageAccess } from '../utils/permissions';
 
 interface NavItemConfig {

@@ -19,8 +19,7 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { BranchPermissionsMap, PermissionLevel } from '../types';
 import {
@@ -29,6 +28,7 @@ import {
   getDefaultBranchMapForRole,
   getPageCapabilities
 } from '../utils/permissions';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 
 const extractId = (val: any): string => {
   if (!val) return '';
@@ -549,9 +549,7 @@ export const Staff: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
               {isLoading ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-10 text-stone-400 dark:text-stone-500 font-medium">Loading user accounts...</td>
-                </tr>
+                <GlassTableSkeleton rows={5} columns={8} />
               ) : sortedUsers.length > 0 ? (
                 sortedUsers.map((u: any) => {
                   const targetUserId = extractId(u._id || u.id);
@@ -1013,13 +1011,13 @@ export const Staff: React.FC = () => {
           {
             value: 'EDIT',
             label: 'Edit',
-            hint: 'Edit Only (No Create/Del)',
+            hint: 'Create & Edit (No Delete)',
             activeCls: 'bg-sky-600 text-white border-sky-700'
           },
           {
             value: 'DELETE',
             label: 'Full / Del',
-            hint: 'Create, Edit & Delete',
+            hint: 'Full Access (Incl. Delete)',
             activeCls: 'bg-emerald-600 text-white border-emerald-700'
           }
         ];
@@ -1035,7 +1033,7 @@ export const Staff: React.FC = () => {
                     <span>Branch & Action Permissions: {permissionsUser.name}</span>
                   </h3>
                   <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
-                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Edit existing records only, <strong>Full / Del</strong> = Create, Edit & Delete (like Admin).
+                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Create &amp; edit records, <strong>Full / Del</strong> = Full access including delete &amp; approvals.
                   </p>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60">

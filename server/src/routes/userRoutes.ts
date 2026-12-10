@@ -1,13 +1,17 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User';
+import { Group } from '../models/Group';
+import { Loan } from '../models/Loan';
+import { Expense } from '../models/Expense';
+import { FollowUp } from '../models/FollowUp';
 import { authenticate, invalidateUserAuthCache } from '../middleware/auth';
 import {
   assertBranchActionPermission,
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
-import { withTenant } from '../config/tenantContext';
+import { getSecondaryConnection, withTenant } from '../config/tenantContext';
 import {
   ALL_PAGE_KEYS,
   extractBranchIdString,
@@ -52,7 +56,7 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-router.post('/', requirePagePermission('staff', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode } = req.body;
     const cleanUsername = String(username || '').trim().toLowerCase();
@@ -393,6 +397,31 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-passwordHash').populate('branchId')
     );
     invalidateUserAuthCache(String(req.params.id));
+
+    // Propagate staff display name renames to denormalized Group, Loan, Expense & FollowUp records
+    if (updates.name && updates.name !== existing.name) {
+      const oldName = String(existing.name || '').trim();
+      const staffFilter = oldName
+        ? { $or: [{ staffId: existing._id }, { staffName: oldName }] }
+        : { staffId: existing._id };
+      const loanFilter = oldName
+        ? { $or: [{ assignedStaffId: existing._id }, { assignedStaffName: oldName }] }
+        : { assignedStaffId: existing._id };
+
+      const syncStaffName = async () => {
+        await Promise.all([
+          Group.updateMany(staffFilter, { $set: { staffName: updates.name } }),
+          Loan.updateMany(loanFilter, { $set: { assignedStaffName: updates.name } }),
+          Expense.updateMany(staffFilter, { $set: { staffName: updates.name } }),
+          FollowUp.updateMany(staffFilter, { $set: { staffName: updates.name } })
+        ]);
+      };
+
+      await withTenant('PP', syncStaffName);
+      if (getSecondaryConnection()) {
+        await withTenant('SECONDARY', syncStaffName);
+      }
+    }
 
     res.json({ success: true, user, message: 'Staff profile updated successfully' });
   } catch (error: any) {

@@ -22,21 +22,18 @@ import {
   Trash2
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
-import { useSidebar } from '../context/SidebarContext';
-import { useTheme } from '../context/ThemeContext';
+import { useAuth, useBranch, useSidebar, useTheme } from '../context/appContexts';
 import { getOutboxItems, OUTBOX_CHANGED_EVENT } from '../utils/offlineDb';
 import { syncOfflineOutbox } from '../utils/offlineSync';
 import { api, withForceRefresh } from '../services/api';
 import { getPageCapabilities, getRoutePageKey } from '../utils/permissions';
+import { useScopedState } from '../hooks/useScopedState';
 
 export const Navbar: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { user, logout, isOnline } = useAuth();
   const {
-    branches,
     accessibleBranches,
     selectedBranchId,
     setSelectedBranchId,
@@ -52,8 +49,8 @@ export const Navbar: React.FC = () => {
   const pageCaps = currentPageKey ? getPageCapabilities(user, currentPageKey, selectedBranchId) : null;
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [outboxCounts, setOutboxCounts] = useState<{ pending: number; conflict: number }>({ pending: 0, conflict: 0 });
-  const [isNotifOpen, setIsNotifOpen] = useState(false);
-  const [isActionsOpen, setIsActionsOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useScopedState<boolean>(false, location.pathname);
+  const [isActionsOpen, setIsActionsOpen] = useScopedState<boolean>(false, location.pathname);
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const actionsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,11 +109,6 @@ export const Navbar: React.FC = () => {
   const isMainAdmin = user?.role === 'MAIN_ADMIN';
 
   useEffect(() => {
-    setIsNotifOpen(false);
-    setIsActionsOpen(false);
-  }, [location.pathname]);
-
-  useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (notifContainerRef.current && !notifContainerRef.current.contains(e.target as Node)) {
         setIsNotifOpen(false);
@@ -127,7 +119,7 @@ export const Navbar: React.FC = () => {
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [setIsNotifOpen, setIsActionsOpen]);
 
   useEffect(() => {
     const refreshCounts = async () => {
@@ -183,21 +175,24 @@ export const Navbar: React.FC = () => {
     }
   };
 
-  const now = new Date();
-  const todayStr = now.toLocaleDateString('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
+  const [{ todayStr, todayWeekday }] = useState(() => {
+    const now = new Date();
+    return {
+      todayStr: now.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      }),
+      todayWeekday: new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'long'
+      })
+        .format(now)
+        .toUpperCase()
+    };
   });
-
-  const todayWeekday = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Kolkata',
-    weekday: 'long'
-  })
-    .format(now)
-    .toUpperCase();
 
   return (
     <header className="h-16 bg-[#ffffff] dark:bg-[#0d1d14] border-b border-[#cde0d3] dark:border-[#1e3d2b] px-2.5 sm:px-6 flex items-center justify-between no-print z-30 sticky top-0 shadow-xs transition-colors duration-200">

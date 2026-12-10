@@ -63,11 +63,12 @@ export async function getCachedActiveBranches(): Promise<ScopedBranchInfo[]> {
   if (useCache && activeBranchesCache && activeBranchesCache.expiresAt > now) {
     return activeBranchesCache.data;
   }
-  const branches = await withTenant('PP', () =>
-    Branch.find({ active: true }).select('_id code name cashBalance bankBalance').sort({ createdAt: 1 }).lean()
+  const allBranches = await withTenant('PP', () =>
+    Branch.find({}).select('_id code name active cashBalance bankBalance').sort({ createdAt: 1 }).lean()
   );
-  const normalized: ScopedBranchInfo[] = Array.isArray(branches) ? (branches as any[]) : [];
-  syncSecondaryBranchIds(normalized);
+  const allList: any[] = Array.isArray(allBranches) ? (allBranches as any[]) : [];
+  syncSecondaryBranchIds(allList);
+  const normalized: ScopedBranchInfo[] = allList.filter((b: any) => b.active !== false);
   if (useCache && normalized.length > 0) {
     activeBranchesCache = { data: normalized, expiresAt: now + BRANCH_CACHE_TTL_MS };
     for (const b of normalized) {

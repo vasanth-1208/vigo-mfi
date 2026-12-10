@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
+import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 
 export const Branches: React.FC = () => {
@@ -14,7 +14,8 @@ export const Branches: React.FC = () => {
     code: '',
     name: '',
     address: '',
-    phone: ''
+    phone: '',
+    currentAccounts: [{ label: 'Primary CA', accountNumber: '', balance: 0 }] as Array<{ label: string; accountNumber: string; balance: number }>
   });
 
   // Edit Branch State (Admin Only - All Fields)
@@ -24,6 +25,7 @@ export const Branches: React.FC = () => {
     name: string;
     address: string;
     phone: string;
+    currentAccounts: Array<{ _id?: string; label: string; accountNumber: string; balance: number }>;
     cashBalance: number | string;
     bankBalance: number | string;
     active: boolean;
@@ -32,6 +34,7 @@ export const Branches: React.FC = () => {
     name: '',
     address: '',
     phone: '',
+    currentAccounts: [],
     cashBalance: 0,
     bankBalance: 0,
     active: true
@@ -50,7 +53,13 @@ export const Branches: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       refreshBranches();
       setIsModalOpen(false);
-      setFormData({ code: '', name: '', address: '', phone: '' });
+      setFormData({
+        code: '',
+        name: '',
+        address: '',
+        phone: '',
+        currentAccounts: [{ label: 'Primary CA', accountNumber: '', balance: 0 }]
+      });
     },
     onError: (err: any) => {
       alert(err.message || 'Failed to create branch');
@@ -85,11 +94,22 @@ export const Branches: React.FC = () => {
 
   const handleOpenEditBranch = (b: any) => {
     setEditingBranch(b);
+    const existingCAs = Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0
+      ? b.currentAccounts.map((ca: any) => ({
+          _id: ca._id,
+          label: ca.label || '',
+          accountNumber: ca.accountNumber || '',
+          balance: Number(ca.balance || 0)
+        }))
+      : (b.currentAccountNumber
+          ? [{ label: 'Primary CA', accountNumber: b.currentAccountNumber, balance: Number(b.bankBalance || 0) }]
+          : [{ label: 'Primary CA', accountNumber: '', balance: 0 }]);
     setEditBranchForm({
       code: b.code || '',
       name: b.name || '',
       address: b.address || '',
       phone: b.phone || '',
+      currentAccounts: existingCAs,
       cashBalance: b.cashBalance ?? 0,
       bankBalance: b.bankBalance ?? 0,
       active: b.active !== false
@@ -107,6 +127,15 @@ export const Branches: React.FC = () => {
     }
     const parsedCash = Number(editBranchForm.cashBalance);
     const parsedBank = Number(editBranchForm.bankBalance);
+    const cleanedCAs = editBranchForm.currentAccounts
+      .map((ca) => ({
+        ...(ca._id ? { _id: ca._id } : {}),
+        label: (ca.label || '').trim() || 'CA',
+        accountNumber: (ca.accountNumber || '').trim(),
+        balance: Number(ca.balance || 0)
+      }))
+      .filter((ca) => ca.accountNumber.length > 0);
+    const fallbackBank = Number.isFinite(parsedBank) ? parsedBank : 0;
     updateBranchMutation.mutate({
       id: editingBranch._id,
       data: {
@@ -115,8 +144,12 @@ export const Branches: React.FC = () => {
         name: cleanName,
         address: editBranchForm.address.trim(),
         phone: editBranchForm.phone.trim(),
+        currentAccounts: cleanedCAs,
+        currentAccountNumber: cleanedCAs[0]?.accountNumber || '',
         cashBalance: Number.isFinite(parsedCash) ? parsedCash : 0,
-        bankBalance: Number.isFinite(parsedBank) ? parsedBank : 0
+        bankBalance: cleanedCAs.length > 0
+          ? cleanedCAs.reduce((s, c) => s + (Number(c.balance) || 0), 0)
+          : fallbackBank
       }
     });
   };
@@ -132,11 +165,20 @@ export const Branches: React.FC = () => {
     const cleanCode = formData.code.trim().toUpperCase();
     const cleanName = formData.name.trim();
     if (!cleanCode || !cleanName) return;
+    const cleanedCAs = formData.currentAccounts
+      .map((ca) => ({
+        label: (ca.label || '').trim() || 'CA',
+        accountNumber: (ca.accountNumber || '').trim(),
+        balance: Number(ca.balance || 0)
+      }))
+      .filter((ca) => ca.accountNumber.length > 0);
     createBranchMutation.mutate({
       code: cleanCode,
       name: cleanName,
       address: formData.address.trim(),
-      phone: formData.phone.trim()
+      phone: formData.phone.trim(),
+      currentAccounts: cleanedCAs,
+      currentAccountNumber: cleanedCAs[0]?.accountNumber || ''
     });
   };
 
@@ -166,7 +208,37 @@ export const Branches: React.FC = () => {
       {/* Branch Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {isLoading ? (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 dark:text-stone-500">Loading branches...</div>
+          [0, 1].map((idx) => (
+            <div key={idx} className="glass-skeleton p-6 rounded-2xl space-y-4">
+              <div className="flex items-start justify-between">
+                <div className="space-y-2">
+                  <div className="h-5 w-20 bg-stone-300 dark:bg-stone-700 rounded" />
+                  <div className="h-6 w-44 bg-stone-300 dark:bg-stone-700 rounded-md" />
+                </div>
+                <div className="h-5 w-16 bg-emerald-500/20 rounded-full" />
+              </div>
+              <div className="grid grid-cols-2 gap-3 bg-white/50 dark:bg-black/20 p-4 rounded-xl border border-[#cde0d3]/50 dark:border-[#244733]/50">
+                <div className="space-y-1.5">
+                  <div className="h-3 w-28 max-w-full bg-stone-200 dark:bg-stone-800 rounded" />
+                  <div className="h-6 w-24 max-w-full bg-stone-300 dark:bg-stone-700 rounded-md" />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="h-3 w-28 max-w-full bg-stone-200 dark:bg-stone-800 rounded" />
+                  <div className="h-6 w-24 max-w-full bg-stone-300 dark:bg-stone-700 rounded-md" />
+                </div>
+              </div>
+              <div className="space-y-1.5 pt-1">
+                <div className="h-3.5 w-48 max-w-full bg-stone-200 dark:bg-stone-800 rounded" />
+                <div className="h-3.5 w-32 max-w-full bg-stone-200 dark:bg-stone-800 rounded" />
+              </div>
+              {(canEdit || canDelete) && (
+                <div className="pt-3 border-t border-[#cde0d3]/50 dark:border-[#244733]/50 flex items-center justify-end gap-2">
+                  <div className="h-7 w-24 bg-emerald-500/20 rounded-lg" />
+                  <div className="h-7 w-16 bg-rose-500/15 rounded-lg" />
+                </div>
+              )}
+            </div>
+          ))
         ) : isError ? (
           <div className="col-span-full py-10 px-4 text-center text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 rounded-2xl border border-rose-200 dark:border-rose-800/60">
             {(error as any)?.message || 'Failed to load branches'}
@@ -200,9 +272,41 @@ export const Branches: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-1.5 text-stone-500 dark:text-stone-400 text-[11px] mb-1 font-semibold uppercase">
                     <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    <span>Current Bank A/C</span>
+                    <span>
+                      Current Bank A/C
+                      {(() => {
+                        const cas = Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0
+                          ? b.currentAccounts
+                          : (b.currentAccountNumber ? [{ label: 'CA', accountNumber: b.currentAccountNumber }] : []);
+                        return cas.length === 1 ? ` (****${String(cas[0].accountNumber).slice(-4)})` : cas.length > 1 ? ` (${cas.length} A/Cs)` : '';
+                      })()}
+                    </span>
                   </div>
-                  <p className="text-xl font-black text-stone-900 dark:text-stone-100">₹{(b.bankBalance ?? 0).toLocaleString('en-IN')}</p>
+                  <p className="text-xl font-black text-stone-900 dark:text-stone-100">
+                    ₹{(Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0
+                      ? Math.max(b.bankBalance ?? 0, b.currentAccounts.reduce((s: number, c: any) => s + (Number(c.balance) || 0), 0))
+                      : (b.bankBalance ?? 0)
+                    ).toLocaleString('en-IN')}
+                  </p>
+                  {((Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0) || b.currentAccountNumber) && (
+                    <div className="flex flex-wrap gap-1 mt-1.5">
+                      {(Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0
+                        ? b.currentAccounts
+                        : [{ label: 'Primary CA', accountNumber: b.currentAccountNumber, balance: b.bankBalance || 0 }]
+                      ).map((ca: any, idx: number) => (
+                        <span
+                          key={ca._id || idx}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-900/30 text-sky-800 dark:text-sky-200 border border-sky-200 dark:border-sky-800 font-mono text-[10px] font-bold"
+                          title={`${ca.label || 'CA'}: ${ca.accountNumber}`}
+                        >
+                          <span>{ca.label ? `${ca.label} ` : ''}****{String(ca.accountNumber || '').slice(-4)}</span>
+                          {Number(ca.balance || 0) > 0 && (
+                            <span className="text-sky-950 dark:text-sky-100 font-black">• ₹{Number(ca.balance).toLocaleString('en-IN')}</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -304,6 +408,74 @@ export const Branches: React.FC = () => {
                   placeholder="e.g. Punjai Puliyampatti Branch"
                   className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
                 />
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block font-semibold text-stone-700 dark:text-stone-300">Current Accounts (CA)</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData({
+                        ...formData,
+                        currentAccounts: [...formData.currentAccounts, { label: `CA #${formData.currentAccounts.length + 1}`, accountNumber: '', balance: 0 }]
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Another A/C
+                  </button>
+                </div>
+                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                  {formData.currentAccounts.map((ca, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        type="text"
+                        value={ca.label}
+                        onChange={(e) => {
+                          const next = [...formData.currentAccounts];
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setFormData({ ...formData, currentAccounts: next });
+                        }}
+                        placeholder="Bank / Label"
+                        className="col-span-4 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                      />
+                      <input
+                        type="text"
+                        value={ca.accountNumber}
+                        onChange={(e) => {
+                          const next = [...formData.currentAccounts];
+                          next[idx] = { ...next[idx], accountNumber: e.target.value };
+                          setFormData({ ...formData, currentAccounts: next });
+                        }}
+                        placeholder="Account Number"
+                        className="col-span-5 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg font-mono text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                      />
+                      <input
+                        type="number"
+                        value={ca.balance || ''}
+                        onChange={(e) => {
+                          const next = [...formData.currentAccounts];
+                          next[idx] = { ...next[idx], balance: parseFloat(e.target.value) || 0 };
+                          setFormData({ ...formData, currentAccounts: next });
+                        }}
+                        placeholder="Bal ₹"
+                        className="col-span-2 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg font-mono text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = formData.currentAccounts.filter((_, i) => i !== idx);
+                          setFormData({ ...formData, currentAccounts: next });
+                        }}
+                        className="col-span-1 p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded cursor-pointer"
+                        title="Remove"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div>
@@ -421,6 +593,86 @@ export const Branches: React.FC = () => {
                     onBlur={() => setEditBranchForm((prev) => ({ ...prev, bankBalance: Number.isFinite(Number(prev.bankBalance)) ? Number(prev.bankBalance) : 0 }))}
                     className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-mono font-bold text-sky-800 dark:text-sky-300 focus:outline-none focus:border-emerald-500"
                   />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block font-bold text-stone-700 dark:text-stone-300">Current Accounts (CA)</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditBranchForm({
+                        ...editBranchForm,
+                        currentAccounts: [
+                          ...editBranchForm.currentAccounts,
+                          { label: `CA #${editBranchForm.currentAccounts.length + 1}`, accountNumber: '', balance: 0 }
+                        ]
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Another CA
+                  </button>
+                </div>
+                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                  {editBranchForm.currentAccounts.map((ca, idx) => (
+                    <div key={ca._id || idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <input
+                        type="text"
+                        value={ca.label}
+                        onChange={(e) => {
+                          const next = [...editBranchForm.currentAccounts];
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setEditBranchForm({ ...editBranchForm, currentAccounts: next });
+                        }}
+                        placeholder="Bank / Label"
+                        className="col-span-4 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg font-semibold text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                      />
+                      <input
+                        type="text"
+                        value={ca.accountNumber}
+                        onChange={(e) => {
+                          const next = [...editBranchForm.currentAccounts];
+                          next[idx] = { ...next[idx], accountNumber: e.target.value };
+                          setEditBranchForm({ ...editBranchForm, currentAccounts: next });
+                        }}
+                        placeholder="Account Number"
+                        className="col-span-4 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg font-mono font-bold text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                      />
+                      <input
+                        type="number"
+                        value={ca.balance || ''}
+                        onChange={(e) => {
+                          const next = [...editBranchForm.currentAccounts];
+                          next[idx] = { ...next[idx], balance: parseFloat(e.target.value) || 0 };
+                          const nextTotal = next.reduce((s, c) => s + (Number(c.balance) || 0), 0);
+                          setEditBranchForm({ ...editBranchForm, currentAccounts: next, bankBalance: nextTotal });
+                        }}
+                        placeholder="Bal ₹"
+                        className="col-span-3 px-2 py-1.5 bg-stone-50 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-lg font-mono font-bold text-xs text-sky-800 dark:text-sky-300 focus:outline-none focus:border-emerald-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = editBranchForm.currentAccounts.filter((_, i) => i !== idx);
+                          const nextTotal = next.reduce((s, c) => s + (Number(c.balance) || 0), 0);
+                          setEditBranchForm({
+                            ...editBranchForm,
+                            currentAccounts: next,
+                            bankBalance: next.length > 0 ? nextTotal : editBranchForm.bankBalance
+                          });
+                        }}
+                        className="col-span-1 p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded cursor-pointer"
+                        title="Remove CA"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {editBranchForm.currentAccounts.length === 0 && (
+                    <p className="text-[11px] text-stone-400 italic">No current accounts added yet.</p>
+                  )}
                 </div>
               </div>
 

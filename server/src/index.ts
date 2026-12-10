@@ -23,6 +23,8 @@ import loanTierRoutes from './routes/loanTierRoutes';
 import masterDataRoutes from './routes/masterDataRoutes';
 import logRoutes from './routes/logRoutes';
 import notificationRoutes from './routes/notificationRoutes';
+import kmRoutes from './routes/kmRoutes';
+import reloanRoutes from './routes/reloanRoutes';
 import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
@@ -94,6 +96,8 @@ app.use('/api/loan-tiers', loanTierRoutes);
 app.use('/api/master-data', masterDataRoutes);
 app.use('/api/logs', logRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/km-logs', kmRoutes);
+app.use('/api/reloans', reloanRoutes);
 
 // Error Handler
 app.use(errorHandler);

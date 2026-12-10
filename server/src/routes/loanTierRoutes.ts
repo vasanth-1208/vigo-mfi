@@ -71,8 +71,8 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/loan-tiers - Create a new loan product tier (Requires DELETE permission)
-router.post('/', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
+// POST /api/loan-tiers - Create a new loan product tier (Requires EDIT permission)
+router.post('/', requirePagePermission('loan-tiers', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       code,
@@ -100,7 +100,22 @@ router.post('/', requirePagePermission('loan-tiers', 'DELETE'), async (req: Requ
       return;
     }
 
-    const sortedSlabs = [...slabs].sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek));
+    const sortedSlabs = [...slabs]
+      .sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek))
+      .map((s: any) => {
+        const p = Number(s.principal || 0);
+        const intr = Number(s.interest || 0);
+        const sav = Number(s.savings || 0);
+        return {
+          ...s,
+          fromWeek: Number(s.fromWeek),
+          toWeek: Number(s.toWeek),
+          principal: p,
+          interest: intr,
+          savings: sav,
+          total: s.total !== undefined ? Number(s.total) : p + intr + sav
+        };
+      });
     const cleanCode = String(code).trim().toUpperCase();
     const existing = await LoanTier.findOne({ code: cleanCode });
     if (existing) {
@@ -191,7 +206,22 @@ router.put('/:id', requirePagePermission('loan-tiers', 'EDIT'), async (req: Requ
         res.status(400).json({ success: false, message: validationErr });
         return;
       }
-      const sortedSlabs = [...slabs].sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek));
+      const sortedSlabs = [...slabs]
+        .sort((a: any, b: any) => Number(a.fromWeek) - Number(b.fromWeek))
+        .map((s: any) => {
+          const p = Number(s.principal || 0);
+          const intr = Number(s.interest || 0);
+          const sav = Number(s.savings || 0);
+          return {
+            ...s,
+            fromWeek: Number(s.fromWeek),
+            toWeek: Number(s.toWeek),
+            principal: p,
+            interest: intr,
+            savings: sav,
+            total: s.total !== undefined ? Number(s.total) : p + intr + sav
+          };
+        });
       const schedule = expandSlabsToSchedule(sortedSlabs);
       tier.slabs = sortedSlabs;
       tier.schedule = schedule;
@@ -213,15 +243,20 @@ router.put('/:id', requirePagePermission('loan-tiers', 'EDIT'), async (req: Requ
   }
 });
 
-// DELETE /api/loan-tiers/:id - Delete a loan tier (Requires DELETE permission)
+// DELETE /api/loan-tiers/:id - Delete an inactive loan tier (Requires DELETE permission)
 router.delete('/:id', requirePagePermission('loan-tiers', 'DELETE'), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const tier = await LoanTier.findByIdAndDelete(id);
+    const tier = await LoanTier.findById(id);
     if (!tier) {
       res.status(404).json({ success: false, message: 'Loan tier not found' });
       return;
     }
+    if (tier.isActive !== false) {
+      res.status(400).json({ success: false, message: 'Deactivate the loan tier before deleting it.' });
+      return;
+    }
+    await LoanTier.findByIdAndDelete(id);
 
     res.json({ success: true, message: 'Loan tier deleted successfully' });
   } catch (error: any) {

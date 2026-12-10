@@ -162,7 +162,7 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
     const tenureWeeks = matchingPreset.tenureWeeks;
     const interestAmount = matchingPreset.interestAmount;
     const docCharges = input.docCharges ?? matchingPreset.docCharges;
-    const savingsAmount = input.savingsAmount ?? matchingPreset.savingsAmount;
+    const savingsAmount = matchingPreset.savingsAmount;
     const totalPayable = matchingPreset.totalPayable;
     const interestRate = matchingPreset.principal > 0
       ? Math.round((matchingPreset.interestAmount / matchingPreset.principal) * 100 * 10) / 10

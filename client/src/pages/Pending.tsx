@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Phone,
@@ -13,41 +13,25 @@ import {
   ChevronsRight
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { useDebounce } from '../hooks/useDebounce';
+import { useScopedState } from '../hooks/useScopedState';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { getIstDateString } from '../utils/dateUtils';
+import { formatShortLoanNumber } from '../utils/loanNumber';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
 
 export type PendingPageMode = 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT';
 
 const GlassPendingTableSkeleton: React.FC<{ colSpan: number }> = ({ colSpan }) => (
-  <>
-    {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
-      <tr key={rowIdx} className="border-b border-[#dcebe0]/70 dark:border-emerald-900/20 animate-pulse">
-        <td colSpan={colSpan} className="px-4 py-3.5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="h-3.5 w-28 bg-stone-300 dark:bg-stone-700 rounded-md" />
-              <div className="h-2.5 w-20 bg-stone-200 dark:bg-stone-800 rounded" />
-            </div>
-            <div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md" />
-            <div className="h-6 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg hidden md:block" />
-            <div className="h-4 w-16 bg-rose-500/20 rounded-md" />
-            <div className="h-6 w-16 bg-stone-200 dark:bg-stone-800 rounded-lg" />
-            <div className="h-7 w-20 bg-amber-500/20 rounded-xl" />
-          </div>
-        </td>
-      </tr>
-    ))}
-  </>
+  <GlassTableSkeleton rows={6} columns={colSpan} density="compact" hasActionColumn={true} />
 );
 
 const MODE_META: Record<PendingPageMode, {
@@ -62,7 +46,7 @@ const MODE_META: Record<PendingPageMode, {
   LIVE_OD: {
     pageKey: 'pending',
     title: 'Pending',
-    subtitle: 'Live overdue borrower follow-ups and pending active loan dues across weekday routes',
+    subtitle: 'Live overdue customer follow-ups and pending active loan dues across weekday routes',
     countTitle: 'Pending Accounts',
     countSubtitle: 'Last installment date not crossed',
     emptyLabel: 'pending',
@@ -100,22 +84,18 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   const statusFilter = mode;
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
-  const [selectedFollowUp, setSelectedFollowUp] = useState<any | null>(null);
+  const [selectedFollowUp, setSelectedFollowUp] = useScopedState<any | null>(null, mode);
   const [remarks, setRemarks] = useState('');
   const [nextDate, setNextDate] = useState('');
-  const [actionStatus, setActionStatus] = useState<'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT' | 'OVERDUE'>(mode);
-  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [actionStatus, setActionStatus] = useScopedState<'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT' | 'OVERDUE'>(mode, mode);
+  const [followUpError, setFollowUpError] = useScopedState<string | null>(null, mode);
   const [sortCol, setSortCol] = useState<string>('customerName');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
-  const [currentPage, setCurrentPage] = useState<number>(1);
-
-  useEffect(() => {
-    setCurrentPage(1);
-    setSelectedFollowUp(null);
-    setFollowUpError(null);
-    setActionStatus(mode);
-  }, [selectedDay, mode, staffFilter, debouncedSearch, pageSize, selectedBranchId]);
+  const [currentPage, setCurrentPage] = useScopedState<number>(
+    1,
+    `${selectedDay}|${mode}|${staffFilter}|${debouncedSearch}|${String(pageSize)}|${selectedBranchId}`
+  );
 
   const handleSort = (col: string) => {
     if (sortCol === col) {
@@ -214,7 +194,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     });
   };
 
-  const followUps = data?.followUps || [];
+  const followUps = useMemo(() => data?.followUps || [], [data?.followUps]);
   const summary = data?.summary || {};
 
   const sortedFollowUps = useMemo(() => {
@@ -278,14 +258,8 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
   const totalCount = sortedFollowUps.length;
   const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
-
-  useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [currentPage, totalPages]);
-
-  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = pageSize === 'ALL' ? 0 : (safePage - 1) * pageSize;
   const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
 
   const pagedFollowUps = useMemo(() => {
@@ -346,33 +320,14 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
         ))}
       </div>
 
-      {/* Filter Controls + KPI Summary Cards in One Container */}
+      {/* KPI Summary Cards + Right Filter Controls Container */}
       <div className="flex flex-col xl:flex-row xl:items-stretch justify-between gap-3">
-        <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row xl:flex-col justify-center gap-2.5 shrink-0 xl:w-72">
-          <ShowFilterBar
-            staffList={(staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE')}
-            staffValue={staffFilter}
-            onStaffChange={setStaffFilter}
-            className="shrink-0"
-          />
-
-          {/* Search Bar */}
-          <div className="relative w-full">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search borrower, phone, group..."
-              className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 shadow-xs"
-            />
-          </div>
-        </div>
-
         {/* KPI Summary Cards with Frosted Glass Effect */}
         <div className="flex-1">
           {isLoading ? (
-            <GlassStatCardSkeleton count={isLiveOdPage ? 2 : 4} />
+            <div className={`grid gap-3 h-full ${isLiveOdPage ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'}`}>
+              <GlassStatCardSkeleton count={isLiveOdPage ? 2 : 4} variant="metric" className="h-full" />
+            </div>
           ) : (
             <div className={`grid gap-3 h-full ${isLiveOdPage ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'}`}>
               <div className="glass-card p-4 rounded-2xl flex flex-col justify-center">
@@ -412,6 +367,34 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             </div>
           )}
         </div>
+
+        {isLoading ? (
+          <div className="glass-skeleton p-3 rounded-2xl flex flex-col sm:flex-row xl:flex-col justify-center gap-2.5 shrink-0 xl:w-72">
+            <div className="h-7 bg-stone-200/80 dark:bg-stone-800 rounded-xl" />
+            <div className="h-7 bg-stone-200/80 dark:bg-stone-800 rounded-xl" />
+          </div>
+        ) : (
+        <div className="glass-card p-3 rounded-2xl flex flex-col sm:flex-row xl:flex-col justify-center gap-2.5 shrink-0 xl:w-72">
+          <ShowFilterBar
+            staffList={(staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE')}
+            staffValue={staffFilter}
+            onStaffChange={setStaffFilter}
+            className="shrink-0"
+          />
+
+          {/* Search Bar */}
+          <div className="relative w-full">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, phone, group..."
+              className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-emerald-600 shadow-xs"
+            />
+          </div>
+        </div>
+        )}
       </div>
 
       {/* Overdue Table */}
@@ -670,7 +653,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             <button
               type="button"
               onClick={() => setCurrentPage(1)}
-              disabled={currentPage <= 1}
+              disabled={safePage <= 1}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="First Page"
             >
@@ -678,8 +661,8 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             </button>
             <button
               type="button"
-              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-              disabled={currentPage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, Math.min(totalPages, p) - 1))}
+              disabled={safePage <= 1}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Previous Page"
             >
@@ -687,13 +670,13 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             </button>
 
             <div className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-900 text-xs">
-              Page {currentPage} of {Math.max(1, totalPages)}
+              Page {safePage} of {Math.max(1, totalPages)}
             </div>
 
             <button
               type="button"
-              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-              disabled={currentPage >= totalPages}
+              onClick={() => setCurrentPage(p => Math.min(totalPages, Math.min(totalPages, p) + 1))}
+              disabled={safePage >= totalPages}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Next Page"
             >
@@ -702,7 +685,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             <button
               type="button"
               onClick={() => setCurrentPage(totalPages)}
-              disabled={currentPage >= totalPages}
+              disabled={safePage >= totalPages}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Last Page"
             >
@@ -723,8 +706,8 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1.5">
               <div className="flex justify-between items-center">
-                <span>Borrower: <strong className="text-slate-900">{selectedFollowUp.customerName}</strong></span>
-                <span className="font-mono text-[11px] text-slate-500">{selectedFollowUp.loanNumber}</span>
+                <span>Customer: <strong className="text-slate-900">{selectedFollowUp.customerName}</strong></span>
+                <span title={selectedFollowUp.loanNumber} className="font-mono text-[11px] text-slate-500">{formatShortLoanNumber(selectedFollowUp.loanNumber)}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span>Group: <strong className="text-slate-800">{selectedFollowUp.groupName}</strong> ({selectedFollowUp.collectionDay})</span>
@@ -805,7 +788,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
               {actionStatus === 'BAD_DEBT' && (
                 <div className="p-2.5 bg-purple-50 border border-purple-200 rounded-lg text-purple-900 text-[11px] font-medium leading-relaxed">
-                  ⚠️ <strong>Move to Bad Debts</strong>: This borrower's loan and all remaining installments will be classified as Bad Debts. They will remain visible at the end of the daily collection route for recovery.
+                  ⚠️ <strong>Move to Bad Debts</strong>: This customer's loan and all remaining installments will be classified as Bad Debts. They will remain visible at the end of the daily collection route for recovery.
                 </div>
               )}
 
@@ -817,7 +800,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                   required
                   value={remarks}
                   onChange={(e) => setRemarks(e.target.value)}
-                  placeholder="e.g. Visited borrower, promised payment on next route..."
+                  placeholder="e.g. Visited customer, promised payment on next route..."
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium focus:outline-none focus:border-emerald-600"
                 />
               </div>

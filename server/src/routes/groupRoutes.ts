@@ -3,6 +3,8 @@ import { Branch } from '../models/Branch';
 import { Group } from '../models/Group';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
+import { Installment } from '../models/Installment';
+import { FollowUp } from '../models/FollowUp';
 import { Counter } from '../models/Counter';
 import { User } from '../models/User';
 import { authenticate } from '../middleware/auth';
@@ -14,6 +16,7 @@ import {
 } from '../middleware/roles';
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
+import { getIstTodayDateKey, isLastInstallmentCrossed, isOverdueLoanStatus } from '../utils/loanStatus';
 import { invalidateDashboardCache } from './dashboardRoutes';
 
 const router = Router();
@@ -181,10 +184,11 @@ router.get('/:id', async (req: Request, res: Response) => {
         const lList = await Loan.find({ groupId: group._id })
           .populate('customerId')
           .populate('assignedStaffId', 'name')
-          .sort({ createdAt: -1 });
+          .sort({ createdAt: -1 })
+          .lean();
 
         const loanCustomerIds = lList
-          .map(l => (l.customerId?._id || l.customerId))
+          .map(l => ((l.customerId as any)?._id || l.customerId))
           .filter(Boolean);
 
         const mList = await Customer.find({
@@ -198,7 +202,55 @@ router.get('/:id', async (req: Request, res: Response) => {
           group.totalMembers = mList.length;
           await group.save();
         }
-        return { loans: lList, members: mList };
+
+        const loanIds = lList.map((l: any) => l._id);
+        const instStats = loanIds.length > 0
+          ? await Installment.aggregate([
+              { $match: { loanId: { $in: loanIds } } },
+              {
+                $group: {
+                  _id: '$loanId',
+                  totalWeeks: { $sum: 1 },
+                  balanceWeeks: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $ne: ['$status', 'PAID'] },
+                            { $ne: ['$status', 'WAIVED'] },
+                            { $ne: ['$status', 'DISCOUNT'] },
+                            { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] }
+                          ]
+                        },
+                        1,
+                        0
+                      ]
+                    }
+                  },
+                  maxDueDate: { $max: '$dueDate' }
+                }
+              }
+            ])
+          : [];
+        const instStatMap = new Map<string, any>(instStats.map((s: any) => [String(s._id), s]));
+        const todayIstKey = getIstTodayDateKey();
+        const enrichedLoans = lList.map((l: any) => {
+          const stat = instStatMap.get(String(l._id));
+          const isClosed = l.status === 'CLOSED' || l.status === 'SETTLED' || (Number(l.outstandingTotal || 0) <= 0);
+          const isOverdueLoan = !isClosed && (
+            l.status === 'BAD_DEBT' ||
+            isOverdueLoanStatus(l.status) ||
+            isLastInstallmentCrossed(stat?.maxDueDate, todayIstKey)
+          );
+          return {
+            ...l,
+            totalWeeks: stat?.totalWeeks ?? Number(l.tenureWeeks || 0),
+            balanceWeeks: isClosed ? 0 : (stat?.balanceWeeks ?? 0),
+            isOverdueLoan
+          };
+        });
+
+        return { loans: enrichedLoans, members: mList };
       })
     ]);
 
@@ -257,7 +309,7 @@ async function resolveStaffByNameInBranch(branchId: any, staffName: string) {
   );
 }
 
-router.post('/', requirePagePermission('groups', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { name, collectionDay, area, staffId, staffName, headCustomerId, headName, headPhone, cycle } = req.body;
     if (!name || !collectionDay) {
@@ -372,16 +424,36 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
 
       await group.save();
 
-      // Propagate updated group fields onto Loan documents
-      const loanUpdate: any = {};
-      if (name) loanUpdate.groupName = group.name;
-      if (groupCode !== undefined) loanUpdate.groupCode = group.groupCode;
-      if (collectionDay) loanUpdate.collectionDay = group.collectionDay;
-      if (area !== undefined) loanUpdate.area = group.area;
-      if (staffId !== undefined) loanUpdate.assignedStaffId = group.staffId;
-      if (staffName !== undefined) loanUpdate.assignedStaffName = group.staffName;
-      if (Object.keys(loanUpdate).length > 0) {
-        await Loan.updateMany({ groupId: group._id }, { $set: loanUpdate });
+      // Propagate updated group fields onto open/active Loan documents (preserving closed history & temporary collector assignments)
+      const activeLoanScope = { groupId: group._id, status: { $nin: ['CLOSED', 'SETTLED', 'REJECTED'] } };
+      const nonStaffLoanUpdate: any = {};
+      if (name) nonStaffLoanUpdate.groupName = group.name;
+      if (groupCode !== undefined) nonStaffLoanUpdate.groupNo = String(group.groupCode);
+      if (collectionDay) nonStaffLoanUpdate.collectionDay = group.collectionDay;
+      if (area !== undefined) nonStaffLoanUpdate.area = group.area;
+      if (Object.keys(nonStaffLoanUpdate).length > 0) {
+        await Loan.updateMany(activeLoanScope, { $set: nonStaffLoanUpdate });
+      }
+      if (staffId !== undefined || staffName !== undefined) {
+        const staffLoanUpdate: any = {};
+        if (staffId !== undefined) staffLoanUpdate.assignedStaffId = group.staffId;
+        if (staffName !== undefined) staffLoanUpdate.assignedStaffName = group.staffName;
+        await Loan.updateMany(
+          { ...activeLoanScope, isTemporaryTransfer: { $ne: true } },
+          { $set: staffLoanUpdate }
+        );
+        if (group.staffName || group.name) {
+          await FollowUp.updateMany(
+            { groupId: group._id, status: { $ne: 'RESOLVED' } },
+            {
+              $set: {
+                ...(group.name ? { groupName: group.name } : {}),
+                ...(staffId !== undefined ? { staffId: group.staffId } : {}),
+                ...(staffName !== undefined ? { staffName: group.staffName } : {})
+              }
+            }
+          );
+        }
       }
 
       invalidateDashboardCache(group.branchId);

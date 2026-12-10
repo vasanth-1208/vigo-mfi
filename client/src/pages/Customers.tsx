@@ -27,32 +27,15 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
-  <>
-    {[1, 2, 3, 4, 5, 6].map((rowIdx) => (
-      <tr key={rowIdx} className="border-b border-[#dcebe0]/70 dark:border-emerald-900/20 animate-pulse">
-        <td className="pl-3 pr-2 py-3.5"><div className="h-3.5 w-20 bg-stone-300 dark:bg-stone-700 rounded-md" /></td>
-        <td className="px-2 py-3.5">
-          <div className="space-y-1">
-            <div className="h-3.5 w-28 bg-stone-300 dark:bg-stone-700 rounded-md" />
-            <div className="h-2.5 w-20 bg-stone-200 dark:bg-stone-800 rounded" />
-          </div>
-        </td>
-        <td className="px-2 py-3.5"><div className="h-6 w-24 bg-emerald-500/10 rounded-lg" /></td>
-        <td className="px-2 py-3.5"><div className="h-3.5 w-20 bg-stone-200 dark:bg-stone-800 rounded-md" /></td>
-        <td className="px-2 py-3.5"><div className="h-3.5 w-24 bg-stone-200 dark:bg-stone-800 rounded-md" /></td>
-        <td className="px-2 py-3.5"><div className="h-6 w-20 bg-amber-500/20 rounded-full" /></td>
-        <td className="pl-2 pr-3 py-3.5 text-right"><div className="h-7 w-20 bg-stone-200 dark:bg-stone-800 rounded-lg ml-auto" /></td>
-      </tr>
-    ))}
-  </>
+  <GlassTableSkeleton rows={6} columns={7} density="compact" hasActionColumn={true} />
 );
 
 export const Customers: React.FC = () => {
@@ -297,7 +280,7 @@ export const Customers: React.FC = () => {
     });
   };
 
-  const customers = data?.customers || [];
+  const customers = useMemo(() => data?.customers || [], [data?.customers]);
   const counts = data?.counts || {
     total: 0,
     active: 0,
@@ -381,7 +364,7 @@ export const Customers: React.FC = () => {
         <div>
           <h2 className="text-2xl font-black text-stone-900 tracking-tight">Customer Directory</h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
-            Manage permanent borrower records, contact information, loan history, and group allocations
+            Manage permanent customer records, contact information, loan history, and group allocations
           </p>
         </div>
         {canCreate && !isConsolidated && (
@@ -397,7 +380,9 @@ export const Customers: React.FC = () => {
 
       {/* KPI Summary Cards with Frosted Glass Effect */}
       {isLoading && !data ? (
-        <GlassStatCardSkeleton count={4} />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <GlassStatCardSkeleton count={4} variant="horizontal" />
+        </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
@@ -405,7 +390,7 @@ export const Customers: React.FC = () => {
               <Users className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300">Total Borrowers</p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-300">Total Customers</p>
               <p className="text-xl font-black text-stone-900 dark:text-white mt-0.5">{counts.total?.toLocaleString() || customers.length}</p>
               <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">Permanent Master Registry</p>
             </div>
@@ -416,7 +401,7 @@ export const Customers: React.FC = () => {
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Borrowers</p>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Active Customers</p>
               <p className="text-xl font-black text-emerald-800 dark:text-emerald-400 mt-0.5">{(counts.activeBorrowersCount ?? counts.activeLoansCount ?? 0).toLocaleString('en-IN')}</p>
               <p className="text-[10px] text-stone-500 dark:text-stone-300 font-medium">{(counts.activeLoansCount ?? 0).toLocaleString('en-IN')} Active Loan Cycles</p>
             </div>
@@ -531,7 +516,7 @@ export const Customers: React.FC = () => {
                 </th>
                 <th className="w-[16%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('name')}>
                   <div className="flex items-center gap-1">
-                    <span>Borrower Name</span>
+                    <span>Customer Name</span>
                     {custSortCol === 'name' ? (
                       custSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
                     ) : (
@@ -848,7 +833,7 @@ export const Customers: React.FC = () => {
                 <span>Register New Customer</span>
               </h3>
               <p className="text-xs text-stone-500 font-medium mt-0.5">
-                Add a new verified borrower to the branch registry.
+                Add a new verified customer to the branch registry.
               </p>
             </div>
 
@@ -1056,7 +1041,7 @@ export const Customers: React.FC = () => {
               {/* Section 1: Basic Information */}
               <div className="space-y-3">
                 <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
-                  1. Borrower Basic Information
+                  1. Customer Basic Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1257,7 +1242,7 @@ export const Customers: React.FC = () => {
                       type="text"
                       value={editFormData.notes}
                       onChange={(e) => setEditFormData({ ...editFormData, notes: e.target.value })}
-                      placeholder="Any additional borrower remarks..."
+                      placeholder="Any additional customer remarks..."
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>

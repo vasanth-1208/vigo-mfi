@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { extractBranchId, getPageCapabilities, PageCapabilities } from '../utils/permissions';
 
 export interface UsePagePermissionResult extends PageCapabilities {

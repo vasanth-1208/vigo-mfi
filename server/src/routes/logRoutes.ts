@@ -9,6 +9,7 @@ import { AuditLog } from '../models/AuditLog';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { withTenant } from '../config/tenantContext';
 import { findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -27,9 +28,10 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
       if (branch._id) query.branchId = branch._id;
       if (search) {
         const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const loanSearchRegex = buildLoanNumberSearchRegex(search);
         query.$or = [
           { receiptNumber: regex },
-          { loanNumber: regex },
+          { loanNumber: loanSearchRegex },
           { customerName: regex },
           { collectorName: regex },
           { requestedByName: regex },

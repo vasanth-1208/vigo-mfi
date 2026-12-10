@@ -604,7 +604,7 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
   }
 });
 
-router.post('/', requirePagePermission('customers', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       name,
@@ -786,7 +786,7 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
 
       await customer.save();
 
-      // Sync denormalized borrower fields onto existing Loan documents
+      // Sync denormalized customer fields onto existing Loan documents
       const loanSync: any = {};
       if (name) loanSync.customerName = customer.name;
       if (phone !== undefined) loanSync.customerPhone = customer.phone;

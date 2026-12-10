@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
   ArrowLeft, 
@@ -11,24 +11,22 @@ import {
   AlertCircle,
   UserCheck,
   Edit3,
-  Trash2,
-  X
+  X,
+  ExternalLink
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
-import { formatProductTierName } from './Loans';
 import { getIstDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const { selectedBranchId } = useBranch();
   const { user } = useAuth();
   const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('loans');
@@ -164,19 +162,6 @@ export const LoanDetail: React.FC = () => {
     }
   });
 
-  const deleteLoanMutation = useMutation({
-    mutationFn: () => api.deleteLoan(id!),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      alert('Loan account deleted successfully');
-      navigate('/loans');
-    },
-    onError: (err: any) => {
-      alert(err.message || 'Failed to delete loan');
-    }
-  });
-
   const handleOpenEditLoan = () => {
     if (!loan) return;
     setEditLoanForm({
@@ -210,13 +195,6 @@ export const LoanDetail: React.FC = () => {
     updateLoanMutation.mutate(editLoanForm);
   };
 
-  const handleDeleteLoan = () => {
-    if (!loan) return;
-    if (window.confirm(`Are you sure you want to permanently delete loan account "${loan.loanNumber}" (${loan.customerName || loan.customerId?.name || 'Borrower'})? All associated installments and repayment records will be deleted. This action cannot be undone.`)) {
-      deleteLoanMutation.mutate();
-    }
-  };
-
   const rawInstallments = data?.installments || [];
   const rawPayments = data?.payments || [];
 
@@ -244,8 +222,23 @@ export const LoanDetail: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-[300px]">
-        <p className="text-xs text-slate-400">Loading loan account details...</p>
+      <div className="space-y-6 animate-pulse">
+        <div className="h-5 w-36 bg-stone-200 dark:bg-stone-800 rounded-md" />
+        <div className="glass-skeleton p-6 rounded-2xl space-y-4">
+          <div className="h-6 w-60 bg-stone-300 dark:bg-stone-700 rounded-md" />
+          <div className="h-4 w-80 bg-stone-200 dark:bg-stone-800 rounded-md" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="h-20 bg-stone-200/70 dark:bg-stone-800/70 rounded-xl" />
+            ))}
+          </div>
+        </div>
+        <div className="glass-skeleton p-5 rounded-2xl space-y-3">
+          <div className="h-4 w-52 bg-stone-300 dark:bg-stone-700 rounded-md" />
+          {[0, 1, 2, 3, 4, 5].map((r) => (
+            <div key={r} className="h-9 bg-stone-200/70 dark:bg-stone-800/70 rounded-lg" />
+          ))}
+        </div>
       </div>
     );
   }
@@ -281,6 +274,8 @@ export const LoanDetail: React.FC = () => {
   const loanCaps = getPageCapabilities(user, 'loans', extractBranchId(loan.branchId) || selectedBranchId);
   const canEditLoan = loanCaps.canEdit && pageCanEdit;
   const canDelete = loanCaps.canDelete && pageCanDelete;
+  const customerProfileId = loan.customerId?._id || (typeof loan.customerId === 'string' ? loan.customerId : '');
+  const loanCreatedDate = loan.loanDate || loan.disbursedDate || loan.createdAt;
 
   return (
     <div className="space-y-6">
@@ -305,26 +300,15 @@ export const LoanDetail: React.FC = () => {
               <span>Edit Loan</span>
             </button>
           )}
-
-          {canDelete && (
-            <button
-              onClick={handleDeleteLoan}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs"
-              title="Delete loan record & installments (Admin only)"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-              <span>Delete Loan</span>
-            </button>
-          )}
         </div>
       </div>
 
       {/* Account Overview Header */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-stretch justify-between gap-6">
         <div className="space-y-2">
           <div className="flex items-center gap-3">
-            <span className="font-mono text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
-              {loan.loanNumber}
+            <span title={loan.loanNumber} className="font-mono text-xs font-bold px-2.5 py-1 rounded bg-slate-100 text-slate-700">
+              {formatShortLoanNumber(loan.loanNumber)}
             </span>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
               loan.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' :
@@ -343,7 +327,7 @@ export const LoanDetail: React.FC = () => {
             </span>
           </div>
           <h2 className="text-2xl font-black text-slate-900">
-            {loan.customerId?.name || loan.customerName || 'Borrower'} {loan.customerId?.customerId ? `(${loan.customerId.customerId})` : ''}
+            {loan.customerId?.name || loan.customerName || 'Customer'} {loan.customerId?.customerId ? `(${loan.customerId.customerId})` : ''}
           </h2>
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
             {(loan.customerId?.phone || loan.customerPhone) && (loan.customerId?.phone || loan.customerPhone) !== '-' && (
@@ -385,11 +369,36 @@ export const LoanDetail: React.FC = () => {
               </span>
             )}
             <span>Assigned Staff: <strong className="text-amber-800 font-bold">{loan.assignedStaffName || loan.assignedStaffId?.name || 'Branch Manager'}</strong></span>
+            <span>
+              Loan Created Date:{' '}
+              <strong className="text-slate-800">
+                {loanCreatedDate
+                  ? new Date(loanCreatedDate).toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric'
+                    })
+                  : '—'}
+              </strong>
+            </span>
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        {/* Right Column: Open Customer + Action Buttons */}
+        <div className="flex flex-col md:items-end justify-between gap-3 shrink-0">
+          {customerProfileId && (
+            <Link
+              to={`/customers/${customerProfileId}`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-xl text-xs shadow-xs transition self-start md:self-end"
+              title="Open customer profile & loan cycle history"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open Customer</span>
+            </Link>
+          )}
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
           {canEditLoan && (
             <button
               onClick={() => {
@@ -448,6 +457,7 @@ export const LoanDetail: React.FC = () => {
               <span>{!canDelete ? 'View Payoff Quote' : 'Early Loan Payoff Quote'}</span>
             </button>
           )}
+          </div>
         </div>
       </div>
 
@@ -524,7 +534,7 @@ export const LoanDetail: React.FC = () => {
           <p className="text-[10px] uppercase font-semibold text-slate-400">Total Contractual</p>
           <p className="text-xl font-bold text-slate-900 mt-1">₹{loan.totalPayable?.toLocaleString('en-IN')}</p>
           <p className="text-xs text-slate-500 mt-0.5">
-            {loan.savingsAmount > 0 && (loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0)
+            {loan.savingsAmount > 0 && (loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0))
               ? `₹${loan.savingsAmount.toLocaleString('en-IN')} Savings collected & returned/adjusted`
               : `Includes ₹${(loan.savingsAmount || 0).toLocaleString('en-IN')} Savings • Doc Charges: ₹${(loan.docCharges || 0).toLocaleString('en-IN')}`}
           </p>
@@ -555,7 +565,7 @@ export const LoanDetail: React.FC = () => {
               <span>
                 Savings Collected: ₹{installments.reduce((s: number, i: any) => s + (Number(i.allocatedSavings) || 0), 0).toLocaleString('en-IN')}
                 {' • '}
-                {(loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0)
+                {(loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.totalPayable || 0) <= (loan.principal || 0) + (loan.interestAmount || 0))
                   ? `Returned/Adjusted at Closure: ₹${loan.savingsAmount.toLocaleString('en-IN')}`
                   : `Returnable on Full Cycle: ₹${loan.savingsAmount.toLocaleString('en-IN')}`}
               </span>
@@ -614,11 +624,6 @@ export const LoanDetail: React.FC = () => {
                       {displayStatus === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
                       <span>{displayStatus}</span>
                     </span>
-                    {(inst.status === 'WAIVED' || (/savings|offset/i.test(inst.remarks || '') && !/early settled/i.test(inst.remarks || ''))) && inst.remarks && (
-                      <div className="text-[10px] text-indigo-700 font-medium mt-0.5 whitespace-normal max-w-[220px] ml-auto">
-                        {inst.remarks}
-                      </div>
-                    )}
                   </td>
                 </tr>
                 );
@@ -766,7 +771,7 @@ export const LoanDetail: React.FC = () => {
               <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
                 <div>
                   <span className="text-stone-800 font-bold block">Savings Return Accumulation</span>
-                  <span className="text-[10px] text-stone-500 font-medium">Refunded to borrower upon closing loan</span>
+                  <span className="text-[10px] text-stone-500 font-medium">Refunded to customer upon closing loan</span>
                 </div>
                 <span className="font-mono font-bold text-sm text-emerald-700">
                   ₹{(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')}
@@ -814,8 +819,8 @@ export const LoanDetail: React.FC = () => {
                     </span>
                     <span className="text-[10px] text-stone-600">
                       {deductSavings
-                        ? `Deducting ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings from the balance. Borrower only pays the remaining net.`
-                        : `Borrower pays full balance; ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings returned separately to borrower in cash.`}
+                        ? `Deducting ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings from the balance. Customer only pays the remaining net.`
+                        : `Customer pays full balance; ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings returned separately to customer in cash.`}
                     </span>
                   </div>
                 </label>
@@ -882,7 +887,7 @@ export const LoanDetail: React.FC = () => {
                   type="text"
                   value={settleRemarks}
                   onChange={(e) => setSettleRemarks(e.target.value)}
-                  placeholder="e.g. Early full settlement by borrower with negotiated discount"
+                  placeholder="e.g. Early full settlement by customer with negotiated discount"
                   className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600 shadow-2xs"
                 />
               </div>
@@ -950,7 +955,7 @@ export const LoanDetail: React.FC = () => {
             <div className="text-xs space-y-3">
               <div className="bg-amber-50/80 dark:bg-amber-950/40 p-3.5 rounded-xl border border-amber-200/70 dark:border-emerald-800/60 shadow-xs">
                 <p className="font-black text-stone-900 dark:text-amber-100 text-sm">{loan.customerId?.name}</p>
-                <p className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account #{loan.loanNumber} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
+                <p title={loan.loanNumber} className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account #{formatShortLoanNumber(loan.loanNumber)} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/90 dark:bg-amber-900/60 border border-amber-300 dark:border-amber-700/80 text-[11px] font-bold text-amber-950 dark:text-amber-200 mt-2">
                   <span>Currently assigned:</span>
                   <span className="font-black text-amber-900 dark:text-amber-100">{loan.assignedStaffName || 'Branch Manager'}</span>
@@ -1002,10 +1007,10 @@ export const LoanDetail: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Loan Account: {loan.loanNumber}</span>
+                  <span title={loan.loanNumber}>Edit Loan Account: {formatShortLoanNumber(loan.loanNumber)}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Update financial amounts, ledger totals, borrower contact, route schedule, and assigned staff collector.
+                  Update financial amounts, ledger totals, customer contact, route schedule, and assigned staff collector.
                 </p>
               </div>
               <button
@@ -1270,14 +1275,14 @@ export const LoanDetail: React.FC = () => {
                 </div>
               </div>
 
-              {/* Section 3: Borrower & Family Contact */}
+              {/* Section 3: Customer & Family Contact */}
               <div className="space-y-3">
                 <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
-                  3. Borrower & Nominee Information
+                  3. Customer & Nominee Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Borrower Full Name</label>
+                    <label className="block font-bold text-stone-800 mb-1">Customer Full Name</label>
                     <input
                       type="text"
                       value={editLoanForm.customerName}
@@ -1287,7 +1292,7 @@ export const LoanDetail: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Borrower Primary Phone</label>
+                    <label className="block font-bold text-stone-800 mb-1">Customer Primary Phone</label>
                     <input
                       type="text"
                       value={editLoanForm.customerPhone}

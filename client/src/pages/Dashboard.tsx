@@ -12,11 +12,11 @@ import {
   AlertCircle,
   PiggyBank,
   RefreshCw,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Percent
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { StatCard } from '../components/StatCard';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
@@ -44,6 +44,9 @@ export const Dashboard: React.FC = () => {
   const totalMembersGiven = metrics?.totalMembersGiven || 0;
   const totalDocCharges = metrics?.totalDocCharges || 0;
   const totalInterest = metrics?.totalInterest || 0;
+  const totalInterestCollected = metrics?.totalInterestCollected || 0;
+  const totalInterestDiscount = metrics?.totalInterestDiscount || 0;
+  const interestDiscountCount = metrics?.interestDiscountCount || 0;
 
   // Dynamic formula: Closed loans minus savings, live loans with savings until closed
   const totalCollectedAmount = metrics?.totalCollectedAmount || 0;
@@ -57,6 +60,9 @@ export const Dashboard: React.FC = () => {
   const todayExpected = metrics?.todayExpected || 0;
   const todayShortfall = metrics?.todayShortfall || 0;
   const totalOverdue = metrics?.totalOverdue || 0;
+  const totalOverdueLive = metrics?.totalOverdueLive || 0;
+  const totalOverdueClosed = metrics?.totalOverdueClosed || 0;
+  const totalOverdueBadDebt = metrics?.totalOverdueBadDebt || 0;
   const pendingIncomingTransfers: any[] = metrics?.pendingIncomingTransfers || [];
 
   return (
@@ -166,38 +172,45 @@ export const Dashboard: React.FC = () => {
           <HandCoins className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
           <span>Core Portfolio & Total Outstanding</span>
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           {isInitialLoading ? (
-            <GlassStatCardSkeleton count={4} />
+            <GlassStatCardSkeleton count={5} />
           ) : (
             <>
               <StatCard
-                title="Total Loan Amount Given"
+                title="Total Paid Loan Amount"
                 value={`₹${totalLoanAmountGiven.toLocaleString('en-IN')}`}
                 subtitle={`${totalMembersGiven} Members Disbursed`}
                 icon={<HandCoins className="w-5 h-5" />}
                 color="brand"
               />
               <StatCard
-                title="Document Charges (All Loans)"
+                title="Document Charges"
                 value={`₹${totalDocCharges.toLocaleString('en-IN')}`}
                 subtitle="Upfront Processing Fee Collected"
                 icon={<FileText className="w-5 h-5" />}
                 color="blue"
               />
               <StatCard
-                title="Total Interest in All Loans"
+                title="Total Interest"
                 value={`₹${totalInterest.toLocaleString('en-IN')}`}
                 subtitle="Contractual Portfolio Interest"
                 icon={<TrendingUp className="w-5 h-5" />}
                 color="emerald"
               />
               <StatCard
-                title="Total Outstanding (O/S)"
-                value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
-                subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
-                icon={<Wallet className="w-5 h-5" />}
-                color="brand"
+                title="Total Interest Discount"
+                value={`₹${totalInterestDiscount.toLocaleString('en-IN')}`}
+                subtitle={`${interestDiscountCount} Discount${interestDiscountCount === 1 ? '' : 's'} Recorded`}
+                icon={<Percent className="w-5 h-5" />}
+                color="amber"
+              />
+              <StatCard
+                title="Total Collected Amount"
+                value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
+                subtitle="Closed: Minus Savings • Live: With Savings"
+                icon={<Coins className="w-5 h-5" />}
+                color="emerald"
               />
             </>
           )}
@@ -216,11 +229,11 @@ export const Dashboard: React.FC = () => {
           ) : (
             <>
               <StatCard
-                title="Total Collected Amount"
-                value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
-                subtitle="Closed: Minus Savings • Live: With Savings"
-                icon={<Coins className="w-5 h-5" />}
-                color="emerald"
+                title="Total Outstanding (O/S)"
+                value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
+                subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
+                icon={<Wallet className="w-5 h-5" />}
+                color="brand"
               />
               <StatCard
                 title="Total Balance Collection"
@@ -230,11 +243,11 @@ export const Dashboard: React.FC = () => {
                 color="rose"
               />
               <StatCard
-                title="Active Loans"
-                value={`${activeLoans} Loans`}
-                subtitle="Active Loan Cycles"
-                icon={<Users className="w-5 h-5" />}
-                color="slate"
+                title="Total Interest Collected"
+                value={`₹${totalInterestCollected.toLocaleString('en-IN')}`}
+                subtitle="Realized interest earned"
+                icon={<TrendingUp className="w-5 h-5" />}
+                color="emerald"
               />
               <StatCard
                 title="Branch Cash Balance"
@@ -254,9 +267,9 @@ export const Dashboard: React.FC = () => {
           <Coins className="w-3.5 h-3.5 text-[#1f6337] dark:text-sky-400" />
           <span>Daily Operations & Overdue Monitoring</span>
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {isInitialLoading ? (
-            <GlassStatCardSkeleton count={3} />
+            <GlassStatCardSkeleton count={4} />
           ) : (
             <>
               <StatCard
@@ -276,9 +289,40 @@ export const Dashboard: React.FC = () => {
               <StatCard
                 title="Total Overdue"
                 value={`₹${totalOverdue.toLocaleString('en-IN')}`}
-                subtitle="Pending follow-ups"
+                subtitle={
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                    <span className="text-amber-700 dark:text-amber-400">
+                      Pending: ₹{totalOverdueLive.toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-stone-400">&bull;</span>
+                    <span className="text-rose-700 dark:text-rose-400">
+                      Overdue: ₹{totalOverdueClosed.toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-stone-400">&bull;</span>
+                    <span className="text-purple-700 dark:text-purple-400">
+                      Bad Debts: ₹{totalOverdueBadDebt.toLocaleString('en-IN')}
+                    </span>
+                  </span>
+                }
                 icon={<AlertCircle className="w-5 h-5" />}
                 color="amber"
+              />
+              <StatCard
+                title="Active Loans"
+                value={`${activeLoans} Loans`}
+                subtitle={
+                  <span className="inline-flex items-center gap-2 font-bold">
+                    <span className="text-emerald-700 dark:text-emerald-400">
+                      Active: {metrics?.activeNotCrossedLoans ?? 0}
+                    </span>
+                    <span className="text-stone-400">&bull;</span>
+                    <span className="text-rose-700 dark:text-rose-400">
+                      Overdue: {metrics?.overdueCrossedLoans ?? 0}
+                    </span>
+                  </span>
+                }
+                icon={<Users className="w-5 h-5" />}
+                color="slate"
               />
             </>
           )}

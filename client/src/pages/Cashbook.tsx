@@ -16,37 +16,37 @@ import {
   X,
   HandCoins,
   Layers,
-  Loader2
+  Loader2,
+  Gauge
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
-import { useBranch } from '../context/BranchContext';
+import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { KmFuelLedgerPanel } from '../components/KmFuelLedgerPanel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import { getIstDateString } from '../utils/dateUtils';
+import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 
-type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS';
+type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'KM_LEDGER';
 
 const pathToTab: Record<string, CashbookTab> = {
   'ledger': 'DAILY_LEDGER',
   'daily-ledger': 'DAILY_LEDGER',
   'tally': 'DENOMINATIONS',
-  'denominations': 'DENOMINATIONS'
+  'denominations': 'DENOMINATIONS',
+  'km-ledger': 'KM_LEDGER',
+  'km': 'KM_LEDGER'
 };
 
 const tabToPath: Record<CashbookTab, string> = {
   'DAILY_LEDGER': '/cashbook/ledger',
-  'DENOMINATIONS': '/cashbook/tally'
-};
-
-const getTodayDateString = () => {
-  const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  'DENOMINATIONS': '/cashbook/tally',
+  'KM_LEDGER': '/cashbook/km-ledger'
 };
 
 export const Cashbook: React.FC = () => {
@@ -70,26 +70,18 @@ export const Cashbook: React.FC = () => {
     });
   };
 
-  const [activeTab, setActiveTab] = useState<CashbookTab>(() => {
-    if (subtab && pathToTab[subtab.toLowerCase()]) {
-      return pathToTab[subtab.toLowerCase()];
-    }
-    return 'DAILY_LEDGER';
-  });
+  const activeTab: CashbookTab = (subtab && pathToTab[subtab.toLowerCase()]) || 'DAILY_LEDGER';
 
   useEffect(() => {
-    if (subtab && pathToTab[subtab.toLowerCase()]) {
-      setActiveTab(pathToTab[subtab.toLowerCase()]);
-    } else if (!subtab) {
+    if (!subtab) {
       navigate('/cashbook/ledger', { replace: true });
     }
   }, [subtab, navigate]);
 
   const handleTabChange = (tab: CashbookTab) => {
-    setActiveTab(tab);
     navigate(tabToPath[tab]);
   };
-  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString());
+  const [selectedDate, setSelectedDate] = useState<string>(getIstDateString());
   const [detailTab, setDetailTab] = useState<'ALL' | 'COLLECTIONS' | 'DISBURSEMENTS' | 'EXPENSES' | 'TRANSFERS' | 'PARTNER'>('ALL');
   const [detailSearch, setDetailSearch] = useState('');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
@@ -158,7 +150,7 @@ export const Cashbook: React.FC = () => {
     enabled: activeTab === 'DENOMINATIONS'
   });
 
-  const emptyDenomForm = {
+  const emptyDenomForm = useMemo(() => ({
     notes500: 0,
     notes200: 0,
     notes100: 0,
@@ -169,145 +161,39 @@ export const Cashbook: React.FC = () => {
     sbAcc: 0,
     caAcc: 0,
     notes: ''
-  };
+  }), []);
 
-  // Denomination Local Form State (Defaults to all ZEROES before loading)
-  const [denomForm, setDenomForm] = useState(emptyDenomForm);
+  const baseDenomForm = useMemo(() => {
+    const d = denomData?.denomination;
+    if (!d) return emptyDenomForm;
+    return {
+      notes500: d.notes500 || 0,
+      notes200: d.notes200 || 0,
+      notes100: d.notes100 || 0,
+      notes50: d.notes50 || 0,
+      notes20: d.notes20 || 0,
+      notes10: d.notes10 || 0,
+      coins: d.coins || 0,
+      sbAcc: d.sbAcc || 0,
+      caAcc: d.caAcc || 0,
+      notes: d.notes || ''
+    };
+  }, [denomData, emptyDenomForm]);
 
-  // Staff List Query (Enabled to discover all active collection staff of branch)
-  const { data: staffListData } = useQuery({
-    queryKey: ['staffList', selectedBranchId],
-    queryFn: () => api.getStaffList({ branchId: selectedBranchId }),
-    staleTime: 5 * 60 * 1000
-  });
-  const staffList = staffListData?.staff || [];
-
-  // Dynamic Staff Handover Form State: Map of staffKey (uppercase trimmed name) -> counts
-  interface StaffDenomForm {
-    notes500: number;
-    notes200: number;
-    notes100: number;
-    notes50: number;
-    notes20: number;
-    notes10: number;
-    coins: number;
-    sbAcc: number;
-    caAcc: number;
-  }
-
-  const emptyStaffForm: StaffDenomForm = {
-    notes500: 0,
-    notes200: 0,
-    notes100: 0,
-    notes50: 0,
-    notes20: 0,
-    notes10: 0,
-    coins: 0,
-    sbAcc: 0,
-    caAcc: 0
-  };
-
-  const calcStaffTotal = (form?: StaffDenomForm) => {
-    if (!form) return 0;
-    return (
-      (form.notes500 * 500) +
-      (form.notes200 * 200) +
-      (form.notes100 * 100) +
-      (form.notes50 * 50) +
-      (form.notes20 * 20) +
-      (form.notes10 * 10) +
-      (form.coins || 0) +
-      (form.sbAcc || 0) +
-      (form.caAcc || 0)
-    );
-  };
-
-  const [staffDenomForms, setStaffDenomForms] = useState<Record<string, StaffDenomForm>>({});
-
-  // Helper to match staff names using exact normalized equality
-  const normalizeStaffName = (s: string) => (s || '').toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
-  const findStaffMatch = (rawName: string, candidates: Array<{ id?: string; name: string }>) => {
-    const rawClean = normalizeStaffName(rawName);
-    if (!rawClean) return null;
-    return candidates.find(candidate => normalizeStaffName(candidate.name) === rawClean) || null;
-  };
-
-  // Compute active collection staff dynamically for this branch
-  const activeStaffList = useMemo(() => {
-    const list: Array<{ id?: string; name: string }> = [];
-
-    // 1. Staff from branch user database (source of truth)
-    staffList.forEach((s: any) => {
-      if (s.name && !list.some(item => item.name.toUpperCase().trim() === s.name.toUpperCase().trim())) {
-        list.push({ id: s._id, name: s.name });
-      }
+  const [editedDenomState, setEditedDenomState] = useState<{
+    base: typeof emptyDenomForm;
+    form: typeof emptyDenomForm;
+  } | null>(null);
+  const denomForm = editedDenomState && editedDenomState.base === baseDenomForm ? editedDenomState.form : baseDenomForm;
+  const setDenomForm = (
+    updater: typeof emptyDenomForm | ((prev: typeof emptyDenomForm) => typeof emptyDenomForm)
+  ) => {
+    setEditedDenomState((prev) => {
+      const current = prev && prev.base === baseDenomForm ? prev.form : baseDenomForm;
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      return { base: baseDenomForm, form: next };
     });
-
-    // 2. Staff from saved denomination records if any (only add if not matched to existing staff!)
-    if (denomData?.denomination?.staffDenominations) {
-      denomData.denomination.staffDenominations.forEach((s: any) => {
-        if (s.staffName) {
-          const match = findStaffMatch(s.staffName, list);
-          if (!match) {
-            list.push({ name: s.staffName });
-          }
-        }
-      });
-    }
-
-    return list;
-  }, [staffList, denomData]);
-
-  // Populate from fetched denomData
-  useEffect(() => {
-    if (denomData?.denomination) {
-      const d = denomData.denomination;
-      setDenomForm({
-        notes500: d.notes500 || 0,
-        notes200: d.notes200 || 0,
-        notes100: d.notes100 || 0,
-        notes50: d.notes50 || 0,
-        notes20: d.notes20 || 0,
-        notes10: d.notes10 || 0,
-        coins: d.coins || 0,
-        sbAcc: d.sbAcc || 0,
-        caAcc: d.caAcc || 0,
-        notes: d.notes || ''
-      });
-
-      if (d.staffDenominations && d.staffDenominations.length > 0) {
-        const nextForms: Record<string, StaffDenomForm> = {};
-        d.staffDenominations.forEach((s: any) => {
-          const match = findStaffMatch(s.staffName, activeStaffList);
-          const targetKey = match ? match.name.toUpperCase().trim() : s.staffName?.toUpperCase().trim();
-          if (targetKey) {
-            const hasVals = (s.notes500 || s.notes200 || s.notes100 || s.notes50 || s.notes20 || s.notes10 || s.sbAcc || s.caAcc);
-            const existing = nextForms[targetKey];
-            if (!existing || hasVals) {
-              nextForms[targetKey] = {
-                notes500: s.notes500 || 0,
-                notes200: s.notes200 || 0,
-                notes100: s.notes100 || 0,
-                notes50: s.notes50 || 0,
-                notes20: s.notes20 || 0,
-                notes10: s.notes10 || 0,
-                coins: s.coins || 0,
-                sbAcc: s.sbAcc || 0,
-                caAcc: s.caAcc || 0
-              };
-            }
-          }
-        });
-        setStaffDenomForms(nextForms);
-      } else {
-        setStaffDenomForms({});
-      }
-    } else {
-      // Clean slate: If no saved denomination document exists for this date, default all to ZERO
-      setDenomForm(emptyDenomForm);
-      setStaffDenomForms({});
-    }
-  }, [denomData, activeStaffList, selectedDate]);
+  };
 
   // Denomination Save Mutation
   const saveDenomMutation = useMutation({
@@ -339,22 +225,21 @@ export const Cashbook: React.FC = () => {
   const variance = totalVaultCounted - currentSystemCash;
   const isTallied = Math.abs(variance) < 1;
 
+  const isPastDenomDate = Boolean(selectedDate && selectedDate < getIstDateString());
+  const canEditDenom = canEdit && !isPastDenomDate;
+
   const handleSaveDenominations = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (isPastDenomDate) {
+      alert('Denominations for yesterday and previous days cannot be altered.');
+      return;
+    }
     if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
       date: selectedDate,
-      ...denomForm,
-      staffDenominations: activeStaffList.map((s: any) => {
-        const key = s.name.toUpperCase().trim();
-        const form = staffDenomForms[key] || emptyStaffForm;
-        return {
-          staffName: s.name,
-          ...form,
-          total: calcStaffTotal(form)
-        };
-      })
+      vaultOnly: true,
+      ...denomForm
     });
   };
 
@@ -397,8 +282,9 @@ export const Cashbook: React.FC = () => {
     const partnerPrefix = partnerFormData.partnerName.trim() ? `[Partner: ${partnerFormData.partnerName.trim()}] ` : '';
     const fullDesc = `${partnerPrefix}${partnerFormData.description.trim()}`.trim();
 
-    const autoPTS = `PTS-${selectedDate.replace(/-/g, '').slice(2)}-${String(partnerTransactions.length + 1).padStart(2, '0')}`;
-    const voucherNo = partnerFormData.vNo.trim() || autoPTS;
+    const prefix = partnerFormData.type === 'DEBIT' ? 'PTR' : 'PTS';
+    const autoVoucherNo = `${prefix}-${selectedDate.replace(/-/g, '').slice(2)}-${String(partnerTransactions.length + 1).padStart(2, '0')}`;
+    const voucherNo = partnerFormData.vNo.trim() || autoVoucherNo;
 
     entryMutation.mutate({
       type: partnerFormData.type,
@@ -545,6 +431,17 @@ export const Cashbook: React.FC = () => {
             <Coins className="w-4 h-4 text-amber-500" />
             <span>Denomination Counter & Tally</span>
           </button>
+
+          <button
+            onClick={() => handleTabChange('KM_LEDGER')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'KM_LEDGER'
+                ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
+                : 'bg-white border border-[#cde0d3] text-stone-600 hover:bg-[#edf5ef]'
+              }`}
+          >
+            <Gauge className="w-4 h-4 text-amber-500" />
+            <span>Staff KM &amp; Fuel Ledger</span>
+          </button>
         </div>
 
         {/* Right Corner: Export Cashbook (.xlsx) Button */}
@@ -569,8 +466,10 @@ export const Cashbook: React.FC = () => {
       {activeTab === 'DAILY_LEDGER' && (
         <div className="space-y-6">
           {/* Daily KPI Summary Cards */}
-          {isLedgerLoading && !ledgerData ? (
-            <GlassStatCardSkeleton count={4} />
+          {(isLedgerLoading && !ledgerData) || isLedgerPlaceholder ? (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <GlassStatCardSkeleton count={4} variant="metric" />
+            </div>
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="glass-card p-4 rounded-2xl">
@@ -666,12 +565,12 @@ export const Cashbook: React.FC = () => {
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{cr.particulars}</span>
                               {cr.vNo && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
-                                  #{cr.vNo}
+                                <span title={cr.vNo} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
+                                  #{formatLoanVoucherDisplay(cr.vNo)}
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{cr.details || cr.category}</span>
+                            <span title={cr.details || cr.category} className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{formatLoanNumbersInText(cr.details) || cr.category}</span>
                           </div>
                           <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
                             ₹{cr.amount?.toLocaleString('en-IN')}
@@ -715,12 +614,12 @@ export const Cashbook: React.FC = () => {
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{db.particulars}</span>
                               {db.vNo && (
-                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700 font-bold">
-                                  #{db.vNo}
+                                <span title={db.vNo} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-300 border border-stone-200 dark:border-stone-700 font-bold">
+                                  #{formatLoanVoucherDisplay(db.vNo)}
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{db.details || db.category}</span>
+                            <span title={db.details || db.category} className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{formatLoanNumbersInText(db.details) || db.category}</span>
                           </div>
                           <span className="font-black text-rose-700 dark:text-rose-400 text-sm whitespace-nowrap">
                             ₹{db.amount?.toLocaleString('en-IN')}
@@ -857,7 +756,7 @@ export const Cashbook: React.FC = () => {
                   type="text"
                   value={detailSearch}
                   onChange={(e) => setDetailSearch(e.target.value)}
-                  placeholder="Search borrower, receipt #, group name, collector, or voucher..."
+                  placeholder="Search customer, receipt #, group name, collector, or voucher..."
                   className="w-full pl-9 pr-8 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 shadow-2xs"
                 />
                 {detailSearch && (
@@ -952,7 +851,7 @@ export const Cashbook: React.FC = () => {
                       <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
-                          <SortableTh label="Borrower / Contact" sortKey="customerName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
+                          <SortableTh label="Customer / Contact" sortKey="customerName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
                           <SortableTh label="Group & Day" sortKey="groupName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
                           <SortableTh label="Collector" sortKey="collectorName" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
                           <SortableTh label="Mode" sortKey="paymentMethod" sortState={colSort} onSort={(k, d) => toggleLedgerSort('collections', k, d)} className="py-2.5" />
@@ -960,8 +859,8 @@ export const Cashbook: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
-                        {isLedgerLoading ? (
-                          <tr><td colSpan={6} className="text-center py-6 text-stone-400">Loading route collections...</td></tr>
+                        {(isLedgerLoading || isLedgerPlaceholder) ? (
+                          <GlassTableSkeleton rows={4} columns={6} hasActionColumn={false} />
                         ) : sortedPayments.length > 0 ? (
                           sortedPayments.map((p: any) => (
                             <tr key={p._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
@@ -1012,11 +911,10 @@ export const Cashbook: React.FC = () => {
                   if ((d.status || '').toUpperCase() !== ledgerStatusFilter) return false;
                 }
                 if (!q) return true;
-                const lNo = (d.loanNumber || '').toLowerCase();
                 const bName = (d.customerId?.name || '').toLowerCase();
                 const bPhone = (d.customerId?.phone || '').toLowerCase();
                 const gName = (d.groupId?.name || '').toLowerCase();
-                return lNo.includes(q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q);
+                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q);
               });
               const disbSort = ledgerSorts.disbursements || null;
               const sortedDisbursements = sortRowsByKey(disbursements, disbSort, {
@@ -1045,7 +943,7 @@ export const Cashbook: React.FC = () => {
                       <thead className="bg-[#f2f8f4] dark:bg-[#0d1d14] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
                           <SortableTh label="Account #" sortKey="loanNumber" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
-                          <SortableTh label="Borrower / Phone" sortKey="customerName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
+                          <SortableTh label="Customer / Phone" sortKey="customerName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
                           <SortableTh label="Group Name" sortKey="groupName" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" />
                           <SortableTh label="Principal (₹)" sortKey="principal" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" defaultDir="desc" />
                           <SortableTh label="Doc Charges (₹)" sortKey="docCharges" sortState={disbSort} onSort={(k, d) => toggleLedgerSort('disbursements', k, d)} className="py-2.5" defaultDir="desc" />
@@ -1054,12 +952,12 @@ export const Cashbook: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
-                        {isLedgerLoading ? (
-                          <tr><td colSpan={7} className="text-center py-6 text-stone-400">Loading disbursements...</td></tr>
+                        {(isLedgerLoading || isLedgerPlaceholder) ? (
+                          <GlassTableSkeleton rows={4} columns={7} hasActionColumn={false} />
                         ) : sortedDisbursements.length > 0 ? (
                           sortedDisbursements.map((d: any) => (
                             <tr key={d._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition font-medium">
-                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200">{d.loanNumber}</td>
+                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200" title={d.loanNumber}>{formatShortLoanNumber(d.loanNumber)}</td>
                               <td className="px-4 py-3">
                                 <span className="font-bold text-stone-900 dark:text-white block">{d.customerId?.name}</span>
                                 <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">{d.customerId?.phone || '-'}</span>
@@ -1149,8 +1047,8 @@ export const Cashbook: React.FC = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
-                        {isLedgerLoading ? (
-                          <tr><td colSpan={6} className="text-center py-6 text-stone-400">Loading expenses...</td></tr>
+                        {(isLedgerLoading || isLedgerPlaceholder) ? (
+                          <GlassTableSkeleton rows={4} columns={6} hasActionColumn={false} />
                         ) : sortedExpenses.length > 0 ? (
                           sortedExpenses.map((e: any) => (
                             <tr key={e._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition font-medium">
@@ -1412,11 +1310,11 @@ export const Cashbook: React.FC = () => {
                     Count notes and coins in the physical vault and tally with the system ledger balance
                   </p>
                 </div>
-                {canEdit && !isConsolidated && (
+                {canEditDenom && !isConsolidated && !isDenomLoading && !isLedgerLoading && !isLedgerPlaceholder && (
                   <button
                     type="button"
                     onClick={handleSaveDenominations}
-                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading}
+                    disabled={saveDenomMutation.isPending}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] text-white font-bold rounded-xl text-xs hover:bg-[#1c3b29] transition cursor-pointer shadow-xs disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
@@ -1426,6 +1324,11 @@ export const Cashbook: React.FC = () => {
               </div>
 
               <div className="p-5 space-y-4">
+                {isPastDenomDate && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 text-amber-900 dark:text-amber-300 text-xs font-bold flex items-center gap-2">
+                    <span>🔒 Locked Past Date ({selectedDate}): Denominations of yesterday and previous days cannot be altered. Only today or upcoming dates can be updated.</span>
+                  </div>
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[420px] text-left text-xs">
                   <thead className="bg-[#f5faf6] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#dcebe0]">
@@ -1443,7 +1346,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes500 === 0 ? '' : denomForm.notes500}
                           placeholder="0"
                           onChange={(e) => {
@@ -1465,7 +1368,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes200 === 0 ? '' : denomForm.notes200}
                           placeholder="0"
                           onChange={(e) => {
@@ -1487,7 +1390,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes100 === 0 ? '' : denomForm.notes100}
                           placeholder="0"
                           onChange={(e) => {
@@ -1509,7 +1412,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes50 === 0 ? '' : denomForm.notes50}
                           placeholder="0"
                           onChange={(e) => {
@@ -1531,7 +1434,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes20 === 0 ? '' : denomForm.notes20}
                           placeholder="0"
                           onChange={(e) => {
@@ -1553,7 +1456,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.notes10 === 0 ? '' : denomForm.notes10}
                           placeholder="0"
                           onChange={(e) => {
@@ -1575,7 +1478,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.coins === 0 ? '' : denomForm.coins}
                           placeholder="0"
                           onChange={(e) => {
@@ -1605,7 +1508,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.sbAcc === 0 ? '' : denomForm.sbAcc}
                           placeholder="0"
                           onChange={(e) => {
@@ -1627,7 +1530,7 @@ export const Cashbook: React.FC = () => {
                         <input
                           type="number"
                           min="0"
-                          disabled={!canEdit}
+                          disabled={!canEditDenom}
                           value={denomForm.caAcc === 0 ? '' : denomForm.caAcc}
                           placeholder="0"
                           onChange={(e) => {
@@ -1728,6 +1631,10 @@ export const Cashbook: React.FC = () => {
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
                     🔒 Read-Only Mode: Denomination certification requires EDIT permission.
                   </div>
+                ) : isPastDenomDate ? (
+                  <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-300 font-bold text-center">
+                    🔒 Past-date denominations ({selectedDate}) are locked and cannot be altered.
+                  </div>
                 ) : !selectedBranchId ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
                     Select a specific branch above to save &amp; certify denominations.
@@ -1736,7 +1643,7 @@ export const Cashbook: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleSaveDenominations}
-                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading}
+                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
                     className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                   >
                     {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
@@ -1745,7 +1652,66 @@ export const Cashbook: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Staff Handovers & Post-Close Carry-Forward Overview */}
+          {Object.keys(denomData?.staffExpectedCollections || {}).length > 0 && (
+            <div className="glass-card p-5 rounded-2xl space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-black text-stone-900 dark:text-stone-100">Staff Handovers &amp; Post-Close Collections ({selectedDate})</h3>
+                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                    Shows each officer&apos;s handover due (including prior post-close carryover), approval status, and any collections recorded after today&apos;s close (queued for tomorrow&apos;s handover).
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Object.entries(denomData?.staffExpectedCollections || {}).map(([normKey, info]: [string, any]) => {
+                  const saved = (denomData?.denomination?.staffDenominations || []).find(
+                    (s: any) => String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey
+                  );
+                  return (
+                    <div key={normKey} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-stone-900 dark:text-stone-100 uppercase">{info.staffName}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                          saved?.approvalStatus === 'APPROVED'
+                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                            : saved?.approvalStatus === 'REJECTED'
+                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
+                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                        }`}>
+                          {saved?.approvalStatus || 'PENDING'}
+                        </span>
+                      </div>
+                      <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
+                        <span>Handover Due:</span>
+                        <strong className="text-stone-950 dark:text-white">₹{Number(info.total || 0).toLocaleString('en-IN')}</strong>
+                      </div>
+                      <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
+                        <span>Submitted Tally:</span>
+                        <strong className="text-emerald-800 dark:text-emerald-400">₹{Number(saved?.total || 0).toLocaleString('en-IN')}</strong>
+                      </div>
+                      {Number(info.carriedForwardTotal || 0) > 0 && (
+                        <div className="px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-semibold">
+                          Includes Prior Post-Close: +₹{Number(info.carriedForwardTotal).toLocaleString('en-IN')}
+                        </div>
+                      )}
+                      {Number(info.postCloseNextDayTotal || 0) > 0 && (
+                        <div className="px-2 py-1 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-mono text-[10px] font-bold">
+                          After-Close (Next Day Handover): ₹{Number(info.postCloseNextDayTotal).toLocaleString('en-IN')}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
+      )}
+
+      {activeTab === 'KM_LEDGER' && (
+        <KmFuelLedgerPanel embeddedInCashbook />
       )}
 
 

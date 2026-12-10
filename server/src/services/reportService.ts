@@ -77,7 +77,7 @@ async function runScopedByTenant<T>(
   const hasMd = Boolean(getSecondaryConnection());
   const candidates = activeBranches.filter((b: any) => {
     const bId = String(b._id);
-    if (allowedBranchIds && allowedBranchIds.length > 0 && !allowedBranchIds.includes(bId)) return false;
+    if (allowedBranchIds !== undefined && !allowedBranchIds.includes(bId)) return false;
     if (isSecondaryBranch(bId) && !hasMd) return false;
     return true;
   });
@@ -104,6 +104,13 @@ const sortDescByDate = <T extends Record<string, any>>(items: T[], field: string
     return (b.createdAt ? new Date(b.createdAt).getTime() : 0) - (a.createdAt ? new Date(a.createdAt).getTime() : 0);
   });
 
+const toIstDateKeyStr = (d?: Date | string | null): string => {
+  if (!d) return '';
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return '';
+  return new Date(dt.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+};
+
 function computeRouteDayMetrics(
   groups: any[],
   loans: any[],
@@ -111,7 +118,9 @@ function computeRouteDayMetrics(
   allDayPayments: any[],
   startOfDay: Date,
   endOfDay: Date,
-  dateKey: string
+  dateKey: string,
+  collectionMode: 'LIVE' | 'OVERDUE' | 'ALL' = 'ALL',
+  allocsByInstId?: Map<string, Array<{ paymentDate: number; amount: number }>>
 ) {
   const startTs = startOfDay.getTime();
   const endTs = endOfDay.getTime();
@@ -132,6 +141,7 @@ function computeRouteDayMetrics(
   let dayShortfall = 0;
   let dayBorrowers = 0;
   const groupList: any[] = [];
+  const pendingItems: any[] = [];
 
   for (const grp of groups) {
     const grpIdStr = String(grp._id);
@@ -161,7 +171,7 @@ function computeRouteDayMetrics(
         scheduledThisWeek && (scheduledThisWeek.status === 'PAID' || (scheduledThisWeek.balanceAmount || 0) <= 0)
       );
       const regularWeekly = scheduledThisWeek
-        ? (scheduledPrePaid ? 0 : (scheduledThisWeek.balanceAmount || scheduledThisWeek.expectedAmount || 0))
+        ? (scheduledPrePaid ? 0 : (Number(scheduledThisWeek.expectedAmount) || Number(scheduledThisWeek.balanceAmount) || 0))
         : (lInsts.find(i => i.balanceAmount > 0)?.expectedAmount || lInsts[0]?.expectedAmount || 0);
 
       const isClosed = l.status === 'CLOSED' || l.status === 'SETTLED' || outTotal <= 0;
@@ -178,14 +188,103 @@ function computeRouteDayMetrics(
         if (duesRem.length === 0 || paidOnDate >= regularWeekly || isClosed) {
           remaining = 0;
         } else {
-          remaining = Math.max(0, regularWeekly - paidOnDate);
+          remaining = scheduledThisWeek
+            ? Math.max(0, Number(scheduledThisWeek.balanceAmount) || 0)
+            : Math.max(0, regularWeekly - paidOnDate);
         }
       } else if (isClosed || scheduledPrePaid) {
         remaining = 0;
       } else {
-        remaining = regularWeekly;
+        remaining = scheduledThisWeek
+          ? Math.max(0, Number(scheduledThisWeek.balanceAmount) || 0)
+          : regularWeekly;
       }
       grpRemaining += remaining;
+
+      const lastInst = lInsts[lInsts.length - 1];
+      const lastDueKey = lastInst?.dueDate ? toIstDateKeyStr(lastInst.dueDate) : '';
+      const isLastInstCrossed = Boolean(lastDueKey && dateKey > lastDueKey);
+      const isBadDebt = l.status === 'BAD_DEBT' || lInsts.some((i: any) => i.status === 'BAD_DEBT');
+
+      const scheduledOnRouteList = lInsts.filter((i: any) => {
+        const d = new Date(i.dueDate).getTime();
+        return d >= startTs && d <= endTs;
+      });
+      const routeAssignedRemaining = scheduledOnRouteList.reduce((sum: number, i: any) => {
+        const instExp = Math.max(0, Number(i.expectedAmount) || 0);
+        const curPaid = Math.max(0, Number(i.paidAmount) || 0);
+        const allocs = allocsByInstId?.get(String(i._id));
+        let paidAsOfEnd = 0;
+        if (allocs && allocs.length > 0) {
+          const totalAlloc = allocs.reduce((s, a) => s + a.amount, 0);
+          const allocAsOfEnd = allocs.reduce((s, a) => (a.paymentDate <= endTs ? s + a.amount : s), 0);
+          const legacyPaid = Math.max(0, curPaid - totalAlloc);
+          const legacyPaidAsOfEnd =
+            legacyPaid > 0 && (!i.paidDate || new Date(i.paidDate).getTime() <= endTs) ? legacyPaid : 0;
+          paidAsOfEnd = allocAsOfEnd + legacyPaidAsOfEnd;
+        } else if (curPaid > 0 && (!i.paidDate || new Date(i.paidDate).getTime() <= endTs)) {
+          paidAsOfEnd = curPaid;
+        }
+        return sum + Math.max(0, instExp - paidAsOfEnd);
+      }, 0);
+
+      let pendingAmt = 0;
+      const modeMatches =
+        !isClosed &&
+        !isBadDebt &&
+        ((collectionMode === 'LIVE' && !isLastInstCrossed) ||
+          (collectionMode === 'OVERDUE' && isLastInstCrossed) ||
+          collectionMode === 'ALL');
+
+      if (modeMatches) {
+        if (collectionMode === 'OVERDUE') {
+          pendingAmt = Math.min(
+            outTotal,
+            unpaidInsts
+              .filter((i: any) => new Date(i.dueDate).getTime() <= endTs)
+              .reduce((sum: number, i: any) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0)
+          );
+        } else if (collectionMode === 'LIVE') {
+          pendingAmt = Math.min(outTotal, routeAssignedRemaining);
+        } else {
+          pendingAmt = isLastInstCrossed
+            ? Math.min(
+                outTotal,
+                unpaidInsts
+                  .filter((i: any) => new Date(i.dueDate).getTime() <= endTs)
+                  .reduce((sum: number, i: any) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0)
+              )
+            : (scheduledOnRouteList.length > 0 ? Math.min(outTotal, routeAssignedRemaining) : remaining);
+        }
+      }
+
+      if (pendingAmt > 0) {
+        const overdueWeeks = unpaidInsts.filter((i: any) => new Date(i.dueDate).getTime() < startTs || i.status === 'OVERDUE').length;
+        const targetInst = scheduledThisWeek || unpaidInsts[0];
+        pendingItems.push({
+          _id: `${String(l._id)}-${dateKey}`,
+          loanId: l._id,
+          loanNumber: l.loanNumber || '',
+          customerId: l.customerId,
+          groupId: {
+            _id: grp._id,
+            groupCode: grp.groupCode,
+            name: grp.name,
+            collectionDay: grp.collectionDay,
+            staffName: grp.staffName
+          },
+          branchId: l.branchId || grp.branchId,
+          collectorName: l.assignedStaffName || grp.staffName || 'Staff',
+          installmentNumber: targetInst?.installmentNumber || null,
+          dueDate: targetInst?.dueDate || startOfDay,
+          expectedAmount: scheduledThisWeek?.expectedAmount || regularWeekly,
+          paidAmount: paidOnDate,
+          pendingAmount: pendingAmt,
+          overdueWeeks,
+          overdueType: isLastInstCrossed ? 'CLOSED_OD' : (overdueWeeks > 0 ? 'LIVE_OD' : null),
+          outstandingTotal: outTotal
+        });
+      }
     }
 
     dayExp += grpExp;
@@ -221,7 +320,8 @@ function computeRouteDayMetrics(
     shortfall: dayShortfall,
     groupsCount: groups.length,
     borrowersCount: dayBorrowers,
-    groupList
+    groupList,
+    pendingItems
   };
 }
 
@@ -292,6 +392,31 @@ export interface ReportFilter {
   month?: number;
   staffId?: string;
   status?: string;
+  mode?: 'LIVE' | 'OVERDUE' | 'ALL';
+}
+
+async function getCollectorUserMap(): Promise<Map<string, { _id: any; name: string; role: string }>> {
+  const users = await withTenant('PP', () => User.find({}).select('_id name username role').lean()).catch(() => []);
+  const map = new Map<string, { _id: any; name: string; role: string }>();
+  for (const u of users as any[]) {
+    map.set(String(u._id), { _id: u._id, name: u.name || u.username || 'Staff', role: u.role || '' });
+  }
+  return map;
+}
+
+function enrichPaymentCollectors(payments: any[], userMap: Map<string, { _id: any; name: string; role: string }>): any[] {
+  return payments.map((p: any) => {
+    const rawColId = p.collectorId?._id || p.collectorId;
+    const u = rawColId ? userMap.get(String(rawColId)) : undefined;
+    const assignedStaff = (p.loanId as any)?.assignedStaffName || (p.groupId as any)?.staffName || '';
+    const existingName = typeof p.collectorId === 'object' ? p.collectorId?.name : '';
+    const resolvedName = existingName || u?.name || assignedStaff || 'Staff';
+    return {
+      ...p,
+      collectorName: resolvedName,
+      collectorId: rawColId ? { _id: rawColId, name: resolvedName } : { name: resolvedName }
+    };
+  });
 }
 
 interface StaffCriteria {
@@ -339,7 +464,7 @@ function matchesPaymentCriteria(
   }
   if (!staff) return true;
   const collectorId = String(p.collectorId?._id || p.collectorId || '');
-  if (collectorId && collectorId === staff.staffId) return true;
+  if (collectorId) return collectorId === staff.staffId;
   if (loanObj && matchesLoanCriteria(loanObj, staff, 'ALL')) return true;
   return false;
 }
@@ -673,6 +798,10 @@ export class ReportService {
     const endOfDay = endBounds.endOfDay;
     const isDateRange = startBounds.dateKey !== endBounds.dateKey;
 
+    const rawMode = String(filter.mode || 'LIVE').toUpperCase();
+    const pendingMode: 'LIVE' | 'OVERDUE' | 'ALL' =
+      rawMode === 'LIVE' || rawMode === 'OVERDUE' ? (rawMode as 'LIVE' | 'OVERDUE') : 'ALL';
+    const collectorUserMap = await getCollectorUserMap();
     const compileTenant = async (scopedBranchId: any) => {
       const baseQuery: any = {};
       if (scopedBranchId) baseQuery.branchId = scopedBranchId;
@@ -720,9 +849,10 @@ export class ReportService {
         undefined,
         { populateRefs: true }
       );
-      const payments = mergedDailyPayments
-        .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
+      const payments = enrichPaymentCollectors(
+        mergedDailyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
+        collectorUserMap
+      ).map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const disbursements = rawDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
       const expenses = statusFilter
         ? []
@@ -742,6 +872,7 @@ export class ReportService {
       let expectedDue = 0;
       let shortfall = 0;
       let routeCollected = 0;
+      let pendingCollections: any[] = [];
 
       if (isDateRange) {
         const instLoanFilter: any = { ...baseQuery };
@@ -768,7 +899,7 @@ export class ReportService {
         const paymentGroupIds = payments.map(p => (p.groupId as any)?._id || p.groupId).filter(Boolean);
         const rawSingleRouteGroups = await Group.find({
           ...baseQuery,
-          collectionDay: targetWeekday,
+          collectionDay: { $in: [targetWeekday, 'MONTHLY'] },
           $or: [{ status: { $ne: 'CLOSED' } }, { _id: { $in: paymentGroupIds } }]
         }).populate('branchId', 'name').lean();
         const rawSingleRouteGroupIds = rawSingleRouteGroups.map(g => g._id);
@@ -780,13 +911,25 @@ export class ReportService {
             { status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'] } },
             { _id: { $in: payments.map(p => p.loanId).filter(Boolean) } }
           ]
-        }).lean();
+        })
+          .populate('customerId', 'name phone')
+          .populate('branchId', 'name')
+          .lean();
 
-        const singleRouteLoans = rawSingleRouteLoans.filter((l: any) => matchesLoanCriteria(l, staffCriteria, statusFilter));
+        const matchedRouteGroups = rawSingleRouteGroups.filter((g: any) => {
+          if (g.collectionDay !== 'MONTHLY') return true;
+          const gLoans = rawSingleRouteLoans.filter((l: any) => String(l.groupId) === String(g._id));
+          const hasPay = paymentGroupIds.some((pid) => String(pid) === String(g._id));
+          return hasPay || doesMonthlyScheduleMatchDate(g, gLoans, startOfDay);
+        });
+        const matchedGroupIdSet = new Set(matchedRouteGroups.map((g: any) => String(g._id)));
+        const singleRouteLoans = rawSingleRouteLoans.filter(
+          (l: any) => matchedGroupIdSet.has(String(l.groupId)) && matchesLoanCriteria(l, staffCriteria, statusFilter)
+        );
         const activeGroupSet = new Set(singleRouteLoans.map((l: any) => String(l.groupId)));
         const singleRouteGroups = (staffCriteria || statusFilter)
-          ? rawSingleRouteGroups.filter((g: any) => activeGroupSet.has(String(g._id)) || (staffCriteria && !statusFilter && staffCriteria.staffGroupIds.has(String(g._id))))
-          : rawSingleRouteGroups;
+          ? matchedRouteGroups.filter((g: any) => activeGroupSet.has(String(g._id)) || (staffCriteria && !statusFilter && staffCriteria.staffGroupIds.has(String(g._id))))
+          : matchedRouteGroups;
 
         const singleInsts = await Installment.find({ loanId: { $in: singleRouteLoans.map(l => l._id) } }).lean();
         const instByLoan = new Map<string, any[]>();
@@ -796,6 +939,23 @@ export class ReportService {
           instByLoan.get(k)!.push(i);
         }
 
+        const singleLoanIds = singleRouteLoans.map(l => l._id);
+        const allLoanPays = singleLoanIds.length > 0
+          ? await Payment.find({ loanId: { $in: singleLoanIds }, isReversed: false })
+              .select('paymentDate allocations')
+              .lean()
+          : [];
+        const allocsByInstId = new Map<string, Array<{ paymentDate: number; amount: number }>>();
+        for (const p of allLoanPays as any[]) {
+          const payMs = p.paymentDate ? new Date(p.paymentDate).getTime() : 0;
+          for (const alloc of p.allocations || []) {
+            if (!alloc?.installmentId) continue;
+            const ik = String(alloc.installmentId);
+            if (!allocsByInstId.has(ik)) allocsByInstId.set(ik, []);
+            allocsByInstId.get(ik)!.push({ paymentDate: payMs, amount: Number(alloc.amount || 0) });
+          }
+        }
+
         const metrics = computeRouteDayMetrics(
           singleRouteGroups,
           singleRouteLoans,
@@ -803,16 +963,20 @@ export class ReportService {
           payments,
           startOfDay,
           endOfDay,
-          startBounds.dateKey
+          startBounds.dateKey,
+          pendingMode,
+          allocsByInstId
         );
         expectedDue = metrics.expectedDue;
         routeCollected = metrics.routeCollected;
         shortfall = metrics.shortfall;
+        pendingCollections = metrics.pendingItems || [];
       }
 
       const offRouteCollected = Math.max(0, totalCollected - routeCollected);
       return {
         payments,
+        pendingCollections,
         disbursements,
         expenses,
         summary: {
@@ -845,6 +1009,7 @@ export class ReportService {
       }
       return {
         payments: sortDescByDate([...pl.payments, ...md.payments], 'paymentDate'),
+        pendingCollections: [...(pl.pendingCollections || []), ...(md.pendingCollections || [])],
         disbursements: sortDescByDate([...pl.disbursements, ...md.disbursements], 'disbursedDate'),
         expenses: sortDescByDate([...pl.expenses, ...md.expenses], 'expenseDate'),
         summary: mergedSummary
@@ -909,6 +1074,7 @@ export class ReportService {
     const weekStartDate = dateRanges[0].dateKey;
     const weekEndDate = dateRanges[dateRanges.length - 1].dateKey;
 
+    const collectorUserMap = await getCollectorUserMap();
     const computeTenant = async (scopedBranchId: any) => {
       const baseQuery: any = {};
       if (scopedBranchId) baseQuery.branchId = scopedBranchId;
@@ -956,9 +1122,10 @@ export class ReportService {
         undefined,
         { populateRefs: true }
       );
-      const allPayments = mergedWeeklyPayments
-        .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
+      const allPayments = enrichPaymentCollectors(
+        mergedWeeklyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
+        collectorUserMap
+      ).map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const allDisbursements = rawAllDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
       const allExpenses = statusFilter
         ? []
@@ -1312,6 +1479,7 @@ export class ReportService {
     const month = Number(filter.month) || (istNow.getUTCMonth() + 1);
     const { startOfMonth, endOfMonth, startDateKey, endDateKey } = getUtcMonthBounds(year, month);
 
+    const collectorUserMap = await getCollectorUserMap();
     const compileTenant = async (scopedBranchId: any) => {
       const baseQuery: any = {};
       if (scopedBranchId) baseQuery.branchId = scopedBranchId;
@@ -1380,9 +1548,10 @@ export class ReportService {
         undefined,
         { populateRefs: true }
       );
-      const payments = mergedMonthlyPayments
-        .filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter))
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
+      const payments = enrichPaymentCollectors(
+        mergedMonthlyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
+        collectorUserMap
+      ).map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }));
       const expenses = statusFilter
         ? []
         : rawExpenses.filter((e: any) => !isTakeToCoverEntry(e) && matchesExpenseCriteria(e, staffCriteria));
@@ -1686,7 +1855,7 @@ export class ReportService {
   // 5. Profit & Loss Shared Data Compiler & Excel Generators
   public static async compileProfitLossData(filter: ReportFilter & { forceRefresh?: boolean }) {
     const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh;
-    const scopeKey = filter.branchId || (filter.allowedBranchIds?.length ? filter.allowedBranchIds.join(',') : 'ALL');
+    const scopeKey = filter.branchId || (filter.allowedBranchIds !== undefined ? (filter.allowedBranchIds.join(',') || 'NONE') : 'ALL');
     const cacheKey = `${scopeKey}|${filter.startDate || 'ALL'}|${filter.endDate || 'ALL'}|${filter.staffId || 'ALL'}|${filter.status || 'ALL'}`;
     const now = Date.now();
     if (useCache) {
@@ -1709,7 +1878,7 @@ export class ReportService {
         const hasMd = Boolean(getSecondaryConnection());
         const branchesToCompile = activeBranches.filter((b: any) => {
           const bId = String(b._id);
-          if (filter.allowedBranchIds && filter.allowedBranchIds.length > 0 && !filter.allowedBranchIds.includes(bId)) return false;
+          if (filter.allowedBranchIds !== undefined && !filter.allowedBranchIds.includes(bId)) return false;
           if (isSecondaryBranch(bId) && !hasMd) return false;
           return true;
         });
@@ -1718,9 +1887,29 @@ export class ReportService {
           ? await Promise.all(branchesToCompile.map((b: any) =>
               withTenant(String(b._id), () => this._compileProfitLossForTenant({ ...filter, branchId: String(b._id) }))
             ))
-          : [await withTenant('PP', () => this._compileProfitLossForTenant(filter))];
+          : (activeBranches.length === 0 ? [await withTenant('PP', () => this._compileProfitLossForTenant(filter))] : []);
 
-        if (branchDatasets.length === 1) {
+        if (branchDatasets.length === 0) {
+          result = {
+            branchName: 'No Accessible Branches',
+            periodLabel: `${filter.startDate || 'All'} to ${filter.endDate || 'Present'}`,
+            maxWeeks: 0,
+            weekMode: 'ACTUAL',
+            weekRanges: [],
+            summary: {
+              revenue: { docCharges: 0, interestEarned: 0, totalRevenue: 0 },
+              expenses: { fuel: 0, rent: 0, salaries: 0, general: 0, totalExpenses: 0 },
+              badDebtCount: 0,
+              badDebtLoss: 0,
+              netProfit: 0,
+              netProfitAfterBadDebt: 0,
+              profitMargin: 0
+            },
+            pnlRows: [],
+            expenseRows: [],
+            badDebtRows: []
+          };
+        } else if (branchDatasets.length === 1) {
           result = branchDatasets[0];
         } else {
           const totalRevenue = branchDatasets.reduce((s, d) => s + (d.summary.revenue.totalRevenue || 0), 0);
@@ -2182,7 +2371,9 @@ export class ReportService {
         const isBadDebtInPeriod = !(s && e) || (closedTs >= s.getTime() && closedTs <= e.getTime());
         if (isBadDebtInPeriod) {
           badDebtCount += 1;
-          badDebtLoss += Math.max(0, (l.principal || 0) - (l.totalPaid || 0));
+          badDebtLoss += Number(l.outstandingPrincipal) > 0
+            ? Number(l.outstandingPrincipal)
+            : Math.max(0, (l.principal || 0) - rowP);
         }
       }
 
@@ -2725,7 +2916,7 @@ export class ReportService {
     const branches = allBranches.filter((b: any) => {
       const bId = String(b._id);
       if (isSecondaryBranch(bId) && !hasMd) return false;
-      if (allowedBranchIds && allowedBranchIds.length > 0 && !allowedBranchIds.includes(bId)) return false;
+      if (allowedBranchIds !== undefined && !allowedBranchIds.includes(bId)) return false;
       return true;
     });
     const branchStats: any[] = [];

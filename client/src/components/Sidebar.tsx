@@ -21,11 +21,11 @@ import {
   Database,
   ChevronDown,
   ChevronRight,
-  X
+  Gauge,
+  X,
+  Repeat
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
-import { useSidebar } from '../context/SidebarContext';
+import { useAuth, useBranch, useSidebar } from '../context/appContexts';
 import { hasPageAccess } from '../utils/permissions';
 import { getOutboxItems } from '../utils/offlineDb';
 
@@ -164,6 +164,12 @@ export const Sidebar: React.FC = () => {
                   {!isCollapsed && <span>Loans & Applications</span>}
                 </NavLink>
               )}
+              {(canSeePage('loans') || canSeePage('enquiries')) && (
+                <NavLink to="/reloans" onClick={handleNavClick} className={navItemClass} title="Reloan Eligible">
+                  <Repeat className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>Reloan Eligible</span>}
+                </NavLink>
+              )}
               {canSeePage('loan-tiers') && (
                 <NavLink to="/loan-tiers" onClick={handleNavClick} className={navItemClass} title="Loan Tiers & Slabs">
                   <Sliders className="w-4 h-4 shrink-0" />
@@ -174,6 +180,12 @@ export const Sidebar: React.FC = () => {
                 <NavLink to="/collections" onClick={handleNavClick} className={navItemClass} title="Collections">
                   <Coins className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Collections</span>}
+                </NavLink>
+              )}
+              {(canSeePage('collections') || canSeePage('cashbook') || canSeePage('expenses')) && (
+                <NavLink to="/km-tracker" onClick={handleNavClick} className={navItemClass} title="KM & Fuel Log">
+                  <Gauge className="w-4 h-4 shrink-0" />
+                  {!isCollapsed && <span>KM &amp; Fuel Log</span>}
                 </NavLink>
               )}
               {canSeePage('pending') && (

@@ -18,7 +18,7 @@ import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { getSecondaryConnection, withTenant } from '../config/tenantContext';
 import { resolveScopedBranchId, mapAcrossUserBranches } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
-import { ACTIVE_PORTFOLIO_STATUSES, DISBURSED_LOAN_STATUSES } from '../utils/loanStatus';
+import { ACTIVE_PORTFOLIO_STATUSES, DISBURSED_LOAN_STATUSES, isLastInstallmentCrossed } from '../utils/loanStatus';
 import { doesMonthlyScheduleMatchDate } from '../utils/dateUtils';
 
 const router = Router();
@@ -72,8 +72,10 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     selectedBranch,
     totalCustomers,
     activeGroups,
-    activeLoans,
+    activeLoanDocs,
     loanFinancialsAgg,
+    interestCollectedAgg,
+    interestDiscountAgg,
     routeGroups,
     pendingData,
     pendingApprovals,
@@ -81,10 +83,10 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     trfOut,
     ledgerSummary
   ] = await Promise.all([
-    targetBranchId ? Branch.findById(targetBranchId).lean() : Promise.resolve(null),
+    targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
     Customer.countDocuments(query),
     Group.countDocuments({ ...query, status: 'LIVE' }),
-    Loan.countDocuments({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } }),
+    Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } }).select('_id status').lean(),
     Loan.aggregate([
       {
         $match: {
@@ -172,16 +174,52 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
         }
       }
     ]),
+    Installment.aggregate([
+      {
+        $match: {
+          ...aggBranchMatch,
+          paidAmount: { $gt: 0 },
+          status: { $nin: ['WAIVED', 'DISCOUNT'] }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          totalInterestCollected: {
+            $sum: {
+              $min: [
+                { $ifNull: ['$allocatedInterest', 0] },
+                { $max: [0, { $subtract: [{ $ifNull: ['$paidAmount', 0] }, { $ifNull: ['$allocatedPrincipal', 0] }] }] }
+              ]
+            }
+          }
+        }
+      }
+    ]),
+    Expense.aggregate([
+      {
+        $match: {
+          ...aggBranchMatch,
+          category: { $regex: /^INTEREST[\s_]*DISCOUNT/i },
+          status: 'APPROVED'
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          totalInterestDiscount: { $sum: { $ifNull: ['$amount', 0] } },
+          interestDiscountCount: {
+            $sum: { $cond: [{ $gt: [{ $ifNull: ['$amount', 0] }, 0] }, 1, 0] }
+          }
+        }
+      }
+    ]),
     Group.find({
       ...query,
-      collectionDay: { $in: [currentWeekday, 'MONTHLY'] },
-      status: { $ne: 'CLOSED' }
+      collectionDay: { $in: [currentWeekday, 'MONTHLY'] }
     })
-      .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-      .lean()
-      .then((gs: any[]) =>
-        gs.filter((g) => g.collectionDay !== 'MONTHLY' || doesMonthlyScheduleMatchDate(g, [], todayRouteStart))
-      ),
+      .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
+      .lean(),
     getPendingOverdueSummary(targetBranchId || undefined),
     Loan.countDocuments({ ...query, status: 'SUBMITTED' }),
     targetBranchId ? Promise.all([
@@ -213,6 +251,26 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       : Promise.resolve(null)
   ]);
 
+  const activeLoans = activeLoanDocs.length;
+  let activeNotCrossedLoans = 0;
+  let overdueCrossedLoans = 0;
+  if (activeLoanDocs.length > 0) {
+    const activeLoanIds = activeLoanDocs.map((l: any) => l._id);
+    const maxDueAgg = await Installment.aggregate([
+      { $match: { loanId: { $in: activeLoanIds } } },
+      { $group: { _id: '$loanId', maxDueDate: { $max: '$dueDate' } } }
+    ]);
+    const maxDueMap = new Map<string, Date>(maxDueAgg.map((x: any) => [String(x._id), x.maxDueDate]));
+    for (const l of activeLoanDocs) {
+      const maxDue = maxDueMap.get(String(l._id));
+      const crossed = maxDue
+        ? isLastInstallmentCrossed(maxDue, todayDateKey)
+        : (String(l.status) === 'CLOSED_OD' || String(l.status) === 'OVERDUE');
+      if (crossed) overdueCrossedLoans++;
+      else activeNotCrossedLoans++;
+    }
+  }
+
   const fin = loanFinancialsAgg[0] || {
     totalMembersGiven: 0,
     totalLoanAmountGiven: 0,
@@ -227,6 +285,9 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   const totalLoanAmountGiven = fin.totalLoanAmountGiven;
   const totalDocCharges = fin.totalDocCharges;
   const totalInterest = fin.totalInterest;
+  const totalInterestCollected = interestCollectedAgg?.[0]?.totalInterestCollected || 0;
+  const totalInterestDiscount = interestDiscountAgg?.[0]?.totalInterestDiscount || 0;
+  const interestDiscountCount = interestDiscountAgg?.[0]?.interestDiscountCount || 0;
   const totalCollectedWithSavings = fin.totalCollectedWithSavings;
   const totalPrincipalOutstanding = fin.totalPrincipalOutstanding;
   const totalRouteBalance = fin.totalRouteBalance;
@@ -238,10 +299,11 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   const totalBalanceCollection = Math.max(0, totalContractualPayable - totalCollectedAmount);
   const totalRepaymentOutstanding = totalBalanceCollection;
 
-  // Today's collections and shortfall matching active daily route register in IST
+  // Today's collections, expected due, and uncollected remaining due matching active daily route register (LIVE mode) in IST
   const routeGroupIds = routeGroups.map(g => g._id);
   let todayActual = 0;
   let todayExpected = 0;
+  let todayShortfall = 0;
 
   if (routeGroupIds.length > 0) {
     const [todayRoutePayments, todayRoutePaidInsts] = await Promise.all([
@@ -249,7 +311,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
         groupId: { $in: routeGroupIds },
         paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
         isReversed: false
-      }).select('loanId amount').lean(),
+      }).select('loanId groupId amount').lean(),
       Installment.find({
         groupId: { $in: routeGroupIds },
         paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
@@ -259,6 +321,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     ]);
 
     const realPaidLoanSet = new Set(todayRoutePayments.map(p => String(p.loanId)).filter(Boolean));
+    const paidGroupSet = new Set(todayRoutePayments.map(p => String((p as any).groupId)).filter(Boolean));
     const paidLoanIds = Array.from(
       new Set([...todayRoutePayments.map(p => p.loanId), ...todayRoutePaidInsts.map(i => i.loanId)].filter(Boolean).map(String))
     );
@@ -269,15 +332,42 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
         { status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] } },
         { _id: { $in: paidLoanIds } }
       ]
-    }).select('_id status outstandingTotal disbursedDate').lean();
+    }).select('_id groupId status outstandingTotal disbursedDate collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday').lean();
+
+    const loansByRouteGroup = new Map<string, any[]>();
+    for (const loan of routeLoans) {
+      const gid = String(loan.groupId);
+      if (!loansByRouteGroup.has(gid)) loansByRouteGroup.set(gid, []);
+      loansByRouteGroup.get(gid)!.push(loan);
+    }
+
+    const activeRouteGroupIds = new Set<string>();
+    for (const grp of routeGroups) {
+      const gid = String(grp._id);
+      if (grp.collectionDay !== 'MONTHLY') {
+        if (grp.status !== 'CLOSED' || paidGroupSet.has(gid)) {
+          activeRouteGroupIds.add(gid);
+        }
+        continue;
+      }
+      const grpLoans = loansByRouteGroup.get(gid) || [];
+      if (paidGroupSet.has(gid) || doesMonthlyScheduleMatchDate(grp, grpLoans, todayRouteStart)) {
+        activeRouteGroupIds.add(gid);
+      }
+    }
 
     const routeLoanIds = routeLoans.map(l => l._id);
-    const targetInstallments = routeLoanIds.length > 0
-      ? await Installment.find({ loanId: { $in: routeLoanIds } })
-          .select('loanId dueDate expectedAmount balanceAmount installmentNumber')
-          .sort({ installmentNumber: 1 })
-          .lean()
-      : [];
+    const [targetInstallments, allRouteLoanPayments] = routeLoanIds.length > 0
+      ? await Promise.all([
+          Installment.find({ loanId: { $in: routeLoanIds } })
+            .select('loanId dueDate expectedAmount paidAmount paidDate balanceAmount installmentNumber')
+            .sort({ installmentNumber: 1 })
+            .lean(),
+          Payment.find({ loanId: { $in: routeLoanIds }, isReversed: false })
+            .select('paymentDate allocations')
+            .lean()
+        ])
+      : [[], []];
 
     const instMap = new Map<string, any[]>();
     for (const inst of targetInstallments) {
@@ -290,8 +380,21 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       arr.push(inst);
     }
 
+    const paymentAllocsByInstId = new Map<string, Array<{ paymentDate: Date; amount: number }>>();
+    for (const p of allRouteLoanPayments as any[]) {
+      if (!p.paymentDate || !Array.isArray(p.allocations)) continue;
+      const pDate = new Date(p.paymentDate);
+      for (const alloc of p.allocations) {
+        if (!alloc?.installmentId) continue;
+        const iid = String(alloc.installmentId);
+        if (!paymentAllocsByInstId.has(iid)) paymentAllocsByInstId.set(iid, []);
+        paymentAllocsByInstId.get(iid)!.push({ paymentDate: pDate, amount: Number(alloc.amount) || 0 });
+      }
+    }
+
     const paymentsByLoan = new Map<string, number>();
     todayRoutePayments.forEach(p => {
+      if (!activeRouteGroupIds.has(String((p as any).groupId))) return;
       todayActual += p.amount;
       const lid = String(p.loanId);
       paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + p.amount);
@@ -310,6 +413,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     const todayStartTs = todayRouteStart.getTime();
 
     for (const loan of routeLoans) {
+      if (!activeRouteGroupIds.has(String(loan.groupId))) continue;
       const lid = String(loan._id);
       const paidOnDate = paymentsByLoan.get(lid) || 0;
       const loanDisbursedTime = loan.disbursedDate ? new Date(loan.disbursedDate).getTime() : 0;
@@ -318,24 +422,61 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       }
 
       const loanInsts = instMap.get(lid) || [];
-      const scheduledThisWeek = loanInsts.find(i => {
+      const lastDueDate = loanInsts.length > 0 ? loanInsts[loanInsts.length - 1]?.dueDate || null : null;
+      const isLoanClosedOrSettled = (loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.outstandingTotal || 0) <= 0);
+      const isLastInstCrossed = !isLoanClosedOrSettled && (
+        loan.status === 'CLOSED_OD' || isLastInstallmentCrossed(lastDueDate, todayDateKey)
+      );
+
+      if (isLoanClosedOrSettled && paidOnDate <= 0) {
+        continue;
+      }
+      if (isLastInstCrossed) {
+        continue;
+      }
+
+      const scheduledOnRouteList = loanInsts.filter(i => {
         if (!i.dueDate) return false;
         const t = new Date(i.dueDate).getTime();
         return t >= todayStartTs && t <= todayEndTs;
       });
-      const regularWeeklyAmount = scheduledThisWeek?.expectedAmount || loanInsts.find(i => (i.balanceAmount || 0) > 0)?.expectedAmount || loanInsts[0]?.expectedAmount || 0;
-      const isClosedOrSettled = (loan.status === 'CLOSED' || loan.status === 'SETTLED' || (loan.outstandingTotal || 0) <= 0);
+      const routeAssignedExpected = scheduledOnRouteList.reduce(
+        (sum, i) => sum + Math.max(0, Number(i.expectedAmount) || 0),
+        0
+      );
+      const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => {
+        const instExp = Math.max(0, Number(i.expectedAmount) || 0);
+        const curPaid = Math.max(0, Number(i.paidAmount) || 0);
+        const allocs = paymentAllocsByInstId.get(String(i._id));
+        let paidAsOfEnd = 0;
+        if (allocs && allocs.length > 0) {
+          const totalAlloc = allocs.reduce((s, a) => s + a.amount, 0);
+          const allocAsOfEnd = allocs.reduce(
+            (s, a) => (a.paymentDate.getTime() <= todayEndTs ? s + a.amount : s),
+            0
+          );
+          const legacyPaid = Math.max(0, curPaid - totalAlloc);
+          const legacyPaidAsOfEnd =
+            legacyPaid > 0 && (!i.paidDate || new Date(i.paidDate).getTime() <= todayEndTs)
+              ? legacyPaid
+              : 0;
+          paidAsOfEnd = allocAsOfEnd + legacyPaidAsOfEnd;
+        } else if (curPaid > 0) {
+          if (!i.paidDate || new Date(i.paidDate).getTime() <= todayEndTs) {
+            paidAsOfEnd = curPaid;
+          }
+        }
+        return sum + Math.max(0, instExp - paidAsOfEnd);
+      }, 0);
 
-      if (isClosedOrSettled) {
-        if (paidOnDate > 0) todayExpected += paidOnDate;
-      } else {
-        todayExpected += (regularWeeklyAmount || paidOnDate);
-      }
+      todayExpected += routeAssignedExpected;
+      todayShortfall += routeAssignedRemaining;
     }
   }
-
-  const todayShortfall = Math.max(0, todayExpected - todayActual);
   const totalOverdue = pendingData.totalActualPending;
+  const totalOverdueLive = pendingData.totalLiveOdPending;
+  const totalOverdueClosed = pendingData.totalClosedOdPending;
+  const totalOverdueBadDebt = pendingData.totalBadDebtPending;
   const totalBalancePending = pendingData.totalBalancePending;
 
   let interBranchBalance = 0;
@@ -383,10 +524,15 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     totalCustomers,
     activeGroups,
     activeLoans,
+    activeNotCrossedLoans,
+    overdueCrossedLoans,
     totalLoanAmountGiven,
     totalMembersGiven,
     totalDocCharges,
     totalInterest,
+    totalInterestCollected,
+    totalInterestDiscount,
+    interestDiscountCount,
     totalContractualPayable,
     totalCollectedAmount,
     totalBalanceCollection,
@@ -400,6 +546,9 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     todayActual,
     todayShortfall,
     totalOverdue,
+    totalOverdueLive,
+    totalOverdueClosed,
+    totalOverdueBadDebt,
     totalBalancePending,
     pendingApprovals,
     totalCashBalance,
@@ -461,10 +610,15 @@ router.get('/metrics', async (req: Request, res: Response) => {
       totalCustomers: sumField('totalCustomers'),
       activeGroups: sumField('activeGroups'),
       activeLoans: sumField('activeLoans'),
+      activeNotCrossedLoans: sumField('activeNotCrossedLoans'),
+      overdueCrossedLoans: sumField('overdueCrossedLoans'),
       totalLoanAmountGiven,
       totalMembersGiven: sumField('totalMembersGiven'),
       totalDocCharges: sumField('totalDocCharges'),
       totalInterest,
+      totalInterestCollected: sumField('totalInterestCollected'),
+      totalInterestDiscount: sumField('totalInterestDiscount'),
+      interestDiscountCount: sumField('interestDiscountCount'),
       totalContractualPayable,
       totalCollectedAmount,
       totalBalanceCollection,
@@ -476,8 +630,11 @@ router.get('/metrics', async (req: Request, res: Response) => {
       totalRepaymentWithSavings: sumField('totalRepaymentWithSavings'),
       todayExpected,
       todayActual,
-      todayShortfall: Math.max(0, todayExpected - todayActual),
+      todayShortfall: sumField('todayShortfall'),
       totalOverdue: sumField('totalOverdue'),
+      totalOverdueLive: sumField('totalOverdueLive'),
+      totalOverdueClosed: sumField('totalOverdueClosed'),
+      totalOverdueBadDebt: sumField('totalOverdueBadDebt'),
       totalBalancePending: sumField('totalBalancePending'),
       pendingApprovals: sumField('pendingApprovals'),
       totalCashBalance,

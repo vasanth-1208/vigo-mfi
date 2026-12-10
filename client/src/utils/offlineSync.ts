@@ -80,7 +80,7 @@ export function getDateForDayInWeek(refDateStr: string, targetDayName: string): 
 
 /**
  * Restores all persisted React Query GET caches from IndexedDB into memory on boot
- * so routes, borrowers, and loans render in 0ms even without internet.
+ * so routes, customers, and loans render in 0ms even without internet.
  */
 export async function hydrateQueryClientFromIndexedDb(queryClient: QueryClient): Promise<void> {
   const entries = await getAllQueryCacheEntries();

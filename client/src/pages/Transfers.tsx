@@ -1,10 +1,9 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
   Plus,
-  Building2,
   CheckCircle2,
   Search,
   ArrowDownLeft,
@@ -21,27 +20,20 @@ import {
   ChevronsRight
 } from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
-import { getLocalDateString } from '../utils/dateUtils';
+import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { getIstDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 
-const GlassTransferTableSkeleton: React.FC<{ columnsCount: number }> = ({ columnsCount }) => (
-  <>
-    {[...Array(5)].map((_, i) => (
-      <tr key={`tr-skel-${i}`} className="animate-pulse border-b border-[#dcebe0]/50">
-        {[...Array(columnsCount)].map((_, j) => (
-          <td key={`cell-${j}`} className="px-4 py-3.5">
-            <div className={`h-4 bg-stone-200/70 dark:bg-amber-900/20 rounded-md ${j === 0 ? 'w-24' : j === 1 ? 'w-20' : j === 7 ? 'w-16' : 'w-28'}`} />
-          </td>
-        ))}
-      </tr>
-    ))}
-  </>
+const GlassTransferTableSkeleton: React.FC<{ columnsCount: number; hasActionColumn?: boolean }> = ({
+  columnsCount,
+  hasActionColumn = true
+}) => (
+  <GlassTableSkeleton rows={5} columns={columnsCount} density="relaxed" hasActionColumn={hasActionColumn} />
 );
 
 export const Transfers: React.FC = () => {
@@ -52,17 +44,18 @@ export const Transfers: React.FC = () => {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
-  const [dateFilter, setDateFilter] = useState<string>(urlDate || '');
-
-  useEffect(() => {
-    if (urlDate) setDateFilter(urlDate);
-  }, [urlDate]);
+  const [dateState, setDateState] = useState<{ syncedUrl: string | null; value: string }>({
+    syncedUrl: urlDate,
+    value: urlDate || ''
+  });
+  const dateFilter = urlDate && dateState.syncedUrl !== urlDate ? urlDate : dateState.value;
+  const setDateFilter = (nextDate: string) => setDateState({ syncedUrl: urlDate, value: nextDate });
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | 'RECEIVED' | 'PAID' | 'PENDING'>('ALL');
   const [receivingTransfer, setReceivingTransfer] = useState<any | null>(null);
-  const [receiveDate, setReceiveDate] = useState<string>(getLocalDateString());
+  const [receiveDate, setReceiveDate] = useState<string>(getIstDateString());
   const [receiveError, setReceiveError] = useState('');
 
   const [formData, setFormData] = useState({
@@ -71,7 +64,7 @@ export const Transfers: React.FC = () => {
     amount: '',
     accountType: 'CASH' as 'CASH' | 'BANK',
     purpose: '',
-    transferDate: getLocalDateString()
+    transferDate: getIstDateString()
   });
 
   // Edit Transfer State (Manager & Admin)
@@ -82,7 +75,7 @@ export const Transfers: React.FC = () => {
     amount: '',
     accountType: 'CASH' as 'CASH' | 'BANK',
     purpose: '',
-    transferDate: getLocalDateString(),
+    transferDate: getIstDateString(),
     receivedDate: '',
     status: 'COMPLETED' as 'COMPLETED' | 'PENDING' | 'CANCELLED'
   });
@@ -113,7 +106,7 @@ export const Transfers: React.FC = () => {
         amount: '',
         accountType: 'CASH',
         purpose: '',
-        transferDate: getLocalDateString()
+        transferDate: getIstDateString()
       });
     },
     onError: (err: any) => {
@@ -164,8 +157,8 @@ export const Transfers: React.FC = () => {
       amount: String(t.amount || 0),
       accountType: t.accountType || 'CASH',
       purpose: t.purpose || '',
-      transferDate: t.sentDate ? getLocalDateString(t.sentDate) : (t.transferDate ? getLocalDateString(t.transferDate) : getLocalDateString()),
-      receivedDate: t.receivedDate ? getLocalDateString(t.receivedDate) : '',
+      transferDate: t.sentDate ? getIstDateString(t.sentDate) : (t.transferDate ? getIstDateString(t.transferDate) : getIstDateString()),
+      receivedDate: t.receivedDate ? getIstDateString(t.receivedDate) : '',
       status: t.status || 'COMPLETED'
     });
     setEditTransferError('');
@@ -221,13 +214,18 @@ export const Transfers: React.FC = () => {
       alert('Source and destination branches must be different.');
       return;
     }
+    const amt = parseFloat(formData.amount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      alert('Please enter a valid positive transfer amount.');
+      return;
+    }
     transferMutation.mutate({
       ...formData,
-      amount: parseFloat(formData.amount)
+      amount: amt
     });
   };
 
-  const transfers = data?.transfers || [];
+  const transfers = useMemo(() => data?.transfers || [], [data?.transfers]);
 
   // Determine active branch perspective dynamically (supports All Branches or any single branch)
   const isConsolidated = !selectedBranchId;
@@ -261,7 +259,19 @@ export const Transfers: React.FC = () => {
   const netBalance = isConsolidated ? totalReceived : (totalReceived - totalPaid);
 
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
-  const [currentPage, setCurrentPage] = useState<number>(1);
+  const transferPageScope = `${search}|${directionFilter}|${dateFilter}|${selectedBranchId}|${String(pageSize)}`;
+  const [transferPageState, setTransferPageState] = useState<{ scope: string; page: number }>({
+    scope: transferPageScope,
+    page: 1
+  });
+  const currentPage = transferPageState.scope === transferPageScope ? transferPageState.page : 1;
+  const setCurrentPage = (updater: number | ((prev: number) => number)) => {
+    setTransferPageState((prev) => {
+      const base = prev.scope === transferPageScope ? prev.page : 1;
+      const next = typeof updater === 'function' ? updater(base) : updater;
+      return { scope: transferPageScope, page: next };
+    });
+  };
 
   const filteredTransfers = useMemo(() => {
     return transfers.filter((t: any) => {
@@ -280,8 +290,8 @@ export const Transfers: React.FC = () => {
       if (directionFilter === 'PENDING' && t.status !== 'PENDING') return false;
 
       if (dateFilter) {
-        const sendD = t.sentDate || t.transferDate || t.createdAt ? getLocalDateString(t.sentDate || t.transferDate || t.createdAt) : '';
-        const recvD = t.receivedDate ? getLocalDateString(t.receivedDate) : '';
+        const sendD = t.sentDate || t.transferDate || t.createdAt ? getIstDateString(t.sentDate || t.transferDate || t.createdAt) : '';
+        const recvD = t.receivedDate ? getIstDateString(t.receivedDate) : '';
         if (sendD !== dateFilter && recvD !== dateFilter) return false;
       }
 
@@ -297,10 +307,6 @@ export const Transfers: React.FC = () => {
       );
     });
   }, [transfers, targetId, targetCode, isConsolidated, directionFilter, dateFilter, search]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, directionFilter, dateFilter, selectedBranchId, pageSize]);
 
   const { sortState: trfSortState, toggleSort: toggleTrfSort, sortedRows: sortedTransfers } = useTableSort(filteredTransfers, {
     transferNumber: (t: any) => t.transferNumber || '',
@@ -319,9 +325,10 @@ export const Transfers: React.FC = () => {
   });
 
   const totalCount = sortedTransfers.length;
-  const totalPages = pageSize === 'ALL' ? 1 : Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50));
-  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
-  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50)));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = pageSize === 'ALL' ? 0 : (safePage - 1) * (typeof pageSize === 'number' ? pageSize : 50);
+  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + (typeof pageSize === 'number' ? pageSize : 50), totalCount);
 
   const pagedTransfers = useMemo(() => {
     if (pageSize === 'ALL') return sortedTransfers;
@@ -363,7 +370,7 @@ export const Transfers: React.FC = () => {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {isLoading ? (
-          <GlassStatCardSkeleton count={4} />
+          <GlassStatCardSkeleton count={4} variant="horizontal" />
         ) : (
           <>
             <div className="glass-card p-4 rounded-2xl flex items-center gap-3">
@@ -571,7 +578,7 @@ export const Transfers: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-[#dcebe0]">
               {isLoading ? (
-                <GlassTransferTableSkeleton columnsCount={canAct ? 10 : 9} />
+                <GlassTransferTableSkeleton columnsCount={canAct ? 10 : 9} hasActionColumn={canAct} />
               ) : pagedTransfers.length > 0 ? (
                 pagedTransfers.map((t: any) => {
                   const isReceived = (t.destinationBranchId?._id && targetId && String(t.destinationBranchId._id) === String(targetId)) ||
@@ -589,13 +596,19 @@ export const Transfers: React.FC = () => {
                       </td>
                       <td className="px-4 py-3.5 font-mono font-bold text-stone-800">
                         <div>Sent: {(t.sentDate || t.transferDate) ? new Date(t.sentDate || t.transferDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-'}</div>
-                        {t.status !== 'CANCELLED' && (
-                          <div className={`text-[10px] font-semibold mt-0.5 ${t.receivedDate || t.status === 'COMPLETED' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                            Recv: {(t.receivedDate || (t.status === 'COMPLETED' ? t.transferDate : null))
+                        <div className={`text-[10px] font-semibold mt-0.5 ${
+                          t.status === 'CANCELLED'
+                            ? 'text-stone-400'
+                            : t.receivedDate || t.status === 'COMPLETED'
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                        }`}>
+                          {t.status === 'CANCELLED'
+                            ? 'Cancelled'
+                            : `Recv: ${(t.receivedDate || (t.status === 'COMPLETED' ? t.transferDate : null))
                               ? new Date(t.receivedDate || t.transferDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })
-                              : 'Pending'}
-                          </div>
-                        )}
+                              : 'Pending'}`}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5">
                         {isConsolidated ? (
@@ -656,7 +669,7 @@ export const Transfers: React.FC = () => {
                                 <button
                                   onClick={() => {
                                     setReceivingTransfer(t);
-                                    setReceiveDate(getLocalDateString());
+                                    setReceiveDate(getIstDateString());
                                     setReceiveError('');
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-[11px] shadow-xs transition cursor-pointer"
@@ -723,7 +736,7 @@ export const Transfers: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <button
               onClick={() => setCurrentPage(1)}
-              disabled={currentPage <= 1}
+              disabled={safePage <= 1}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="First Page"
             >
@@ -731,7 +744,7 @@ export const Transfers: React.FC = () => {
             </button>
             <button
               onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-              disabled={currentPage <= 1}
+              disabled={safePage <= 1}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Previous Page"
             >
@@ -739,12 +752,12 @@ export const Transfers: React.FC = () => {
             </button>
 
             <div className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-900 text-xs">
-              Page {currentPage} of {Math.max(1, totalPages)}
+              Page {safePage} of {totalPages}
             </div>
 
             <button
               onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-              disabled={currentPage >= totalPages}
+              disabled={safePage >= totalPages}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Next Page"
             >
@@ -752,7 +765,7 @@ export const Transfers: React.FC = () => {
             </button>
             <button
               onClick={() => setCurrentPage(totalPages)}
-              disabled={currentPage >= totalPages}
+              disabled={safePage >= totalPages}
               className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
               title="Last Page"
             >

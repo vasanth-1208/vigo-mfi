@@ -22,7 +22,6 @@ export function registerSecondaryBranchId(branchId: string): void {
 export function syncSecondaryBranchIds(branches: Array<{ _id?: any; code?: string }>, secondaryCode?: string): void {
   const targetCode = String(secondaryCode || ENV.SECONDARY_BRANCH_CODE || 'XX').trim().toUpperCase();
   if (!targetCode || !Array.isArray(branches)) return;
-  secondaryBranchIds.clear();
   for (const b of branches) {
     if (b?._id && String(b.code || '').trim().toUpperCase() === targetCode) {
       secondaryBranchIds.add(String(b._id));

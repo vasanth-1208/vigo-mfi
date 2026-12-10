@@ -5,8 +5,7 @@ import { RefreshCw } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Navbar } from './Navbar';
 import { MobileBottomNav } from './MobileBottomNav';
-import { useBranch } from '../context/BranchContext';
-import { useAuth } from '../context/AuthContext';
+import { useBranch, useAuth } from '../context/appContexts';
 import { withForceRefresh } from '../services/api';
 import { syncOfflineOutbox } from '../utils/offlineSync';
 

@@ -18,6 +18,10 @@ import { calculateInstallmentDueDate } from '../services/loanCalculator';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
+import { hardDeleteAndRevertPayment } from './collectionRoutes';
+import { recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
+import { ACTIVE_PORTFOLIO_STATUSES, resolveOverdueLoanStatus } from '../utils/loanStatus';
+import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -477,7 +481,7 @@ router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 
 
     res.json({
       success: true,
-      message: `Deduplication complete. Consolidated ${mergedCount} duplicate profiles. Remapped ${remappedLoans} loans. Total unique borrowers: ${remainingTotal}.`,
+      message: `Deduplication complete. Consolidated ${mergedCount} duplicate profiles. Remapped ${remappedLoans} loans. Total unique customers: ${remainingTotal}.`,
       mergedCount,
       remappedLoans,
       remainingTotal
@@ -501,8 +505,9 @@ router.get('/loans', async (req: Request, res: Response) => {
 
     if (search) {
       const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
       baseQuery.$or = [
-        { loanNumber: searchRegex },
+        { loanNumber: loanSearchRegex },
         { customerName: searchRegex },
         { customerPhone: searchRegex },
         { area: searchRegex }
@@ -756,10 +761,12 @@ router.get('/payments', async (req: Request, res: Response) => {
 
       if (search) {
         const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
+        const branchFilter = branch._id ? { branchId: branch._id } : {};
         const [matchedCusts, matchedLoans, matchedGroups] = await Promise.all([
-          Customer.find({ $or: [{ name: searchRegex }, { phone: searchRegex }] }).select('_id').lean(),
-          Loan.find({ loanNumber: searchRegex }).select('_id').lean(),
-          Group.find({ name: searchRegex }).select('_id').lean()
+          Customer.find({ ...branchFilter, $or: [{ name: searchRegex }, { phone: searchRegex }] }).select('_id').lean(),
+          Loan.find({ ...branchFilter, loanNumber: loanSearchRegex }).select('_id').lean(),
+          Group.find({ ...branchFilter, name: searchRegex }).select('_id').lean()
         ]);
 
         query.$or = [
@@ -828,6 +835,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', payment.branchId)) return;
 
     const oldAmount = payment.amount || 0;
+    const oldMethod = payment.paymentMethod || 'CASH';
     const oldReceiptNumber = payment.receiptNumber;
     const oldPaymentDate = payment.paymentDate;
     const { receiptNumber, paymentDate, amount, paymentMethod, remarks, referenceNo } = req.body;
@@ -899,22 +907,61 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
       if (payment.loanId) {
         const loan = await Loan.findById(payment.loanId);
         if (loan) {
+          const wasClosed = loan.status === 'CLOSED' || loan.status === 'SETTLED';
           if (amountDelta !== 0) {
             loan.totalPaid = Math.max(0, (loan.totalPaid || 0) + amountDelta);
             loan.outstandingTotal = Math.max(0, Math.min(loan.totalPayable || Infinity, (loan.outstandingTotal || 0) - amountDelta));
+            const prinRatio = (loan.principal || 0) / Math.max(1, (loan.principal || 0) + (loan.interestAmount || 0));
+            const deltaP = Math.round(amountDelta * prinRatio);
+            const deltaI = amountDelta - deltaP;
+            loan.outstandingPrincipal = Math.max(0, Math.min(loan.principal || Infinity, (loan.outstandingPrincipal || 0) - deltaP));
+            loan.outstandingInterest = Math.max(0, Math.min(loan.interestAmount || Infinity, (loan.outstandingInterest || 0) - deltaI));
             if (loan.outstandingTotal <= 0 && ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'].includes(loan.status)) {
               loan.status = 'CLOSED';
               loan.closedDate = payment.paymentDate || new Date();
-            } else if (loan.outstandingTotal > 0 && (loan.status === 'CLOSED' || loan.status === 'SETTLED')) {
-              loan.status = 'ACTIVE';
+            } else if (loan.outstandingTotal > 0 && wasClosed) {
+              const todayMid = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+              const hasOverdueInst = await Installment.exists({
+                loanId: loan._id,
+                balanceAmount: { $gt: 0 },
+                $or: [{ status: 'OVERDUE' }, { dueDate: { $lt: todayMid } }]
+              });
+              loan.status = hasOverdueInst ? await resolveOverdueLoanStatus(loan._id) : 'ACTIVE';
               loan.closedDate = null as any;
             }
             await loan.save();
+
+            if (!wasClosed && loan.status === 'CLOSED' && (Number(loan.savingsAmount) || 0) > 0) {
+              const savAmt = Number(loan.savingsAmount) || 0;
+              const grpDoc: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
+              await recordSavingsReturnRefundOnClosure({
+                branchId: loan.branchId,
+                loanId: loan._id,
+                loanNumber: loan.loanNumber,
+                groupName: grpDoc?.name || loan.groupName || 'GROUP',
+                savingsAmount: savAmt,
+                transactionDate: payment.paymentDate || new Date(),
+                accountType: payment.paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+                createdById: req.user?.id
+              });
+            } else if (wasClosed && loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
+              const refFilt = { branchId: payment.branchId, relatedEntityType: 'SETTLEMENT' as const, relatedEntityId: loan._id, type: 'DEBIT' as const, category: /^SAVINGS RETURN REFUND/i };
+              const rTxs = await CashTransaction.find(refFilt).lean();
+              let rCash = 0; let rBank = 0;
+              for (const rt of rTxs) {
+                if (rt.accountType === 'BANK') rBank += Number(rt.amount || 0);
+                else rCash += Number(rt.amount || 0);
+              }
+              if (rCash > 0 || rBank > 0) {
+                await withTenant('PP', () => Branch.findByIdAndUpdate(payment.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
+                await CashTransaction.deleteMany(refFilt);
+              }
+            }
           }
 
           if (loan.groupId) {
             const groupLoans = await Loan.find({ groupId: loan.groupId }).select('status').lean();
-            const hasLive = groupLoans.some((l: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(l.status));
+            const hasLive = groupLoans.some((l: any) => [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'].includes(l.status));
             await Group.findByIdAndUpdate(loan.groupId, { status: hasLive ? 'LIVE' : 'CLOSED' });
           }
 
@@ -925,6 +972,32 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
               if (fu.actualPending <= 0) fu.status = 'RESOLVED';
               else if (fu.status === 'RESOLVED') fu.status = 'PENDING';
               await fu.save();
+            }
+          }
+        }
+      }
+
+      const oldAccCash = oldMethod === 'CASH';
+      const newAccCash = (payment.paymentMethod || 'CASH') === 'CASH';
+      if (amountDelta !== 0 || oldAccCash !== newAccCash) {
+        const cashDelta = (newAccCash ? (payment.amount || 0) : 0) - (oldAccCash ? oldAmount : 0);
+        const bankDelta = (!newAccCash ? (payment.amount || 0) : 0) - (!oldAccCash ? oldAmount : 0);
+        if (cashDelta !== 0 || bankDelta !== 0) {
+          await withTenant('PP', () =>
+            Branch.findByIdAndUpdate(payment.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
+          );
+        }
+      }
+      if ((payment as any).currentAccountId && (amountDelta !== 0 || oldMethod !== payment.paymentMethod)) {
+        const caDelta = (payment.paymentMethod === 'BANK_TRANSFER' ? (payment.amount || 0) : 0) - (oldMethod === 'BANK_TRANSFER' ? oldAmount : 0);
+        if (caDelta !== 0) {
+          const brDoc = await withTenant('PP', () => Branch.findById(payment.branchId));
+          if (brDoc && Array.isArray(brDoc.currentAccounts)) {
+            const cIdx = brDoc.currentAccounts.findIndex((ca: any) => String(ca._id) === String((payment as any).currentAccountId));
+            if (cIdx !== -1) {
+              (brDoc.currentAccounts[cIdx] as any).balance = Number((brDoc.currentAccounts[cIdx] as any).balance || 0) + caDelta;
+              brDoc.markModified('currentAccounts');
+              await brDoc.save();
             }
           }
         }
@@ -976,85 +1049,14 @@ router.delete('/payments/:id', requirePagePermission('master-data', 'DELETE'), a
     const payment: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', payment.branchId)) return;
 
-    const branchId = payment.branchId;
-    const payDate = payment.paymentDate;
-
     await withTenant(located.tenant, async () => {
-      // 1. Revert any linked installment
-      if (payment.allocations && payment.allocations.length > 0) {
-        for (const a of payment.allocations) {
-          if (a.installmentId) {
-            const inst = await Installment.findById(a.installmentId);
-            if (inst) {
-              inst.paidAmount = Math.max(0, (inst.paidAmount || 0) - (a.amount || 0));
-              inst.balanceAmount = Math.max(0, (inst.expectedAmount || 0) - inst.paidAmount);
-              if (inst.paidAmount === 0) {
-                inst.status = 'PENDING';
-                inst.paidDate = null as any;
-              } else if (inst.paidAmount < inst.expectedAmount) {
-                inst.status = 'PARTIAL';
-              }
-              await inst.save();
-            }
-          }
-        }
+      await hardDeleteAndRevertPayment(payment);
+      if (payment.groupId) {
+        const groupLoans = await Loan.find({ groupId: payment.groupId }).select('status').lean();
+        const hasLive = groupLoans.some((l: any) => [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'].includes(l.status));
+        await Group.findByIdAndUpdate(payment.groupId, { status: hasLive ? 'LIVE' : 'CLOSED' });
       }
-
-      // 2. Revert parent loan, Group, and FollowUp
-      if (payment.loanId) {
-        const loan = await Loan.findById(payment.loanId);
-        if (loan) {
-          loan.totalPaid = Math.max(0, (loan.totalPaid || 0) - (payment.amount || 0));
-          loan.outstandingTotal = Math.min(loan.totalPayable, (loan.outstandingTotal || 0) + (payment.amount || 0));
-          if (loan.status === 'CLOSED' || loan.status === 'SETTLED') {
-            loan.status = 'ACTIVE';
-            loan.closedDate = null as any;
-          }
-          await loan.save();
-
-          if (loan.groupId) {
-            const groupLoans = await Loan.find({ groupId: loan.groupId }).select('status').lean();
-            const hasLive = groupLoans.some((l: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(l.status));
-            await Group.findByIdAndUpdate(loan.groupId, { status: hasLive ? 'LIVE' : 'CLOSED' });
-          }
-
-          await FollowUp.updateMany(
-            { loanId: loan._id, status: 'RESOLVED' },
-            { $inc: { actualPending: Number(payment.amount || 0) }, $set: { status: 'PENDING' } }
-          );
-        }
-      }
-
-      // 3. Remove linked CashTransaction safely & reverse Branch balance
-      const linkedCashTxs = await CashTransaction.find({ relatedEntityId: payment._id }).lean();
-      let cashRev = 0;
-      let bankRev = 0;
-      for (const tx of linkedCashTxs) {
-        const amt = Number(tx.amount || 0);
-        const rev = tx.type === 'CREDIT' ? -amt : amt;
-        if (tx.accountType === 'BANK') bankRev += rev;
-        else cashRev += rev;
-      }
-      if (cashRev !== 0 || bankRev !== 0) {
-        await withTenant('PP', () =>
-          Branch.findByIdAndUpdate(branchId, { $inc: { cashBalance: cashRev, bankBalance: bankRev } })
-        );
-      }
-
-      const delExact = await CashTransaction.deleteMany({ relatedEntityId: payment._id });
-      if (delExact.deletedCount === 0 && payment.receiptNumber) {
-        await CashTransaction.deleteMany({
-          branchId,
-          vNo: payment.receiptNumber,
-          relatedEntityType: 'COLLECTION'
-        });
-      }
-
-      // 4. Delete the payment document
-      await Payment.findByIdAndDelete(payment._id);
     });
-
-    await invalidateLedgerCache(branchId, payDate);
 
     res.json({ success: true, message: 'Payment receipt deleted successfully' });
   } catch (error: any) {
@@ -1083,10 +1085,11 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
 
     if (search) {
       const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
       baseQuery.$or = [
-        { vNo: searchRegex },
+        { vNo: loanSearchRegex },
         { category: searchRegex },
-        { description: searchRegex },
+        { description: loanSearchRegex },
         { relatedEntityType: searchRegex }
       ];
     }
@@ -1213,6 +1216,15 @@ router.delete('/cash-transactions/:id', requirePagePermission('master-data', 'DE
 
     const branchId = tx.branchId;
     const txDate = tx.transactionDate;
+    const amt = Number(tx.amount || 0);
+    const revDelta = tx.type === 'CREDIT' ? -amt : amt;
+    if (amt > 0 && branchId) {
+      await withTenant('PP', () =>
+        Branch.findByIdAndUpdate(branchId, {
+          $inc: tx.accountType === 'BANK' ? { bankBalance: revDelta } : { cashBalance: revDelta }
+        })
+      );
+    }
     await withTenant(located.tenant, () => CashTransaction.findByIdAndDelete(tx._id));
 
     await invalidateLedgerCache(branchId, txDate);
@@ -1327,18 +1339,51 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
       const loan = await Loan.findById(inst.loanId);
       if (loan) {
         const discountAmt = Number((loan as any).earlySettlementDiscount || 0);
+        const wasClosed = loan.status === 'CLOSED' || loan.status === 'SETTLED';
         loan.totalPaid = totalPaid;
         loan.outstandingTotal = Math.max(0, (loan.totalPayable || 0) - totalPaid - discountAmt);
         if (loan.status !== 'BAD_DEBT') {
           if (loan.outstandingTotal === 0 && ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'].includes(loan.status)) {
             loan.status = discountAmt > 0 ? 'SETTLED' : 'CLOSED';
             loan.closedDate = inst.paidDate || inst.dueDate || new Date();
-          } else if (loan.outstandingTotal > 0 && (loan.status === 'CLOSED' || loan.status === 'SETTLED')) {
-            loan.status = 'ACTIVE';
+          } else if (loan.outstandingTotal > 0 && wasClosed) {
+            const todayMid = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
+            const hasOverdue = await Installment.exists({
+              loanId: loan._id,
+              balanceAmount: { $gt: 0 },
+              $or: [{ status: 'OVERDUE' }, { dueDate: { $lt: todayMid } }]
+            });
+            loan.status = hasOverdue ? await resolveOverdueLoanStatus(loan._id) : 'ACTIVE';
             loan.closedDate = null as any;
           }
         }
         await loan.save();
+
+        if (!wasClosed && loan.status === 'CLOSED' && (Number(loan.savingsAmount) || 0) > 0) {
+          const grpObj: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
+          await recordSavingsReturnRefundOnClosure({
+            branchId: loan.branchId,
+            loanId: loan._id,
+            loanNumber: loan.loanNumber,
+            groupName: grpObj?.name || loan.groupName || 'GROUP',
+            savingsAmount: Number(loan.savingsAmount) || 0,
+            transactionDate: inst.paidDate || inst.dueDate || new Date(),
+            accountType: 'CASH',
+            createdById: req.user?.id
+          });
+        } else if (wasClosed && loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
+          const refFilter = { branchId: loan.branchId, relatedEntityType: 'SETTLEMENT' as const, relatedEntityId: loan._id, type: 'DEBIT' as const, category: /^SAVINGS RETURN REFUND/i };
+          const rTxs = await CashTransaction.find(refFilter).lean();
+          let rCash = 0; let rBank = 0;
+          for (const rt of rTxs) {
+            if (rt.accountType === 'BANK') rBank += Number(rt.amount || 0);
+            else rCash += Number(rt.amount || 0);
+          }
+          if (rCash > 0 || rBank > 0) {
+            await withTenant('PP', () => Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
+            await CashTransaction.deleteMany(refFilter);
+          }
+        }
 
         const groupLoans = await Loan.find({ groupId: loan.groupId }).select('status').lean();
         const hasLiveLoans = groupLoans.some((l: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(l.status));
@@ -1461,14 +1506,36 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
           }
 
           if (fullDeleteIds.length > 0) {
+            const delCashTxs = await CashTransaction.find({ relatedEntityId: { $in: fullDeleteIds } }).lean();
+            let cRev = 0; let bRev = 0;
+            for (const ct of delCashTxs) {
+              const revAmt = ct.type === 'CREDIT' ? -Number(ct.amount || 0) : Number(ct.amount || 0);
+              if (ct.accountType === 'BANK') bRev += revAmt;
+              else cRev += revAmt;
+            }
             await Payment.deleteMany({ _id: { $in: fullDeleteIds } });
             const ctDel = await CashTransaction.deleteMany({ relatedEntityId: { $in: fullDeleteIds } });
             if (ctDel.deletedCount === 0) {
+              const fbTxs = await CashTransaction.find({
+                branchId: loan.branchId,
+                vNo: { $in: Array.from(new Set(fullDeleteRcpts)) },
+                relatedEntityType: 'COLLECTION'
+              }).lean();
+              for (const ct of fbTxs) {
+                const revAmt = ct.type === 'CREDIT' ? -Number(ct.amount || 0) : Number(ct.amount || 0);
+                if (ct.accountType === 'BANK') bRev += revAmt;
+                else cRev += revAmt;
+              }
               await CashTransaction.deleteMany({
                 branchId: loan.branchId,
                 vNo: { $in: Array.from(new Set(fullDeleteRcpts)) },
                 relatedEntityType: 'COLLECTION'
               });
+            }
+            if (cRev !== 0 || bRev !== 0) {
+              await withTenant('PP', () =>
+                Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cRev, bankBalance: bRev } })
+              );
             }
           }
         }
@@ -1537,7 +1604,7 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
             newDate = new Date(anchorDate);
           } else {
             // Re-anchor monthly sequence cleanly starting from anchorDate
-            const baseStart = new Date(Date.UTC(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth() - 1, anchorDate.getUTCDate(), 12, 0, 0));
+            const baseStart = new Date(Date.UTC(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth() - 1, 1, 12, 0, 0));
             newDate = calculateInstallmentDueDate(
               baseStart,
               i,
@@ -1688,6 +1755,178 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
     await invalidateDashboardCache(group.branchId);
 
     res.json({ success: true, group: updatedGroup, message: 'Group updated successfully' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+/** Permanently deletes one loan and cascades to its installments, payments, follow-ups, cashbook entries, and branch balance. */
+async function deleteLoanCascadeInTenant(loan: any): Promise<{ minAffectedDate: Date | null }> {
+  const linkedPayments = await Payment.find({ loanId: loan._id }).select('_id paymentDate').lean();
+  const paymentIds = linkedPayments.map((p: any) => p._id);
+  const relatedEntityIds = [loan._id, ...paymentIds];
+
+  const linkedCashTxs = await CashTransaction.find({ relatedEntityId: { $in: relatedEntityIds } }).lean();
+  let cashDelta = 0;
+  let bankDelta = 0;
+  let minAffectedDate: Date | null = loan.disbursedDate || loan.createdAt || null;
+
+  for (const tx of linkedCashTxs) {
+    const amt = Number(tx.amount || 0);
+    const rev = tx.type === 'CREDIT' ? -amt : amt;
+    if (tx.accountType === 'BANK') bankDelta += rev;
+    else cashDelta += rev;
+    if (tx.transactionDate && (!minAffectedDate || new Date(tx.transactionDate) < new Date(minAffectedDate))) {
+      minAffectedDate = tx.transactionDate;
+    }
+  }
+
+  for (const pay of linkedPayments) {
+    if (pay.paymentDate && (!minAffectedDate || new Date(pay.paymentDate) < new Date(minAffectedDate))) {
+      minAffectedDate = pay.paymentDate;
+    }
+  }
+
+  if (cashDelta !== 0 || bankDelta !== 0) {
+    await withTenant('PL', () =>
+      Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
+    );
+  }
+
+  await Promise.all([
+    Installment.deleteMany({ loanId: loan._id }),
+    Payment.deleteMany({ loanId: loan._id }),
+    FollowUp.deleteMany({ loanId: loan._id }),
+    CashTransaction.deleteMany({ relatedEntityId: { $in: relatedEntityIds } })
+  ]);
+
+  await Loan.findByIdAndDelete(loan._id);
+  return { minAffectedDate };
+}
+
+/** Refreshes a customer's active group and status based on remaining portfolio loans. */
+async function syncCustomerActiveStatusInTenant(customerId: any): Promise<void> {
+  if (!customerId) return;
+  const otherActive = await Loan.findOne({
+    customerId,
+    status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+  }).select('groupId').lean();
+  await Customer.findByIdAndUpdate(customerId, {
+    activeGroupId: otherActive ? otherActive.groupId : null,
+    status: otherActive ? 'ACTIVE' : 'INACTIVE'
+  });
+}
+
+// Delete loan and all its linked installments/payments/cashbook entries from Master Data (Requires DELETE permission)
+router.delete('/loans/:id', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => Loan.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Loan not found' });
+      return;
+    }
+    const loan: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', loan.branchId)) return;
+
+    const minAffectedDate = await withTenant(located.tenant, async () => {
+      const { minAffectedDate: minDate } = await deleteLoanCascadeInTenant(loan);
+
+      if (loan.groupId) {
+        const activeGroupCount = await Loan.countDocuments({
+          groupId: loan.groupId,
+          status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+        });
+        const totalGroupLoans = await Loan.countDocuments({ groupId: loan.groupId });
+        if (totalGroupLoans > 0) {
+          const hasLive = await Loan.exists({
+            groupId: loan.groupId,
+            status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] }
+          });
+          await Group.findByIdAndUpdate(loan.groupId, {
+            totalMembers: activeGroupCount,
+            status: hasLive ? 'LIVE' : 'CLOSED'
+          });
+        } else {
+          await Group.findByIdAndUpdate(loan.groupId, { totalMembers: 0 });
+        }
+      }
+
+      await syncCustomerActiveStatusInTenant(loan.customerId);
+      return minDate;
+    });
+
+    await invalidateLedgerCache(loan.branchId, minAffectedDate);
+    invalidateDashboardCache(loan.branchId);
+
+    res.json({
+      success: true,
+      message: `Loan ${loan.loanNumber} and all associated installments/receipts deleted successfully`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Delete group from Master Data (supports ?cascade=true when group has linked loans; Requires DELETE permission)
+router.delete('/groups/:id', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => Group.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Group not found' });
+      return;
+    }
+    const group: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', group.branchId)) return;
+
+    const cascade = req.query.cascade === 'true';
+
+    const result = await withTenant(located.tenant, async () => {
+      const linkedLoans = await Loan.find({ groupId: group._id }).lean();
+      if (linkedLoans.length > 0 && !cascade) {
+        return { blocked: true as const, loanCount: linkedLoans.length };
+      }
+
+      let minAffectedDate: Date | null = null;
+      const affectedCustomerIds = new Set<string>();
+
+      for (const loan of linkedLoans) {
+        if (loan.customerId) affectedCustomerIds.add(String(loan.customerId));
+        const { minAffectedDate: loanMinDate } = await deleteLoanCascadeInTenant(loan);
+        if (loanMinDate && (!minAffectedDate || new Date(loanMinDate) < new Date(minAffectedDate))) {
+          minAffectedDate = loanMinDate;
+        }
+      }
+
+      await Customer.updateMany({ activeGroupId: group._id }, { $set: { activeGroupId: null } });
+      for (const custId of affectedCustomerIds) {
+        await syncCustomerActiveStatusInTenant(custId);
+      }
+
+      await Group.findByIdAndDelete(group._id);
+      return { blocked: false as const, deletedLoans: linkedLoans.length, minAffectedDate };
+    });
+
+    if (result.blocked) {
+      res.status(400).json({
+        success: false,
+        requiresCascade: true,
+        loanCount: result.loanCount,
+        message: `Group "${group.name}" (#${group.groupCode}) has ${result.loanCount} linked loan(s). Confirm cascade deletion to delete the group and all its loans.`
+      });
+      return;
+    }
+
+    if (result.minAffectedDate) {
+      await invalidateLedgerCache(group.branchId, result.minAffectedDate);
+    }
+    invalidateDashboardCache(group.branchId);
+
+    res.json({
+      success: true,
+      message: result.deletedLoans > 0
+        ? `Group "${group.name}" (#${group.groupCode}) and ${result.deletedLoans} linked loan(s) deleted successfully`
+        : `Group "${group.name}" (#${group.groupCode}) deleted successfully`
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

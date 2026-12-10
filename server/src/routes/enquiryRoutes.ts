@@ -86,7 +86,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // Create new enquiry (Requires DELETE permission - creating comes under DELETE)
-router.post('/', requirePagePermission('enquiries', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { place, membersCount, name, phone, amount, remarks } = req.body;
 
@@ -479,7 +479,7 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
   }
 });
 
-// POST /api/enquiries/:id/kyc - Collection Staff / Creator submits borrower KYC (Requires EDIT permission)
+// POST /api/enquiries/:id/kyc - Collection Staff / Creator submits customer KYC (Requires EDIT permission)
 router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { members, smartCardNumber, aadharNumber, voterIdNumber, panNumber, remarks } = req.body;

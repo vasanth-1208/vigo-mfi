@@ -1,23 +1,22 @@
 import React, { useState, useMemo } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, ArrowUpRight, Edit3, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, ArrowUpRight, Edit3, X } from 'lucide-react';
 import { api } from '../services/api';
-import { useAuth } from '../context/AuthContext';
-import { useBranch } from '../context/BranchContext';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
+import { formatShortLoanNumber } from '../utils/loanNumber';
 
 export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { selectedBranchId } = useBranch();
   const { user } = useAuth();
-  const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('groups');
+  const { canEdit: pageCanEdit } = usePagePermission('groups');
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
@@ -45,7 +44,7 @@ export const GroupDetail: React.FC = () => {
   const { data: staffUsersData } = useQuery({
     queryKey: ['staffUsersList', groupBranchForStaff],
     queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: groupBranchForStaff }),
-    enabled: !isStaffUser,
+    enabled: !isStaffUser && Boolean(data?.group),
     staleTime: 5 * 60 * 1000
   });
 
@@ -61,18 +60,6 @@ export const GroupDetail: React.FC = () => {
     },
     onError: (err: any) => {
       setEditGroupError(err.message || 'Failed to update group');
-    }
-  });
-
-  const deleteGroupMutation = useMutation({
-    mutationFn: () => api.deleteGroup(id!),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-      alert('Group deleted successfully');
-      navigate('/groups');
-    },
-    onError: (err: any) => {
-      alert(err.message || 'Failed to delete group');
     }
   });
 
@@ -103,20 +90,11 @@ export const GroupDetail: React.FC = () => {
     updateGroupMutation.mutate(editGroupForm);
   };
 
-  const handleDeleteGroup = () => {
-    if (!group) return;
-    if (window.confirm(`Are you sure you want to permanently delete group "${group.name}" (Group #${group.groupCode})? This action cannot be undone.`)) {
-      deleteGroupMutation.mutate();
-    }
-  };
-
   const group = data?.group;
   const grpCaps = group
     ? getPageCapabilities(user, 'groups', extractBranchId(group.branchId) || selectedBranchId)
-    : { canEdit: pageCanEdit, canDelete: pageCanDelete };
+    : { canEdit: pageCanEdit };
   const canEditGroup = grpCaps.canEdit;
-  const canDelete = grpCaps.canDelete;
-  const loans = data?.loans || [];
   const summary = data?.summary || {};
 
   // Build row entries covering ALL loans per member (plus members without loans)
@@ -136,7 +114,7 @@ export const GroupDetail: React.FC = () => {
       if (custObj?._id && !memberMap.has(custIdStr)) {
         memberMap.set(custIdStr, custObj);
       }
-      const member = memberMap.get(custIdStr) || custObj || { _id: custIdStr, name: l.customerName || 'Borrower', phone: l.customerPhone || '' };
+      const member = memberMap.get(custIdStr) || custObj || { _id: custIdStr, name: l.customerName || 'Customer', phone: l.customerPhone || '' };
       if (custIdStr) membersWithLoans.add(custIdStr);
       entries.push({
         rowKey: `${custIdStr || 'cust'}-${l._id}`,
@@ -161,22 +139,70 @@ export const GroupDetail: React.FC = () => {
   const { sortState: memberSortState, toggleSort: toggleMemberSort, sortedRows: sortedMemberEntries } = useTableSort(memberEntries, {
     name: (r) => r.member?.name || '',
     customerId: (r) => r.member?.customerId || '',
-    phone: (r) => r.member?.phone || '',
+    nomineeName: (r) => r.member?.nomineeName || r.memberLoan?.nomineeName || r.member?.spouseName || r.memberLoan?.spouseName || '',
     loanNumber: (r) => r.memberLoan?.loanNumber || '',
     principal: (r) => Number(r.memberLoan?.principal || 0),
+    balanceWeeks: (r) => Number(r.memberLoan?.balanceWeeks ?? 0),
     totalPaid: (r) => Number(r.memberLoan?.totalPaid || 0),
     outstandingTotal: (r) => Number(r.memberLoan?.outstandingTotal || 0)
   });
 
+  const customerBreakdown = useMemo(() => {
+    // Classify each unique customer in this group as Live, Closed, or Overdue (priority: Overdue > Live > Closed)
+    const statusByCustomer = new Map<string, 'LIVE' | 'CLOSED' | 'OVERDUE'>();
+    memberEntries.forEach(({ member, memberLoan }) => {
+      const cid = String(member?._id || '');
+      if (!cid || !memberLoan) return;
+      const isClosed = memberLoan.status === 'CLOSED' || memberLoan.status === 'SETTLED' || Number(memberLoan.outstandingTotal || 0) <= 0;
+      const isOverdue = !isClosed && (
+        Boolean(memberLoan.isOverdueLoan) ||
+        memberLoan.status === 'OVERDUE' ||
+        memberLoan.status === 'LIVE_OD' ||
+        memberLoan.status === 'CLOSED_OD' ||
+        memberLoan.status === 'BAD_DEBT'
+      );
+      const cls: 'LIVE' | 'CLOSED' | 'OVERDUE' = isOverdue ? 'OVERDUE' : isClosed ? 'CLOSED' : 'LIVE';
+      const prev = statusByCustomer.get(cid);
+      if (!prev || (prev === 'CLOSED' && cls !== 'CLOSED') || (prev === 'LIVE' && cls === 'OVERDUE')) {
+        statusByCustomer.set(cid, cls);
+      }
+    });
+    let live = 0;
+    let closed = 0;
+    let overdue = 0;
+    statusByCustomer.forEach((cls) => {
+      if (cls === 'LIVE') live++;
+      else if (cls === 'CLOSED') closed++;
+      else overdue++;
+    });
+    return { live, closed, overdue };
+  }, [memberEntries]);
+
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-[300px]">
-        <p className="text-xs text-stone-500 dark:text-stone-400">Loading group details...</p>
+      <div className="space-y-6 animate-pulse">
+        <div className="h-5 w-40 bg-stone-200 dark:bg-stone-800 rounded-md" />
+        <div className="glass-skeleton p-6 rounded-2xl flex flex-col md:flex-row justify-between gap-6">
+          <div className="space-y-3 flex-1">
+            <div className="h-6 w-56 bg-stone-300 dark:bg-stone-700 rounded-lg" />
+            <div className="h-7 w-64 bg-stone-300 dark:bg-stone-700 rounded-md" />
+            <div className="h-4 w-80 bg-stone-200 dark:bg-stone-800 rounded-md" />
+          </div>
+          <div className="grid grid-cols-2 gap-3 w-full md:w-72">
+            {[1, 2, 3, 4].map(i => (
+              <div key={i} className="h-14 bg-white/60 dark:bg-stone-800/60 rounded-xl" />
+            ))}
+          </div>
+        </div>
+        <div className="glass-skeleton rounded-2xl p-4 space-y-3">
+          <div className="h-5 w-52 bg-stone-300 dark:bg-stone-700 rounded-md" />
+          {[1, 2, 3, 4].map(i => (
+            <div key={i} className="h-10 w-full bg-stone-200/70 dark:bg-stone-800/70 rounded-lg" />
+          ))}
+        </div>
       </div>
     );
   }
-
-  const uniqueMemberCount = new Set(memberEntries.map((r) => String(r.member?._id || r.rowKey))).size;
 
   if (isError) {
     return (
@@ -222,18 +248,6 @@ export const GroupDetail: React.FC = () => {
             >
               <Edit3 className="w-3.5 h-3.5 text-amber-700" />
               <span>Edit Group</span>
-            </button>
-          )}
-
-          {canDelete && (
-            <button
-              onClick={handleDeleteGroup}
-              disabled={deleteGroupMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl text-xs border border-rose-300 transition cursor-pointer shadow-xs disabled:opacity-50"
-              title="Delete group record (Admin only)"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-              <span>{deleteGroupMutation.isPending ? 'Deleting...' : 'Delete Group'}</span>
             </button>
           )}
         </div>
@@ -311,8 +325,12 @@ export const GroupDetail: React.FC = () => {
             <p className="font-black text-rose-700 text-base">₹{Number(summary.totalOutstanding || 0).toLocaleString('en-IN')}</p>
           </div>
           <div>
-            <p className="text-stone-500 text-[10px] uppercase font-bold">Active Members</p>
-            <p className="font-black text-[#1f6337] dark:!text-[#ecc26a] text-base">{uniqueMemberCount}</p>
+            <p className="text-stone-500 text-[10px] uppercase font-bold">Customer Status</p>
+            <p className="font-black text-xs mt-1 flex flex-wrap gap-2">
+              <span className="text-emerald-700">Live: {customerBreakdown.live}</span>
+              <span className="text-slate-600">Closed: {customerBreakdown.closed}</span>
+              <span className="text-rose-700">Overdue: {customerBreakdown.overdue}</span>
+            </p>
           </div>
         </div>
       </div>
@@ -329,11 +347,12 @@ export const GroupDetail: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-[#f5faf6] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
               <tr>
-                <SortableTh label="Member Name" sortKey="name" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Member & Phone" sortKey="name" sortState={memberSortState} onSort={toggleMemberSort} />
                 <SortableTh label="Customer ID" sortKey="customerId" sortState={memberSortState} onSort={toggleMemberSort} />
-                <SortableTh label="Contact" sortKey="phone" sortState={memberSortState} onSort={toggleMemberSort} />
+                <SortableTh label="Nominee & Phone" sortKey="nomineeName" sortState={memberSortState} onSort={toggleMemberSort} />
                 <SortableTh label="Loan Account" sortKey="loanNumber" sortState={memberSortState} onSort={toggleMemberSort} />
-                <SortableTh label="Principal" sortKey="principal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
+                <SortableTh label="Loan Amount" sortKey="principal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
+                <SortableTh label="Total / Bal Weeks" sortKey="balanceWeeks" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <SortableTh label="Paid" sortKey="totalPaid" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <SortableTh label="Outstanding" sortKey="outstandingTotal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <th className="px-4 py-3 text-right">Action</th>
@@ -344,45 +363,105 @@ export const GroupDetail: React.FC = () => {
                 sortedMemberEntries.map(({ rowKey, member: m, memberLoan }) => {
                   return (
                     <tr key={rowKey} className="hover:bg-[#f2f8f4] transition">
-                      <td className="px-4 py-3.5 font-bold text-stone-900">
-                        <span>{m.name}</span>
-                        {((group.headCustomerId && String((group.headCustomerId as any)?._id || group.headCustomerId) === String(m._id)) ||
-                          (group.headName && m.name && group.headName.trim().toUpperCase() === m.name.trim().toUpperCase())) && (
-                          <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
-                            Head
-                          </span>
-                        )}
+                      <td className="px-4 py-3.5">
+                        <div className="font-bold text-stone-900">
+                          <span>{m.name}</span>
+                          {((group.headCustomerId && String((group.headCustomerId as any)?._id || group.headCustomerId) === String(m._id)) ||
+                            (group.headName && m.name && group.headName.trim().toUpperCase() === m.name.trim().toUpperCase())) && (
+                            <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                              Head
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1">
+                          {m.phone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(m.phone) ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {m.phone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
+                                const trimmed = rawPh.trim();
+                                const digits = trimmed.replace(/[^0-9+]/g, '');
+                                if (!digits) return null;
+                                return (
+                                  <a
+                                    key={pIdx}
+                                    href={`tel:${digits}`}
+                                    className="inline-flex items-center gap-1 text-stone-700 hover:text-emerald-700 font-mono text-[11px] font-bold transition cursor-pointer"
+                                    title={`Click to call ${m.name} (${trimmed})`}
+                                  >
+                                    <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                                    <span>{trimmed}</span>
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <span className="font-mono text-[11px] text-stone-400 italic">No phone</span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5 font-mono text-stone-700 font-bold">{m.customerId || '—'}</td>
                       <td className="px-4 py-3.5">
-                        {m.phone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(m.phone) ? (
-                          <div className="flex flex-wrap gap-1">
-                            {m.phone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
-                              const trimmed = rawPh.trim();
-                              const digits = trimmed.replace(/[^0-9+]/g, '');
-                              if (!digits) return null;
-                              return (
-                                <a
-                                  key={pIdx}
-                                  href={`tel:${digits}`}
-                                  className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#edf5ef] hover:bg-emerald-50 text-stone-800 hover:text-emerald-700 font-mono text-xs font-bold rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                                  title={`Click to call ${m.name} (${trimmed})`}
-                                >
-                                  <Phone className="w-2.5 h-2.5 text-emerald-600" />
-                                  <span>{trimmed}</span>
-                                </a>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <span className="font-mono text-stone-400 italic">No phone</span>
-                        )}
+                        {(() => {
+                          const nomName = (m.nomineeName || memberLoan?.nomineeName || m.spouseName || memberLoan?.spouseName || '').trim();
+                          const nomRel = (m.nomineeRelationship || memberLoan?.nomineeRelationship || '').trim();
+                          const nomPhone = (m.nomineePhone || memberLoan?.nomineePhone || '').trim();
+                          const hasNomName = nomName && nomName !== '-';
+                          const hasNomPhone = nomPhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(nomPhone);
+                          return (
+                            <div>
+                              {hasNomName ? (
+                                <div className="font-semibold text-stone-800">
+                                  {nomName}
+                                  {nomRel && (
+                                    <span className="text-[10px] text-stone-500 font-medium ml-1">({nomRel})</span>
+                                  )}
+                                </div>
+                              ) : hasNomPhone ? (
+                                <span className="text-[10px] font-medium text-stone-400 italic block">Nominee name not recorded</span>
+                              ) : (
+                                <span className="text-stone-400">—</span>
+                              )}
+                              {hasNomPhone && (
+                                <div className="mt-0.5">
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {nomPhone.split(/[/,]/).map((rawPh: string, pIdx: number) => {
+                                      const trimmed = rawPh.trim();
+                                      const digits = trimmed.replace(/[^0-9+]/g, '');
+                                      if (!digits) return null;
+                                      return (
+                                        <a
+                                          key={pIdx}
+                                          href={`tel:${digits}`}
+                                          className="inline-flex items-center gap-1 text-[#164b29] hover:text-emerald-700 font-mono text-[11px] font-bold transition cursor-pointer"
+                                          title={`Click to call nominee ${nomName || ''} (${trimmed})`}
+                                        >
+                                          <Phone className="w-2.5 h-2.5 text-emerald-600" />
+                                          <span>{trimmed}</span>
+                                        </a>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
-                      <td className="px-4 py-3.5 font-mono text-stone-700">
-                        {memberLoan ? memberLoan.loanNumber : <span className="text-stone-400 italic">No loan</span>}
+                      <td title={memberLoan?.loanNumber || undefined} className="px-4 py-3.5 font-mono text-stone-700">
+                        {memberLoan ? formatShortLoanNumber(memberLoan.loanNumber) : <span className="text-stone-400 italic">No loan</span>}
                       </td>
                       <td className="px-4 py-3.5 font-bold text-stone-800">
                         {memberLoan ? `₹${memberLoan.principal?.toLocaleString('en-IN')}` : '-'}
+                      </td>
+                      <td className="px-4 py-3.5 font-bold text-stone-700">
+                        {memberLoan ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                            <span>{memberLoan.totalWeeks ?? memberLoan.tenureWeeks ?? 0}</span>
+                            <span className="text-stone-400">/</span>
+                            <span className={(memberLoan.balanceWeeks ?? 0) > 0 ? 'text-amber-800' : 'text-emerald-700'}>
+                              {memberLoan.balanceWeeks ?? 0}
+                            </span>
+                          </span>
+                        ) : '-'}
                       </td>
                       <td className="px-4 py-3.5 font-bold text-emerald-700">
                         {memberLoan ? `₹${memberLoan.totalPaid?.toLocaleString('en-IN')}` : '-'}
@@ -408,7 +487,7 @@ export const GroupDetail: React.FC = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={8} className="text-center py-8 text-stone-400">
+                  <td colSpan={9} className="text-center py-8 text-stone-400">
                     No members registered in this group
                   </td>
                 </tr>
@@ -522,9 +601,11 @@ export const GroupDetail: React.FC = () => {
                     {!editGroupForm.staffId && editGroupForm.staffName && (
                       <option value="__LEGACY__">{editGroupForm.staffName} (Unlinked)</option>
                     )}
-                    {(staffUsersData?.users || []).map((u: any) => (
-                      <option key={u._id} value={u._id}>{u.name}</option>
-                    ))}
+                    {(staffUsersData?.users || [])
+                      .filter((u: any) => u.active !== false && u.status !== 'INACTIVE')
+                      .map((u: any) => (
+                        <option key={u._id} value={u._id}>{u.name}</option>
+                      ))}
                   </select>
                 </div>
 

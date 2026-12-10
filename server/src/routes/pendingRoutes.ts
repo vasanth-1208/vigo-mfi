@@ -9,7 +9,7 @@ import { Payment } from '../models/Payment';
 import { User } from '../models/User';
 import { Notification } from '../models/Notification';
 import { createNotification } from '../services/notificationService';
-import { recordCashbookEntry } from '../services/cashbookService';
+import { recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
 import { invalidateLedgerCache } from './cashbookRoutes';
@@ -153,7 +153,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     }> => {
       let followUp = await FollowUp.findById(lookupId);
       if (!followUp) {
-        const orClauses: any[] = [{ loanId: lookupId }, { customerId: lookupId }];
+        const orClauses: any[] = [{ loanId: lookupId }];
         if (loanId && loanId !== lookupId) {
           orClauses.unshift({ loanId });
         }
@@ -196,7 +196,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
           branchId: loan.branchId,
           loanId: loan._id,
           customerId: c?._id || loan.customerId,
-          customerName: c?.name || 'Borrower',
+          customerName: c?.name || 'Customer',
           customerPhone: c?.phone || c?.mobileNumber || '',
           nomineePhone: c?.nomineePhone || '',
           groupId: g?._id || loan.groupId,
@@ -331,6 +331,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         ]
       });
 
+      const wasAlreadyClosed = loan.status === 'CLOSED' || loan.status === 'SETTLED';
       if (loan.outstandingTotal <= 0) {
         loan.status = 'CLOSED';
         loan.closedDate = paymentDate;
@@ -359,6 +360,25 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         description: `Delinquency recovery receipt ${paymentRecord.receiptNumber} (${paymentMethod}). Remarks: ${cleanRemarks}`,
         createdById: req.user?.id
       });
+
+      const savingsAmt = Number(loan.savingsAmount) || 0;
+      if (!wasAlreadyClosed && loan.status === 'CLOSED' && savingsAmt > 0) {
+        const isSavingsCollected =
+          Number(loan.totalPayable || 0) > (Number(loan.principal || 0) + Number(loan.interestAmount || 0)) ||
+          Boolean(await Installment.exists({ loanId: loan._id, allocatedSavings: { $gt: 0 } }));
+        if (isSavingsCollected) {
+          await recordSavingsReturnRefundOnClosure({
+            branchId: loan.branchId,
+            loanId: loan._id,
+            loanNumber: loan.loanNumber,
+            groupName: followUp.groupName || loan.groupName || 'GROUP',
+            savingsAmount: savingsAmt,
+            transactionDate: paymentDate,
+            accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+            createdById: req.user?.id
+          });
+        }
+      }
       await invalidateLedgerCache(loan.branchId, paymentDate);
 
       // Reduce follow-up actualPending
@@ -384,6 +404,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       followUp.status = 'BAD_DEBT';
       if (loan) {
         loan.status = 'BAD_DEBT';
+        if (!loan.closedDate) loan.closedDate = new Date();
         await loan.save();
         await Installment.updateMany(
           { loanId: loan._id, status: { $in: ['OVERDUE', 'PENDING', 'PARTIAL'] } },
@@ -393,7 +414,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     } else if (status === 'RESOLVED' || (followUp.actualPending === 0 && payAmt > 0)) {
       followUp.status = 'RESOLVED';
     } else if (status === 'PARTIAL' || (payAmt > 0 && followUp.actualPending > 0)) {
-      followUp.status = 'PARTIAL';
+      followUp.status = loan?.status === 'BAD_DEBT' ? 'BAD_DEBT' : 'PARTIAL';
     } else if (status === 'OVERDUE' || status === 'LIVE_OD' || status === 'CLOSED_OD') {
       const resolvedOdStatus = loan
         ? await resolveOverdueLoanStatus(loan._id)

@@ -299,6 +299,7 @@ export const api = {
   getDailyLedger: (params?: any) => apiRequest(`/cashbook/daily-ledger${cleanQuery(params)}`),
   getDenominations: (params?: any) => apiRequest(`/cashbook/denominations${cleanQuery(params)}`),
   saveDenominations: (data: any) => apiRequest('/cashbook/denominations', { method: 'POST', body: JSON.stringify(data) }),
+  reviewStaffDenomination: (data: any) => apiRequest('/cashbook/denominations/review', { method: 'POST', body: JSON.stringify(data) }),
   createCashbookEntry: (data: any) => apiRequest('/cashbook/entry', { method: 'POST', body: JSON.stringify(data) }),
 
   // Expenses
@@ -339,17 +340,28 @@ export const api = {
   autoDeduplicateCustomers: () => apiRequest('/master-data/customers/auto-deduplicate', { method: 'POST' }),
   getMasterLoans: (params?: any) => apiRequest(`/master-data/loans${cleanQuery(params)}`),
   updateMasterLoan: (id: string, data: any) => apiRequest(`/master-data/loans/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteMasterLoan: (id: string) => apiRequest(`/master-data/loans/${id}`, { method: 'DELETE' }),
   getMasterLoanInstallments: (loanId: string) => apiRequest(`/master-data/loans/${loanId}/installments`),
   updateMasterInstallment: (id: string, data: any) => apiRequest(`/master-data/installments/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   updateMasterPayment: (id: string, data: any) => apiRequest(`/master-data/payments/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   realignLoanScheduleDates: (loanId: string) => apiRequest(`/master-data/loans/${loanId}/realign-schedule-dates`, { method: 'POST' }),
   getMasterGroups: (params?: any) => apiRequest(`/master-data/groups${cleanQuery(params)}`),
   updateMasterGroup: (id: string, data: any) => apiRequest(`/master-data/groups/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteMasterGroup: (id: string, cascade?: boolean) => apiRequest(`/master-data/groups/${id}${cascade ? '?cascade=true' : ''}`, { method: 'DELETE' }),
   getMasterPayments: (params?: any) => apiRequest(`/master-data/payments${cleanQuery(params)}`),
   deleteMasterPayment: (id: string) => apiRequest(`/master-data/payments/${id}`, { method: 'DELETE' }),
   getMasterCashTransactions: (params?: any) => apiRequest(`/master-data/cash-transactions${cleanQuery(params)}`),
   updateMasterCashTransaction: (id: string, data: any) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteMasterCashTransaction: (id: string) => apiRequest(`/master-data/cash-transactions/${id}`, { method: 'DELETE' }),
+
+  // KM Meter & Fuel Tracker
+  getKmLogs: (params?: any) => apiRequest(`/km-logs${cleanQuery(params)}`),
+  createKmLog: (data: any) => apiRequest('/km-logs', { method: 'POST', body: JSON.stringify(data) }),
+  reviewKmLog: (id: string, data: { action: 'APPROVE' | 'REJECT'; rejectionReason?: string }) =>
+    apiRequest(`/km-logs/${id}/review`, { method: 'POST', body: JSON.stringify(data) }),
+  payKmLogs: (data: { logIds: string[]; ratePerKm: number; paymentMethod?: 'CASH' | 'BANK'; paymentDate?: string }) =>
+    apiRequest('/km-logs/pay', { method: 'POST', body: JSON.stringify(data) }),
+  deleteKmLog: (id: string) => apiRequest(`/km-logs/${id}`, { method: 'DELETE' }),
 
   // Audit Logs (Collection deletion logs - view by Manager/Admin, delete ONLY Admin)
   getLogs: (params?: any) => apiRequest(`/logs${cleanQuery(params)}`),
@@ -363,6 +375,11 @@ export const api = {
   deleteNotification: (id: string) => apiRequest(`/notifications/${id}`, { method: 'DELETE' }),
   deleteNotificationForAll: (id: string) => apiRequest(`/notifications/${id}/all`, { method: 'DELETE' }),
   deleteAllNotificationsForAll: () => apiRequest('/notifications/all', { method: 'DELETE' }),
+
+  // Reloan Pipeline
+  getReloans: (params?: any) => apiRequest(`/reloans${cleanQuery(params)}`),
+  setCustomerNoReloan: (customerId: string, data: { noReloan: boolean; reason?: string }) =>
+    apiRequest(`/reloans/customers/${customerId}/no-reloan`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Health Check
   pingHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()).catch(() => null)

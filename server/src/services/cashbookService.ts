@@ -43,10 +43,12 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
   // Atomically update branch balance first so we get the accurate runningBalance
   const delta = type === 'CREDIT' ? numAmount : -numAmount;
   const incField = accountType === 'CASH' ? 'cashBalance' : 'bankBalance';
-  const branch = await Branch.findByIdAndUpdate(
-    branchId,
-    { $inc: { [incField]: delta } },
-    { new: true }
+  const branch = await withTenant('PP', () =>
+    Branch.findByIdAndUpdate(
+      branchId,
+      { $inc: { [incField]: delta } },
+      { new: true }
+    )
   );
   if (!branch) {
     throw new Error(`Branch with ID ${branchId} not found`);
@@ -75,7 +77,9 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     });
     return savedTx;
   } catch (err) {
-    await Branch.findByIdAndUpdate(branchId, { $inc: { [incField]: -delta } }).catch(() => null);
+    await withTenant('PP', () =>
+      Branch.findByIdAndUpdate(branchId, { $inc: { [incField]: -delta } })
+    ).catch(() => null);
     throw err;
   }
 }
@@ -180,4 +184,54 @@ export async function recordBranchTransferTransactions(
     transactionDate,
     transferNumber
   });
+}
+
+export interface RecordSavingsReturnRefundInput {
+  branchId: string | mongoose.Types.ObjectId;
+  loanId: string | mongoose.Types.ObjectId;
+  loanNumber: string;
+  groupName?: string;
+  savingsAmount: number;
+  transactionDate: Date;
+  accountType: AccountType;
+  createdById?: string | mongoose.Types.ObjectId | null;
+}
+
+/**
+ * Records a Cashbook DEBIT entry for customer savings returned upon loan closure
+ * (shared by early settlement and normal weekly/monthly full-cycle completion).
+ * Idempotent per loan so a repeated closure transition cannot double-refund.
+ */
+export async function recordSavingsReturnRefundOnClosure(
+  input: RecordSavingsReturnRefundInput
+): Promise<boolean> {
+  const amt = Number(input.savingsAmount) || 0;
+  if (amt <= 0) return false;
+
+  const alreadyRecorded = await withTenant(String(input.branchId), async () =>
+    CashTransaction.exists({
+      branchId: input.branchId,
+      relatedEntityType: 'SETTLEMENT',
+      relatedEntityId: input.loanId,
+      type: 'DEBIT',
+      category: /^SAVINGS RETURN REFUND/i
+    })
+  );
+  if (alreadyRecorded) return false;
+
+  const grpLabel = (input.groupName || 'GROUP').trim().toUpperCase();
+  await recordCashbookEntry({
+    branchId: input.branchId,
+    transactionDate: input.transactionDate,
+    type: 'DEBIT',
+    accountType: input.accountType,
+    category: `SAVINGS RETURN REFUND - ${grpLabel}`,
+    amount: amt,
+    vNo: input.loanNumber,
+    relatedEntityType: 'SETTLEMENT',
+    relatedEntityId: input.loanId,
+    description: `Savings return refunded to customer upon account closure for loan ${input.loanNumber}`,
+    createdById: input.createdById ?? null
+  });
+  return true;
 }

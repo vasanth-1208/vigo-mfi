@@ -18,6 +18,11 @@ export interface ICustomer extends Document {
   voterIdNumber?: string;
   panNumber?: string;
   status: 'ACTIVE' | 'INACTIVE' | 'BLOCKED';
+  noReloan?: boolean;
+  noReloanReason?: string;
+  noReloanBy?: mongoose.Types.ObjectId | null;
+  noReloanByName?: string;
+  noReloanAt?: Date | null;
   notes: string;
   createdAt: Date;
   updatedAt: Date;
@@ -41,6 +46,11 @@ const CustomerSchema: Schema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     activeGroupId: { type: Schema.Types.ObjectId, ref: 'Group', default: null },
     status: { type: String, enum: ['ACTIVE', 'INACTIVE', 'BLOCKED'], default: 'ACTIVE' },
+    noReloan: { type: Boolean, default: false },
+    noReloanReason: { type: String, default: '', trim: true },
+    noReloanBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    noReloanByName: { type: String, default: '', trim: true },
+    noReloanAt: { type: Date, default: null },
     notes: { type: String, default: '' }
   },
   { timestamps: true }

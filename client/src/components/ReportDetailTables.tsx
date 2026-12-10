@@ -11,7 +11,9 @@ import {
   TrendingUp
 } from 'lucide-react';
 import { SortableTh } from './SortableTh';
+import { GlassTableSkeleton } from './GlassTableSkeleton';
 import { useTableSort } from '../utils/tableSort';
+import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 
 const formatInr = (val: number | undefined | null) => {
   const num = Math.round(val || 0);
@@ -170,7 +172,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
     branchName: (p: any) => p.branchId?.name || '',
     customerName: (p: any) => p.customerId?.name || '',
     groupName: (p: any) => p.groupId?.name || '',
-    collectorName: (p: any) => p.collectorId?.name || 'Staff',
+    collectorName: (p: any) => p.collectorName || p.collectorId?.name || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff',
     paymentMethod: (p: any) => p.paymentMethod || 'CASH',
     amount: (p: any) => Number(p.amount || 0)
   });
@@ -217,7 +219,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search receipt, borrower, group..."
+              placeholder="Search receipt, customer, group..."
               className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-52"
             />
             {search && (
@@ -240,7 +242,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
               <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={sortState} onSort={toggleSort} />
               {showDate && <SortableTh label="Date" sortKey="paymentDate" sortState={sortState} onSort={toggleSort} />}
               {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
-              <SortableTh label="Borrower / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Customer / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Group & Day" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Collector" sortKey="collectorName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Mode" sortKey="paymentMethod" sortState={sortState} onSort={toggleSort} />
@@ -249,7 +251,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
           </thead>
           <tbody className="divide-y divide-[#d9e8de]">
             {isLoading ? (
-              <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400">Loading collections...</td></tr>
+              <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
             ) : visibleRows.length > 0 ? (
               visibleRows.map((p: any) => (
                 <tr key={p._id} className="hover:bg-[#edf5ef] transition">
@@ -272,7 +274,9 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
                     </span>
                     <span className="text-[10px] font-bold uppercase text-[#1f6337] dark:text-[#ecc26a]">{p.groupId?.collectionDay || '-'}</span>
                   </td>
-                  <td className="px-4 py-3 font-medium text-stone-700">{p.collectorId?.name || 'Staff'}</td>
+                  <td className="px-4 py-3 font-medium text-stone-700">
+                    {p.collectorName || p.collectorId?.name || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff'}
+                  </td>
                   <td className="px-4 py-3">
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#edf5ef] text-stone-800 border border-[#cde0d3]">
                       {p.paymentMethod || 'CASH'}
@@ -320,6 +324,203 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
   );
 };
 
+interface PendingCollectionsDetailTableProps {
+  pendingCollections: any[];
+  isLoading: boolean;
+  showBranch?: boolean;
+  title?: string;
+  emptyText?: string;
+  modeFilter?: 'LIVE' | 'OVERDUE' | 'ALL';
+  onModeChange?: (mode: 'LIVE' | 'OVERDUE' | 'ALL') => void;
+}
+
+export const PendingCollectionsDetailTable: React.FC<PendingCollectionsDetailTableProps> = ({
+  pendingCollections = [],
+  isLoading,
+  showBranch = false,
+  title = 'Pending Collections',
+  emptyText = 'No pending route dues for this date.',
+  modeFilter,
+  onModeChange
+}) => {
+  const [search, setSearch] = useState('');
+  const [showAllRows, setShowAllRows] = useState(false);
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return pendingCollections;
+    return pendingCollections.filter((item: any) =>
+      matchesLoanNumberSearch(item.loanNumber, term) ||
+      (item.customerId?.name || '').toLowerCase().includes(term) ||
+      (item.customerId?.phone || '').includes(term) ||
+      (item.groupId?.name || '').toLowerCase().includes(term) ||
+      (item.groupId?.collectionDay || '').toLowerCase().includes(term) ||
+      (item.collectorName || '').toLowerCase().includes(term)
+    );
+  }, [pendingCollections, search]);
+
+  const { sortState, toggleSort, sortedRows } = useTableSort(filtered, {
+    loanNumber: (r: any) => r.loanNumber || '',
+    branchName: (r: any) => r.branchId?.name || '',
+    customerName: (r: any) => r.customerId?.name || '',
+    groupName: (r: any) => r.groupId?.name || '',
+    collectorName: (r: any) => r.collectorName || 'Staff',
+    installmentNumber: (r: any) => Number(r.installmentNumber || 0),
+    expectedAmount: (r: any) => Number(r.expectedAmount || 0),
+    pendingAmount: (r: any) => Number(r.pendingAmount || 0)
+  });
+
+  const visibleRows = showAllRows ? sortedRows : sortedRows.slice(0, 100);
+  const totalExpected = filtered.reduce((s, r) => s + Number(r.expectedAmount || 0), 0);
+  const totalPending = filtered.reduce((s, r) => s + Number(r.pendingAmount || 0), 0);
+  const colSpan = 7 + (showBranch ? 1 : 0);
+
+  return (
+    <div className="glass-card rounded-2xl overflow-hidden">
+      <div className="p-4 bg-[#edf5ef] border-b border-[#cde0d3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Coins className="w-4 h-4 text-rose-700" />
+          <h3 className="text-sm font-black text-stone-900">
+            {title} ({filtered.length}{filtered.length !== pendingCollections.length ? ` of ${pendingCollections.length}` : ''})
+          </h3>
+          <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-rose-100 text-rose-800 border border-rose-300">
+            {formatInr(totalPending)} Pending
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onModeChange && modeFilter && (
+            <div className="flex items-center bg-[#dcebe0] dark:bg-[#0d1d14] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] text-[11px] font-bold">
+              {(['LIVE', 'OVERDUE', 'ALL'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onModeChange(m)}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    modeFilter === m
+                      ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
+                      : 'text-stone-600 dark:!text-stone-300 hover:text-stone-900 dark:hover:!text-white hover:bg-white/60 dark:hover:bg-[#173122]'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, group, collector..."
+              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-56"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2 top-2 text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3] sticky top-0 z-10">
+            <tr>
+              <SortableTh label="Loan #" sortKey="loanNumber" sortState={sortState} onSort={toggleSort} />
+              {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
+              <SortableTh label="Customer / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Group & Day" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Week / Due" sortKey="installmentNumber" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Assigned Staff" sortKey="collectorName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Expected (₹)" sortKey="expectedAmount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
+              <SortableTh label="Pending Due (₹)" sortKey="pendingAmount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#d9e8de]">
+            {isLoading ? (
+              <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
+            ) : visibleRows.length > 0 ? (
+              visibleRows.map((item: any) => (
+                <tr key={item._id} className="hover:bg-[#edf5ef] transition">
+                  <td className="px-4 py-3 font-mono font-bold text-stone-800 whitespace-nowrap" title={item.loanNumber}>
+                    {formatShortLoanNumber(item.loanNumber)}
+                  </td>
+                  {showBranch && (
+                    <td className="px-4 py-3 text-xs font-semibold text-stone-700">{item.branchId?.name || '-'}</td>
+                  )}
+                  <td className="px-4 py-3">
+                    <span className="font-bold text-stone-900 block">{item.customerId?.name || '-'}</span>
+                    <span className="font-mono text-[11px] text-stone-500">{item.customerId?.phone || '-'}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="font-semibold text-stone-800 block">
+                      {item.groupId ? `${item.groupId.groupCode ? `#${item.groupId.groupCode} ` : ''}${item.groupId.name}` : '-'}
+                    </span>
+                    <span className="text-[10px] font-bold uppercase text-[#1f6337] dark:text-[#ecc26a]">{item.groupId?.collectionDay || '-'}</span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-[11px] text-stone-700 whitespace-nowrap">
+                    {item.installmentNumber ? `W${item.installmentNumber}` : '-'}
+                    {item.overdueWeeks > 1 && (
+                      <span className="block text-[10px] font-bold text-rose-700">{item.overdueWeeks} wks due</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 font-medium text-stone-700">{item.collectorName || 'Staff'}</td>
+                  <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">
+                    {formatInr(item.expectedAmount)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-black text-rose-700 text-sm whitespace-nowrap">
+                    {formatInr(item.pendingAmount)}
+                  </td>
+                </tr>
+              ))
+            ) : (
+              <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400">{emptyText}</td></tr>
+            )}
+          </tbody>
+          {filtered.length > 0 && (
+            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+              <tr>
+                <td colSpan={colSpan - 2} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
+                  Total ({filtered.length} Pending):
+                </td>
+                <td className="px-4 py-2.5 text-right text-xs text-stone-800 whitespace-nowrap">
+                  {formatInr(totalExpected)}
+                </td>
+                <td className="px-4 py-2.5 text-right text-sm text-rose-800 whitespace-nowrap">
+                  {formatInr(totalPending)}
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+
+      {filtered.length > 100 && (
+        <div className="p-2.5 bg-[#f2f8f4] border-t border-[#cde0d3] flex items-center justify-between text-xs text-stone-600">
+          <span>
+            Showing {visibleRows.length} of {filtered.length} pending dues
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAllRows(prev => !prev)}
+            className="px-3 py-1 rounded-lg bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 font-bold hover:bg-[#164b29] dark:hover:bg-emerald-600/50 transition cursor-pointer"
+          >
+            {showAllRows ? 'Show First 100 Rows' : `Show All ${filtered.length} Pending`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 interface DisbursementsDetailTableProps {
   disbursements: any[];
   isLoading: boolean;
@@ -343,7 +544,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
     const term = search.trim().toLowerCase();
     if (!term) return disbursements;
     return disbursements.filter((d: any) =>
-      (d.loanNumber || '').toLowerCase().includes(term) ||
+      matchesLoanNumberSearch(d.loanNumber, term) ||
       (d.customerId?.name || '').toLowerCase().includes(term) ||
       (d.customerId?.phone || '').includes(term) ||
       (d.groupId?.name || '').toLowerCase().includes(term)
@@ -388,7 +589,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search loan #, borrower, group..."
+            placeholder="Search loan #, customer, group..."
             className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-56"
           />
           {search && (
@@ -410,7 +611,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
               <SortableTh label="Account #" sortKey="loanNumber" sortState={sortState} onSort={toggleSort} />
               {showDate && <SortableTh label="Date" sortKey="disbursedDate" sortState={sortState} onSort={toggleSort} />}
               {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
-              <SortableTh label="Borrower / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Customer / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Group Name" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Principal (₹)" sortKey="principal" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Interest (₹)" sortKey="interestAmount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
@@ -421,11 +622,11 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
           </thead>
           <tbody className="divide-y divide-[#d9e8de]">
             {isLoading ? (
-              <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400">Loading disbursements...</td></tr>
+              <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
             ) : sortedDisb.length > 0 ? (
               sortedDisb.map((d: any) => (
                 <tr key={d._id} className="hover:bg-[#edf5ef] transition font-medium">
-                  <td className="px-4 py-3 font-mono font-bold text-stone-800 whitespace-nowrap">{d.loanNumber}</td>
+                  <td title={d.loanNumber} className="px-4 py-3 font-mono font-bold text-stone-800 whitespace-nowrap">{formatShortLoanNumber(d.loanNumber)}</td>
                   {showDate && (
                     <td className="px-4 py-3 font-mono text-[11px] text-stone-600 whitespace-nowrap">
                       {formatDisplayDate(d.disbursedDate)}
@@ -531,7 +732,7 @@ export const ExpensesDetailTable: React.FC<ExpensesDetailTableProps> = ({
           </thead>
           <tbody className="divide-y divide-[#d9e8de]">
             {isLoading ? (
-              <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400">Loading expenses...</td></tr>
+              <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
             ) : sortedExpenses.length > 0 ? (
               sortedExpenses.map((e: any) => (
                 <tr key={e._id} className="hover:bg-[#edf5ef] transition font-medium">
@@ -695,7 +896,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
               <SortableTh label="Group # & Name" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Area" sortKey="area" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Collector" sortKey="collector" sortState={sortState} onSort={toggleSort} />
-              <SortableTh label="Borrowers" sortKey="borrowersCount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
+              <SortableTh label="Customers" sortKey="borrowersCount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Expected (₹)" sortKey="expected" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="On-Route Collected (₹)" sortKey="collected" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Shortfall (₹)" sortKey="shortfall" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
@@ -704,7 +905,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
           </thead>
           <tbody className="divide-y divide-[#d9e8de]">
             {isLoading ? (
-              <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400">Loading route groups...</td></tr>
+              <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
             ) : sortedGroups.length > 0 ? (
               sortedGroups.map((g: any) => (
                 <tr key={`${g.day}_${g.groupId}`} className="hover:bg-[#edf5ef] transition font-medium">

@@ -30,7 +30,7 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
   {
     key: 'customers',
     label: 'Customers Directory',
-    description: 'Borrower KYC files, phone numbers, Aadhaar and smart cards',
+    description: 'Customer KYC files, phone numbers, Aadhaar and smart cards',
     path: '/customers',
     category: 'OPERATIONS',
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']
@@ -38,7 +38,7 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
   {
     key: 'groups',
     label: 'Groups & Routes',
-    description: 'Borrower groups, centers, route days and staff assignments',
+    description: 'Customer groups, centers, route days and staff assignments',
     path: '/groups',
     category: 'OPERATIONS',
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF']
@@ -78,7 +78,7 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
   {
     key: 'pending',
     label: 'Pending',
-    description: 'Live overdue borrower follow-ups and active loan pending dues',
+    description: 'Live overdue customer follow-ups and active loan pending dues',
     path: '/pending',
     category: 'OPERATIONS',
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']
@@ -370,8 +370,8 @@ export function getPageCapabilities(
   const canView = level !== 'NONE';
   const canEdit = level === 'EDIT' || level === 'DELETE';
   const canDelete = level === 'DELETE';
-  // Prompt rule: "creating comes under delete"
-  const canCreate = level === 'DELETE';
+  // Users with EDIT or FULL (DELETE) permission on a page can create records on that page
+  const canCreate = canEdit;
 
   return {
     level,
@@ -414,6 +414,7 @@ export function getRoutePageKey(pathname: string): string {
   if (path.startsWith('/customers')) return 'customers';
   if (path.startsWith('/groups')) return 'groups';
   if (path.startsWith('/enquiries')) return 'enquiries';
+  if (path.startsWith('/reloans')) return 'enquiries';
   if (path.startsWith('/loans')) return 'loans';
   if (path.startsWith('/loan-tiers')) return 'loan-tiers';
   if (path.startsWith('/collections')) return 'collections';

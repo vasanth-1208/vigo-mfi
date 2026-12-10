@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { Expense } from '../models/Expense';
+import { KmLog } from '../models/KmLog';
 import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
@@ -15,6 +16,7 @@ import {
 } from '../middleware/roles';
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
+import { getIstTodayNoonUtc } from '../utils/dateUtils';
 
 const router = Router();
 
@@ -57,7 +59,7 @@ router.get('/categories', async (_req: Request, res: Response) => {
   }
 });
 
-router.post('/categories', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/categories', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const cleanName = String(req.body?.name || '').trim().toUpperCase();
     if (!cleanName) {
@@ -151,7 +153,7 @@ router.get('/', async (req: Request, res: Response) => {
 });
 
 // Create operating expense or travel KM claim (Requires DELETE permission)
-router.post('/', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
+router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const {
       category,
@@ -192,7 +194,7 @@ router.post('/', requirePagePermission('expenses', 'DELETE'), async (req: Reques
     }
 
     const vchType: 'DR' | 'CR' = finalAmount < 0 ? 'CR' : 'DR';
-    const resolvedExpenseDate = expenseDate ? new Date(expenseDate) : new Date();
+    const resolvedExpenseDate = expenseDate ? new Date(expenseDate) : getIstTodayNoonUtc();
 
     // Determine staff assignment
     let assignedStaffId = req.user?.id || null;
@@ -333,6 +335,15 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
     const oldFyKey = getFinancialYearBounds(expense.expenseDate).fyKey;
 
     const { category, amount, billRef, description, travelKM, fuelRate, staffId, staffName, paymentMethod, status, expenseDate, voucherType } = req.body;
+
+    const hasLinkedKm = await withTenant(located.tenant, () => KmLog.exists({ expenseId: expense._id }));
+    if (hasLinkedKm && (amount !== undefined || paymentMethod !== undefined || status !== undefined || voucherType !== undefined)) {
+      res.status(400).json({
+        success: false,
+        message: 'Cannot edit amount, payment method, or status of a KM-linked fuel payout voucher. Delete this expense instead to revert the KM trips to APPROVED.'
+      });
+      return;
+    }
     if (amount !== undefined) {
       let numAmt = Number(amount);
       if (!Number.isFinite(numAmt) || numAmt === 0) {
@@ -470,6 +481,22 @@ router.delete('/:id', requirePagePermission('expenses', 'DELETE'), async (req: R
       }
 
       await Expense.findByIdAndDelete(req.params.id);
+      await KmLog.updateMany(
+        { expenseId: expense._id },
+        {
+          $set: {
+            status: 'APPROVED',
+            ratePerKm: 0,
+            payoutAmount: 0,
+            expenseId: null,
+            voucherNumber: '',
+            paymentMethod: '',
+            paidById: null,
+            paidByName: '',
+            paidAt: null
+          }
+        }
+      );
       await invalidateLedgerCache(expense.branchId, expense.expenseDate);
     });
     res.json({ success: true, message: `Expense of ₹${expense.amount} (${expense.category}) deleted successfully` });
