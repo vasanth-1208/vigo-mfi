@@ -545,18 +545,22 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                         ) : (
                           <span className="text-slate-400 italic text-[10px]">No phone</span>
                         )}
-                        {f.nomineePhone && f.nomineePhone !== '-' ? (
-                          <a
-                            href={`tel:${f.nomineePhone.replace(/[^0-9+]/g, '')}`}
-                            className="inline-flex items-center gap-1 px-1 py-0.5 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 rounded transition cursor-pointer text-[10px] w-fit whitespace-nowrap"
-                            title={`Click to call nominee (${f.nomineePhone})`}
-                          >
-                            <span className="font-bold text-slate-500">N:</span>
-                            <span>{f.nomineePhone}</span>
-                          </a>
-                        ) : (
-                          <span className="text-[10px] text-slate-400">N: -</span>
-                        )}
+                        {(() => {
+                          const rn = String(f.nomineeName || f.customerId?.nomineeName || '').trim();
+                          const nomLabel = rn && rn !== '-' ? rn : 'N';
+                          return f.nomineePhone && f.nomineePhone !== '-' ? (
+                            <a
+                              href={`tel:${f.nomineePhone.replace(/[^0-9+]/g, '')}`}
+                              className="inline-flex items-center gap-1 px-1 py-0.5 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 rounded transition cursor-pointer text-[10px] w-fit whitespace-nowrap"
+                              title={`Click to call ${nomLabel === 'N' ? 'nominee' : nomLabel} (${f.nomineePhone})`}
+                            >
+                              <span className="font-bold text-slate-500">{nomLabel}:</span>
+                              <span>{f.nomineePhone}</span>
+                            </a>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">{nomLabel}: -</span>
+                          );
+                        })()}
                       </div>
                     </td>
                     <td className="px-2 py-2.5 whitespace-nowrap">

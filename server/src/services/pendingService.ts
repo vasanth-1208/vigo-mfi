@@ -9,6 +9,7 @@ import {
   syncTenantOverdueLoanStatuses
 } from '../utils/loanStatus';
 import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { getUtcDayBounds } from '../utils/dateUtils';
 import '../models/Customer';
 import '../models/Group';
 import '../models/User';
@@ -112,7 +113,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     ...baseBranchFilter
   })
     .populate('branchId', 'name code')
-    .populate('customerId', 'name phone nomineePhone mobileNumber area totalSavings')
+    .populate('customerId', 'name phone nomineePhone nomineeName mobileNumber area totalSavings')
     .populate('groupId', 'name collectionDay staffName groupCode staffId')
     .lean();
 
@@ -132,10 +133,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
   };
 
   if (params.startDate && params.endDate) {
-    const startKey = String(params.startDate).trim().slice(0, 10);
-    const endKey = String(params.endDate).trim().slice(0, 10);
-    sDate = /^\d{4}-\d{2}-\d{2}$/.test(startKey) ? new Date(`${startKey}T00:00:00.000Z`) : new Date(params.startDate);
-    eDate = /^\d{4}-\d{2}-\d{2}$/.test(endKey) ? new Date(`${endKey}T23:59:59.999Z`) : new Date(params.endDate);
+    sDate = getUtcDayBounds(params.startDate).startOfDay;
+    eDate = getUtcDayBounds(params.endDate).endOfDay;
     batchInstQuery.dueDate = { $gte: sDate, $lte: eDate };
   }
 
@@ -241,7 +240,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       customerId: c,
       customerName: c?.name || f?.customerName || 'Borrower',
       customerPhone: c?.phone || c?.mobileNumber || f?.customerPhone || '',
-      nomineePhone: c?.nomineePhone || f?.nomineePhone || '',
+      nomineeName: (ol as any).nomineeName || c?.nomineeName || f?.nomineeName || '',
+      nomineePhone: (ol as any).nomineePhone || c?.nomineePhone || f?.nomineePhone || '',
       groupId: g?._id || ol.groupId,
       groupName: g?.name || f?.groupName || 'Group',
       collectionDay: cDay,
@@ -250,7 +250,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       actualPending,
       totalSavings,
       balancePending,
-      customerKnown: f?.customerKnown || actualPending,
+      customerKnown: (params.startDate && params.endDate) ? actualPending : (f?.customerKnown || actualPending),
       overdueWeeks: overdueWeeks || f?.overdueWeeks || 1,
       lastDueDate,
       overdueType: odCategory,

@@ -141,6 +141,31 @@ const DateRangeConfirmBar: React.FC<DateRangeConfirmBarProps> = ({
   );
 };
 
+const ReportModeToggle: React.FC<{
+  mode: 'LIVE' | 'OVERDUE' | 'ALL';
+  onChange: (mode: 'LIVE' | 'OVERDUE' | 'ALL') => void;
+}> = ({ mode, onChange }) => (
+  <div
+    className="flex items-center bg-[#dcebe0] p-1 rounded-xl border border-[#cde0d3]"
+    title="Filter expected due & shortfall by collection scope"
+  >
+    {(['LIVE', 'OVERDUE', 'ALL'] as const).map((m) => (
+      <button
+        key={m}
+        type="button"
+        onClick={() => onChange(m)}
+        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+          mode === m
+            ? 'bg-[#1f6337] text-white shadow-xs'
+            : 'text-stone-700 hover:text-stone-900'
+        }`}
+      >
+        {m === 'LIVE' ? 'Live' : m === 'OVERDUE' ? 'Overdue' : 'All'}
+      </button>
+    ))}
+  </div>
+);
+
 export const Reports: React.FC = () => {
   const { selectedBranchId, selectedBranch } = useBranch();
   const { subtab } = useParams<{ subtab?: string }>();
@@ -221,7 +246,10 @@ export const Reports: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
   const [baseYear] = useState<number>(() => new Date().getFullYear());
+  const [weeklyMode, setWeeklyMode] = useState<'LIVE' | 'OVERDUE' | 'ALL'>('LIVE');
+  const [monthlyMode, setMonthlyMode] = useState<'LIVE' | 'OVERDUE' | 'ALL'>('LIVE');
   const [pendingDayFilter, setPendingDayFilter] = useState<string>('ALL');
+  const [pendingStatusFilter, setPendingStatusFilter] = useState<'ALL' | 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT'>('ALL');
   const [pendingIsRangeMode, setPendingIsRangeMode] = useState<boolean>(false);
   const [pendingStartDate, setPendingStartDate] = useState<string>(() => getFirstOfMonthLocalDateString());
   const [pendingEndDate, setPendingEndDate] = useState<string>(() => getLocalDateString());
@@ -356,24 +384,25 @@ export const Reports: React.FC = () => {
   }, [activeTab, isDailyLoading, urlFocus, dailyData]);
 
   const { data: weeklyData, isLoading: isWeeklyLoading } = useQuery({
-    queryKey: ['reportWeekly', selectedBranchId, reportStaffFilter],
-    queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId, staffId: staffParam }),
+    queryKey: ['reportWeekly', selectedBranchId, reportStaffFilter, weeklyMode],
+    queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId, staffId: staffParam, mode: weeklyMode }),
     enabled: activeTab === 'WEEKLY',
     staleTime: 60 * 1000
   });
 
   const { data: monthlyData, isLoading: isMonthlyLoading } = useQuery({
-    queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth, reportStaffFilter],
-    queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth, staffId: staffParam }),
+    queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth, reportStaffFilter, monthlyMode],
+    queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth, staffId: staffParam, mode: monthlyMode }),
     enabled: activeTab === 'MONTHLY',
     staleTime: 60 * 1000
   });
 
   const { data: pendingData, isLoading: isPendingLoading } = useQuery({
-    queryKey: ['reportPendingEmi', selectedBranchId, pendingDayFilter, pendingIsRangeMode ? `${pendingStartDate}_${pendingEndDate}` : 'all', reportStaffFilter],
+    queryKey: ['reportPendingEmi', selectedBranchId, pendingDayFilter, pendingStatusFilter, pendingIsRangeMode ? `${pendingStartDate}_${pendingEndDate}` : 'all', reportStaffFilter],
     queryFn: () => api.getPendingEmiReport({
       branchId: selectedBranchId,
       collectionDay: pendingDayFilter !== 'ALL' ? pendingDayFilter : undefined,
+      status: pendingStatusFilter !== 'ALL' ? pendingStatusFilter : undefined,
       startDate: pendingIsRangeMode ? pendingStartDate : undefined,
       endDate: pendingIsRangeMode ? pendingEndDate : undefined,
       staffId: staffParam
@@ -551,6 +580,8 @@ export const Reports: React.FC = () => {
                   }}
                 />
               )}
+
+              <ReportModeToggle mode={dailyPendingMode} onChange={setDailyPendingMode} />
             </div>
 
             <button
@@ -774,10 +805,11 @@ export const Reports: React.FC = () => {
                 staffValue={reportStaffFilter}
                 onStaffChange={(val) => { setReportStaffFilter(val); setPnlPage(1); }}
               />
+              <ReportModeToggle mode={weeklyMode} onChange={setWeeklyMode} />
             </div>
 
             <button
-              onClick={() => handleExport('weekly/export', {}, 'weekly_report')}
+              onClick={() => handleExport('weekly/export', { mode: weeklyMode }, 'weekly_report')}
               disabled={exportLoading === 'weekly/export'}
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
@@ -1092,10 +1124,11 @@ export const Reports: React.FC = () => {
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>
+              <ReportModeToggle mode={monthlyMode} onChange={setMonthlyMode} />
             </div>
 
             <button
-              onClick={() => handleExport('monthly/export', { year: selectedYear, month: selectedMonth }, `monthly_report_${selectedYear}_${selectedMonth}`)}
+              onClick={() => handleExport('monthly/export', { year: selectedYear, month: selectedMonth, mode: monthlyMode }, `monthly_report_${selectedYear}_${selectedMonth}`)}
               disabled={exportLoading === 'monthly/export'}
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
@@ -1263,12 +1296,13 @@ export const Reports: React.FC = () => {
                     <SortableTh label="Doc Charges (₹)" sortKey="docCharges" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
                     <SortableTh label="Expenses (₹)" sortKey="expensesAmount" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
                     <SortableTh label="Scheduled Due (₹)" sortKey="expectedDue" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
+                    <SortableTh label="Shortfall (₹)" sortKey="shortfall" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
                     <SortableTh label="Net Day Cashflow (₹)" sortKey="netCashflow" sortState={reportSorts.monthlyDays || null} onSort={(k, d) => toggleReportSort('monthlyDays', k, d)} align="right" defaultDir="desc" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isMonthlyLoading ? (
-                    <GlassTableSkeleton rows={6} columns={9} hasActionColumn={false} />
+                    <GlassTableSkeleton rows={6} columns={10} hasActionColumn={false} />
                   ) : monthlyData?.dailyBreakdown?.length > 0 ? (
                     sortRowsByKey(monthlyData.dailyBreakdown, reportSorts.monthlyDays || null, {
                       dateKey: (d: any) => d.dateKey || '',
@@ -1279,6 +1313,7 @@ export const Reports: React.FC = () => {
                       docCharges: (d: any) => Number(d.docCharges || 0),
                       expensesAmount: (d: any) => Number(d.expensesAmount || 0),
                       expectedDue: (d: any) => Number(d.expectedDue || 0),
+                      shortfall: (d: any) => Number(d.shortfall || 0),
                       netCashflow: (d: any) => Number(d.netCashflow || 0)
                     }).map((d: any) => (
                       <tr key={d.dateKey} className="hover:bg-[#edf5ef] transition font-medium">
@@ -1299,13 +1334,14 @@ export const Reports: React.FC = () => {
                         <td className="px-4 py-3 text-right font-semibold text-amber-800">₹{(d.docCharges || 0).toLocaleString('en-IN')}</td>
                         <td className="px-4 py-3 text-right font-bold text-rose-700">₹{(d.expensesAmount || 0).toLocaleString('en-IN')}</td>
                         <td className="px-4 py-3 text-right font-semibold text-stone-700">₹{(d.expectedDue || 0).toLocaleString('en-IN')}</td>
+                        <td className="px-4 py-3 text-right font-bold text-rose-700">₹{(d.shortfall || 0).toLocaleString('en-IN')}</td>
                         <td className={`px-4 py-3 text-right font-black whitespace-nowrap ${(d.netCashflow || 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {(d.netCashflow || 0) < 0 ? '-' : ''}₹{Math.abs(d.netCashflow || 0).toLocaleString('en-IN')}
                         </td>
                       </tr>
                     ))
                   ) : (
-                    <tr><td colSpan={9} className="text-center py-8 text-stone-400">No financial activity recorded during this month.</td></tr>
+                    <tr><td colSpan={10} className="text-center py-8 text-stone-400">No financial activity recorded during this month.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -1408,11 +1444,26 @@ export const Reports: React.FC = () => {
                   }}
                 />
               )}
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold text-stone-700">Status:</span>
+                <select
+                  value={pendingStatusFilter}
+                  onChange={(e) => setPendingStatusFilter(e.target.value as 'ALL' | 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT')}
+                  className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="LIVE_OD">Live OD</option>
+                  <option value="CLOSED_OD">Closed OD</option>
+                  <option value="BAD_DEBT">Bad Debt</option>
+                </select>
+              </div>
             </div>
 
             <button
               onClick={() => handleExport('pending-emi/export', {
                 collectionDay: pendingDayFilter !== 'ALL' ? pendingDayFilter : undefined,
+                status: pendingStatusFilter !== 'ALL' ? pendingStatusFilter : undefined,
                 startDate: pendingIsRangeMode ? pendingStartDate : undefined,
                 endDate: pendingIsRangeMode ? pendingEndDate : undefined
               }, 'pending_emi_report')}
@@ -1435,7 +1486,11 @@ export const Reports: React.FC = () => {
                   <p className="text-xl font-black text-rose-700 mt-0.5">
                     {pendingData?.summary?.totalBorrowers || 0} Accounts
                   </p>
-                  <span className="text-[10px] text-stone-500 font-medium">Pending field follow-up</span>
+                  <span className="text-[10px] text-stone-500 font-medium">
+                    {(pendingData?.summary?.totalLiveOdCount || pendingData?.summary?.totalClosedOdCount || pendingData?.summary?.totalBadDebtsCount)
+                      ? `Live OD: ${pendingData?.summary?.totalLiveOdCount || 0} • Closed OD: ${pendingData?.summary?.totalClosedOdCount || 0} • Bad Debt: ${pendingData?.summary?.totalBadDebtsCount || 0}`
+                      : 'Pending field follow-up'}
+                  </span>
                 </div>
 
                 <div className="glass-card p-4 rounded-2xl">
@@ -1443,7 +1498,9 @@ export const Reports: React.FC = () => {
                   <p className="text-xl font-black text-rose-800 mt-0.5">
                     ₹{(pendingData?.summary?.totalOverdueAmount || 0).toLocaleString('en-IN')}
                   </p>
-                  <span className="text-[10px] text-rose-700 font-bold">Uncollected installments</span>
+                  <span className="text-[10px] text-rose-700 font-bold">
+                    After Savings Balance: ₹{(pendingData?.summary?.totalBalancePending || 0).toLocaleString('en-IN')}
+                  </span>
                 </div>
 
                 <div className="glass-card p-4 rounded-2xl">
@@ -1451,7 +1508,11 @@ export const Reports: React.FC = () => {
                   <p className="text-xl font-black text-[#164b29] mt-0.5">
                     {pendingData?.summary?.highRiskCount || 0} Customers
                   </p>
-                  <span className="text-[10px] text-amber-900 font-semibold">Immediate escalation required</span>
+                  <span className="text-[10px] text-amber-900 font-semibold">
+                    {(pendingData?.summary?.totalBadDebtsAmount || 0) > 0
+                      ? `Bad Debt Exposure: ₹${(pendingData.summary.totalBadDebtsAmount || 0).toLocaleString('en-IN')}`
+                      : 'Immediate escalation required'}
+                  </span>
                 </div>
               </>
             )}
@@ -1471,6 +1532,7 @@ export const Reports: React.FC = () => {
                     <SortableTh label="Customer & Phone" sortKey="customerName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Nominee Phone" sortKey="nomineePhone" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Group & Day" sortKey="groupName" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
+                    <SortableTh label="Status" sortKey="status" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
                     <SortableTh label="Overdue Period" sortKey="overdueWeeks" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
                     <SortableTh label="Pending Amount (₹)" sortKey="actualPending" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} defaultDir="desc" />
                     <SortableTh label="Assigned Staff" sortKey="collector" sortState={reportSorts.pendingEmi || null} onSort={(k, d) => toggleReportSort('pendingEmi', k, d)} />
@@ -1479,17 +1541,25 @@ export const Reports: React.FC = () => {
                 </thead>
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isPendingLoading ? (
-                    <GlassTableSkeleton rows={6} columns={7} hasActionColumn={false} />
+                    <GlassTableSkeleton rows={6} columns={8} hasActionColumn={false} />
                   ) : pendingData?.pendingList?.length > 0 ? (
                     sortRowsByKey(pendingData.pendingList, reportSorts.pendingEmi || null, {
                       customerName: (p: any) => p.customerName || '',
                       nomineePhone: (p: any) => p.nomineePhone || '',
                       groupName: (p: any) => p.groupName || '',
+                      status: (p: any) => p.status || '',
                       overdueWeeks: (p: any) => Number(p.overdueWeeks || 0),
                       actualPending: (p: any) => Number(p.actualPending || 0),
                       collector: (p: any) => p.collector || 'Staff',
                       remarks: (p: any) => p.remarks || ''
-                    }).map((p: any) => (
+                    }).map((p: any) => {
+                      const badgeCls =
+                        p.status === 'BAD_DEBT'
+                          ? 'bg-stone-900 text-rose-300 border-stone-700'
+                          : p.status === 'CLOSED_OD'
+                            ? 'bg-rose-100 text-rose-900 border-rose-300'
+                            : 'bg-amber-100 text-amber-900 border-amber-300';
+                      return (
                       <tr key={p.id} className="hover:bg-[#edf5ef] transition font-medium">
                         <td className="px-4 py-3">
                           <span className="font-bold text-stone-900 block">{p.customerName}</span>
@@ -1517,6 +1587,11 @@ export const Reports: React.FC = () => {
                           <span className="font-semibold text-stone-900 block">{p.groupName}</span>
                           <span className="text-[10px] font-bold uppercase text-amber-800">{p.collectionDay}</span>
                         </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black border ${badgeCls}`}>
+                            {p.status === 'LIVE_OD' ? 'LIVE OD' : p.status === 'CLOSED_OD' ? 'CLOSED OD' : p.status === 'BAD_DEBT' ? 'BAD DEBT' : (p.status || 'OVERDUE')}
+                          </span>
+                        </td>
                         <td className="px-4 py-3">
                           <span className="px-2 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-900 border border-rose-300">
                             {p.overdueWeeks} {isMonthlyLoan(p) ? 'M' : 'W'}
@@ -1530,9 +1605,10 @@ export const Reports: React.FC = () => {
                           {p.remarks || 'Follow-up pending'}
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   ) : (
-                    <tr><td colSpan={7} className="text-center py-8 text-stone-400">No overdue EMI customers found matching filter.</td></tr>
+                    <tr><td colSpan={8} className="text-center py-8 text-stone-400">No overdue EMI customers found matching filter.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -2013,6 +2089,20 @@ export const Reports: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                  {hasPnlRegisterFilter && (
+                    <div className="px-3.5 py-2 bg-emerald-50/90 dark:bg-emerald-950/30 border-b border-[#cde0d3] text-[11px] font-semibold text-emerald-950 dark:text-emerald-300 flex items-center justify-between flex-wrap gap-2">
+                      <span>
+                        Showing filtered subtotal for <strong>{filteredPnlRows.length}</strong> of <strong>{plData?.pnlRows?.length || 0}</strong> listed loans • Top KPI cards reflect full period P&amp;L.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => { setPlDayFilter('ALL'); setPlSearch(''); setPnlPage(1); }}
+                        className="text-[10px] font-bold underline hover:opacity-80 cursor-pointer"
+                      >
+                        Clear Table Filters
+                      </button>
+                    </div>
+                  )}
 
                   {/* Full Ledger Table with 2-Row Header */}
                   <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
@@ -2126,7 +2216,7 @@ export const Reports: React.FC = () => {
                               onClick={() => handlePnlSort('principalAmt', 'desc')}
                               className="inline-flex items-center justify-end gap-1 hover:text-[#1f6337] cursor-pointer w-full font-bold"
                             >
-                              <span>Principal Amt</span>
+                              <span>Listed Loans Prin.</span>
                               {pnlSortCol === 'principalAmt' ? (
                                 pnlSortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
                               ) : (
@@ -2149,7 +2239,8 @@ export const Reports: React.FC = () => {
                             </button>
                           </th>
                           <th colSpan={4} className="px-2 py-1 text-center border-r border-[#dcebe0] bg-emerald-100 dark:bg-emerald-950/60 font-black text-emerald-950 dark:text-emerald-200">
-                            TOTAL
+                            <span>TOTAL</span>
+                            <span className="block text-[9px] font-semibold opacity-80">(All {maxAvailableWeeks} Wks)</span>
                           </th>
                           <th className="px-3 py-2 text-right bg-amber-50 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200 min-w-[120px]" rowSpan={2}>
                             <button
@@ -2309,7 +2400,7 @@ export const Reports: React.FC = () => {
                       <tfoot className="sticky bottom-0 bg-[#edf5ef] dark:bg-[#173122] border-t-2 border-[#cde0d3] font-black text-[#164b29] dark:text-stone-100 text-xs shadow-md">
                         <tr>
                           <td colSpan={6} className="px-4 py-3 border-r border-[#cde0d3] uppercase tracking-wider text-right bg-[#edf5ef] dark:bg-[#173122]">
-                            GRAND TOTAL ({filteredPnlRows.length} Loans):
+                            GRAND TOTAL ({filteredPnlRows.length} Listed Loans):
                           </td>
 
                           {/* Weeks Sums */}
@@ -2542,6 +2633,7 @@ export const Reports: React.FC = () => {
 
             {/* VIEW 3: EXECUTIVE FINANCIAL STATEMENT */}
             {plViewMode === 'STATEMENT' && (
+              <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Revenue Column */}
                 <div className="glass-card rounded-2xl overflow-hidden">
@@ -2638,6 +2730,51 @@ export const Reports: React.FC = () => {
                     </div>
                   </div>
                 </div>
+              </div>
+
+              {/* Net Financial Performance Summary (Matches Executive P&L Statement Export) */}
+              <div className="glass-card rounded-2xl overflow-hidden">
+                <div className="p-4 bg-[#f2f8f4] dark:bg-[#173122] border-b border-[#cde0d3] flex items-center justify-between flex-wrap gap-2">
+                  <h4 className="text-sm font-black text-stone-900 uppercase tracking-wide">
+                    Net Financial Performance &amp; Portfolio Risk Impact
+                  </h4>
+                  <span className="text-xs font-black text-[#1f6337] dark:text-emerald-300">
+                    Operating Margin: {plData?.profitMargin || 0}%
+                  </span>
+                </div>
+                <div className="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
+                  <div className="p-3 rounded-xl bg-[#f9fcfa] dark:bg-[#0d1d14] border border-[#dcebe0]">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Net Operating Profit</span>
+                    <span className={`font-mono font-black text-base mt-1 block ${(plData?.netProfit || 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                      {formatSignedInr(plData?.netProfit)}
+                    </span>
+                    <span className="text-[10px] text-stone-500">Revenue minus expenses</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#f9fcfa] dark:bg-[#0d1d14] border border-[#dcebe0]">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">
+                      Bad Debt Loss ({plData?.summary?.badDebtCount || 0} Loans)
+                    </span>
+                    <span className="font-mono font-black text-base mt-1 block text-rose-700 dark:text-rose-400">
+                      ₹{(plData?.summary?.badDebtLoss || 0).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-[10px] text-stone-500">Unrecovered bad debt principal</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#f9fcfa] dark:bg-[#0d1d14] border border-[#dcebe0]">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">Net Profit After Bad Debt</span>
+                    <span className={`font-mono font-black text-base mt-1 block ${(plData?.summary?.netProfitAfterBadDebt ?? plData?.netProfit ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                      {formatSignedInr(plData?.summary?.netProfitAfterBadDebt ?? plData?.netProfit)}
+                    </span>
+                    <span className="text-[10px] text-stone-500">After portfolio write-offs</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#f9fcfa] dark:bg-[#0d1d14] border border-[#dcebe0]">
+                    <span className="text-[10px] font-bold text-stone-500 uppercase block">New Loans Disbursed</span>
+                    <span className="font-mono font-black text-base mt-1 block text-emerald-950 dark:text-emerald-300">
+                      ₹{(plData?.totals?.totalPrinDisbursed || 0).toLocaleString('en-IN')}
+                    </span>
+                    <span className="text-[10px] text-stone-500">{plData?.totals?.disbursedInPeriodCount || 0} loan(s) issued in period</span>
+                  </div>
+                </div>
+              </div>
               </div>
             )}
             </>

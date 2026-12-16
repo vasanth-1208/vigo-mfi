@@ -10,6 +10,7 @@ client/dist/
 server/dist/
 build/
 *.local
+*.tsbuildinfo
 
 # Environment variables & secrets
 .env
@@ -18,10 +19,13 @@ build/
 server/.env
 client/.env
 
-# Temporary / Scratch scripts & inspection logs
+# Temporary / Scratch scripts, tests & inspection logs
 scratch/
 scripts/
 server/scripts/
+server/src/__tests__/
+*.test.ts
+*.spec.ts
 *.log
 npm-debug.log*
 yarn-error.log*

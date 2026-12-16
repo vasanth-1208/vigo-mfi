@@ -26,6 +26,14 @@ router.use(authenticate);
 router.use(enforceBranchScope);
 router.use(requirePagePermission('transfers', 'VIEW'));
 
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid transfer ID format' });
+    return;
+  }
+  next();
+});
+
 async function getNextBranchTransferNumber(branchCode: string): Promise<string> {
   const bCode = (branchCode || 'PP').trim().toUpperCase();
   const tenantKey = isSecondaryBranch(bCode) ? 'SECONDARY' : 'PP';
@@ -230,17 +238,28 @@ router.post('/', requirePagePermission('transfers', 'EDIT'), async (req: Request
       return;
     }
 
-    if (!assertBranchActionPermission(req, res, 'transfers', 'DELETE', sourceBranchId)) return;
+    if (!assertBranchActionPermission(req, res, 'transfers', 'EDIT', sourceBranchId)) return;
 
     const [srcBranch, dstBranch] = await withTenant('PP', () =>
       Promise.all([
-        Branch.findById(sourceBranchId).select('_id name code').lean(),
+        Branch.findById(sourceBranchId).select('_id name code cashBalance bankBalance').lean(),
         Branch.findById(destinationBranchId).select('_id name code').lean()
       ])
     );
 
     if (!srcBranch || !dstBranch) {
       res.status(404).json({ success: false, message: 'Source or destination branch not found' });
+      return;
+    }
+
+    const srcAvailBal = accountType === 'BANK'
+      ? Number((srcBranch as any).bankBalance || 0)
+      : Number((srcBranch as any).cashBalance || 0);
+    if (transferAmt > srcAvailBal) {
+      res.status(400).json({
+        success: false,
+        message: `Insufficient source branch ${accountType === 'BANK' ? 'bank' : 'vault cash'} balance. Available: ₹${srcAvailBal.toLocaleString('en-IN')}, Requested: ₹${transferAmt.toLocaleString('en-IN')}.`
+      });
       return;
     }
 

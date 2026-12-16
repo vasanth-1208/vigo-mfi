@@ -86,6 +86,8 @@ export const Cashbook: React.FC = () => {
   const [detailSearch, setDetailSearch] = useState('');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState('ALL');
+  const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'ALL'>('AUTO');
+  const [denomBreakdownStaff, setDenomBreakdownStaff] = useState<string>('ALL');
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [partnerFormData, setPartnerFormData] = useState({
@@ -208,6 +210,19 @@ export const Cashbook: React.FC = () => {
     }
   });
 
+  const reviewDenomMutation = useMutation({
+    mutationFn: (payload: { branchId?: string; date: string; staffName: string; sessionNumber?: 1 | 2; action: 'APPROVE' | 'REJECT'; rejectionReason?: string }) =>
+      api.reviewStaffDenomination(payload),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      alert(vars.action === 'APPROVE' ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.` : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`);
+    },
+    onError: (err: any) => {
+      alert(err.message || 'Failed to review staff denomination');
+    }
+  });
+
   // Calculate live Vault Physical Cash & Bank
   const physicalCashCounted =
     (denomForm.notes500 * 500) +
@@ -219,16 +234,21 @@ export const Cashbook: React.FC = () => {
     denomForm.coins;
 
   const totalVaultCounted = physicalCashCounted + denomForm.sbAcc + denomForm.caAcc;
-  const currentSystemCash = !isLedgerPlaceholder
-    ? (ledgerData?.closingBalance ?? (denomData?.currentSystemBalance ?? 0))
-    : (denomData?.currentSystemBalance ?? 0);
+  const currentSystemCash = denomData?.currentSystemBalance !== undefined
+    ? Number(denomData.currentSystemBalance)
+    : (!isLedgerPlaceholder ? (ledgerData?.closingBalance ?? 0) : 0);
+  const fullLedgerClosingCash = Number(
+    denomData?.fullLedgerClosingBalance ??
+    (!isLedgerPlaceholder ? (ledgerData?.closingBalance ?? currentSystemCash) : currentSystemCash)
+  );
+  const postCloseVaultNet = Number(denomData?.postCloseVaultNet || 0);
   const variance = totalVaultCounted - currentSystemCash;
   const isTallied = Math.abs(variance) < 1;
 
   const isPastDenomDate = Boolean(selectedDate && selectedDate < getIstDateString());
   const canEditDenom = canEdit && !isPastDenomDate;
 
-  const handleSaveDenominations = (e?: React.FormEvent) => {
+  const handleSaveDenominations = (e?: React.FormEvent, recloseVault = false) => {
     if (e) e.preventDefault();
     if (isPastDenomDate) {
       alert('Denominations for yesterday and previous days cannot be altered.');
@@ -239,6 +259,7 @@ export const Cashbook: React.FC = () => {
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
+      ...(recloseVault ? { recloseVault: true } : {}),
       ...denomForm
     });
   };
@@ -804,7 +825,7 @@ export const Cashbook: React.FC = () => {
                 if (ledgerStaffFilter !== 'ALL') {
                   const cid = String(p.collectorId?._id || p.collectorId || '');
                   const gSid = String(p.groupId?.staffId || '');
-                  const cname = String(p.collectorId?.name || p.groupId?.staffName || '').trim().toLowerCase();
+                  const cname = String(p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || '').trim().toLowerCase();
                   if (cid !== ledgerStaffFilter && gSid !== ledgerStaffFilter && !selectedStaffNames.has(cname)) return false;
                 }
                 if (ledgerStatusFilter !== 'ALL') {
@@ -822,7 +843,7 @@ export const Cashbook: React.FC = () => {
                 const bName = (p.customerId?.name || '').toLowerCase();
                 const bPhone = (p.customerId?.phone || '').toLowerCase();
                 const gName = (p.groupId?.name || '').toLowerCase();
-                const staff = (p.collectorId?.name || '').toLowerCase();
+                const staff = (p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || '').toLowerCase();
                 return rNo.includes(q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q) || staff.includes(q);
               });
               const colSort = ledgerSorts.collections || null;
@@ -830,7 +851,7 @@ export const Cashbook: React.FC = () => {
                 receiptNumber: (p: any) => p.receiptNumber || '',
                 customerName: (p: any) => p.customerId?.name || '',
                 groupName: (p: any) => p.groupId?.name || '',
-                collectorName: (p: any) => p.collectorId?.name || 'Staff',
+                collectorName: (p: any) => p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff',
                 paymentMethod: (p: any) => p.paymentMethod || '',
                 amount: (p: any) => Number(p.amount || 0)
               });
@@ -873,7 +894,7 @@ export const Cashbook: React.FC = () => {
                                 <span className="font-semibold text-stone-800 dark:text-stone-200 block">{p.groupId?.name}</span>
                                 <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-400">{p.groupId?.collectionDay}</span>
                               </td>
-                              <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">{p.collectorId?.name || 'Staff'}</td>
+                              <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">{p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff'}</td>
                               <td className="px-4 py-3">
                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#edf5ef] dark:bg-[#173122] text-stone-800 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733]">
                                   {p.paymentMethod}
@@ -1525,7 +1546,19 @@ export const Cashbook: React.FC = () => {
 
                     {/* CA Acc */}
                     <tr className="hover:bg-[#edf5ef] transition">
-                      <td className="px-4 py-3 font-bold text-blue-900">CA Acc (Current Account Cash Balance)</td>
+                      <td className="px-4 py-3 font-bold text-blue-900">
+                        <div>CA Acc (Current Account Cash Balance)</div>
+                        {denomData?.liveBranchCaBalance !== undefined && (
+                          <div className="text-[10px] font-semibold text-blue-700 mt-0.5 flex items-center gap-1.5">
+                            <span>Live Branch CA: ₹{Number(denomData.liveBranchCaBalance || 0).toLocaleString('en-IN')}</span>
+                            {denomData?.caAutoSynced && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 font-black">
+                                Auto-Synced
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-center">
                         <input
                           type="number"
@@ -1584,13 +1617,62 @@ export const Cashbook: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#edf5ef] border border-[#cde0d3]">
-                    <span className="font-bold text-[#164b29]">System Ledger Cash Balance</span>
+                    <span className="font-bold text-[#164b29]">
+                      {postCloseVaultNet !== 0 && denomData?.collectionBreakdown?.vaultClosedAt
+                        ? 'System Balance (As of Vault Close)'
+                        : 'System Ledger Cash Balance'}
+                    </span>
                     {(isDenomLoading || isLedgerLoading) ? (
                       <span className="h-5 w-24 glass-skeleton rounded inline-block" />
                     ) : (
                       <strong className="font-black text-[#164b29] text-sm">₹{currentSystemCash.toLocaleString('en-IN')}</strong>
                     )}
                   </div>
+
+                  {denomData?.collectionBreakdown?.vaultClosedAt && postCloseVaultNet !== 0 && (
+                    <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-[11px] space-y-1">
+                      <div className="flex items-center justify-between font-bold">
+                        <span>After-Close Carried to Next Day</span>
+                        <span className="font-mono font-black">
+                          {postCloseVaultNet >= 0 ? '+' : '-'}₹{Math.abs(postCloseVaultNet).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-sky-800 font-mono">
+                        <span>Full Day Ledger (Incl. After-Close):</span>
+                        <span className="font-bold">₹{fullLedgerClosingCash.toLocaleString('en-IN')}</span>
+                      </div>
+                      <p className="text-[10px] text-sky-800 opacity-90">
+                        Collections/txns recorded after vault close are excluded from this closed tally and carried into tomorrow&apos;s opening balance &amp; handover.
+                      </p>
+                    </div>
+                  )}
+
+                  {denomData?.collectionBreakdown?.vaultClosedAt && (
+                    <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px]">
+                      <span className="font-bold">Vault Denomination Closed</span>
+                      <span className="font-mono font-black">
+                        {new Date(denomData.collectionBreakdown.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                        {denomData.collectionBreakdown.vaultClosedByName ? ` • ${denomData.collectionBreakdown.vaultClosedByName}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {Number(denomData?.collectionBreakdown?.afterAnyCloseTotal || 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDenomBreakdownFilter('AFTER_CLOSE');
+                        setDenomBreakdownStaff('ALL');
+                        document.getElementById('denom-collection-breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      <span>Collected After Close</span>
+                      <span className="font-mono font-black">
+                        ₹{Number(denomData.collectionBreakdown.afterAnyCloseTotal).toLocaleString('en-IN')} →
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Tally Status Banner */}
@@ -1640,73 +1722,358 @@ export const Cashbook: React.FC = () => {
                     Select a specific branch above to save &amp; certify denominations.
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleSaveDenominations}
-                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
-                    className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
-                  >
-                    {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveDenominations()}
+                      disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
+                      className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
+                    </button>
+                    {denomData?.collectionBreakdown?.vaultClosedAt && postCloseVaultNet !== 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveDenominations(undefined, true)}
+                        disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
+                        className="w-full py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-[11px] font-black transition cursor-pointer disabled:opacity-50"
+                      >
+                        Include After-Close &amp; Re-Close Vault Now
+                      </button>
+                    ) : (!denomData?.collectionBreakdown?.vaultClosedAt && totalVaultCounted > 0 && Math.abs(variance) >= 1) ? (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveDenominations(undefined, true)}
+                        disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
+                        className="w-full py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-[11px] font-black transition cursor-pointer disabled:opacity-50"
+                      >
+                        Close Vault Anyway (With Variance)
+                      </button>
+                    ) : null}
+                  </div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Staff Handovers & Post-Close Carry-Forward Overview */}
+          {/* Staff Handovers & Post-Close Carry-Forward Overview — 2 Separate Sessions */}
           {Object.keys(denomData?.staffExpectedCollections || {}).length > 0 && (
-            <div className="glass-card p-5 rounded-2xl space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-black text-stone-900 dark:text-stone-100">Staff Handovers &amp; Post-Close Collections ({selectedDate})</h3>
-                  <p className="text-[11px] text-stone-500 dark:text-stone-400">
-                    Shows each officer&apos;s handover due (including prior post-close carryover), approval status, and any collections recorded after today&apos;s close (queued for tomorrow&apos;s handover).
-                  </p>
+            <div className="glass-card p-5 rounded-2xl space-y-5">
+              <div>
+                <h3 className="text-sm font-black text-stone-900 dark:text-stone-100">Staff Handovers &amp; Post-Close Collections ({selectedDate})</h3>
+                <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                  Separate Session #1 (morning/first submission) and Session #2 (evening/post-S1 submission) handovers, approval status, and any after-close carryover.
+                </p>
+              </div>
+
+              {([1, 2] as const).map((sessNum) => (
+                <div key={`cashbook-sess-${sessNum}`} className="space-y-2.5 pt-3 border-t border-[#dcebe0] dark:border-[#244733] first:border-t-0 first:pt-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                      sessNum === 1 ? 'bg-[#1f6337] text-white' : 'bg-sky-700 text-white'
+                    }`}>
+                      Session #{sessNum}
+                    </span>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-stone-800 dark:text-stone-200">
+                      {sessNum === 1
+                        ? 'Session #1 Handovers (Morning / First Submission)'
+                        : 'Session #2 Handovers (Evening / After Session #1 Close)'}
+                    </h4>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {Object.entries(denomData?.staffExpectedCollections || {}).map(([normKey, info]: [string, any]) => {
+                      const saved = (denomData?.denomination?.staffDenominations || []).find(
+                        (s: any) =>
+                          String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey &&
+                          (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
+                      );
+                      const sessInfo = sessNum === 2 ? info.session2 : info.session1;
+                      const sessExpectedTotal = Number(sessInfo?.total ?? (sessNum === 1 ? info.total : 0) ?? 0);
+                      const sessCaTotal = Number(sessInfo?.caTotal || 0);
+                      const sessClosedAt = sessInfo?.closedAt || (sessNum === 1 ? info.s1ClosedAt : info.s2ClosedAt);
+
+                      return (
+                        <div key={`${normKey}-${sessNum}`} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-black text-stone-900 dark:text-stone-100 uppercase">{info.staffName} (S{sessNum})</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                              saved?.approvalStatus === 'APPROVED'
+                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                                : saved?.approvalStatus === 'REJECTED'
+                                ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
+                                : sessNum === 2 && !info.s1ClosedAt
+                                ? 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700'
+                                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                            }`}>
+                              {saved?.approvalStatus || (sessNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING')}
+                            </span>
+                          </div>
+                          <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
+                            <span>S{sessNum} Handover Due:</span>
+                            <strong className="text-stone-950 dark:text-white">₹{sessExpectedTotal.toLocaleString('en-IN')}</strong>
+                          </div>
+                          {sessCaTotal > 0 && (
+                            <div className="flex justify-between font-mono text-[10px] text-blue-800 dark:text-blue-300">
+                              <span>Incl. CA (Bank) Collections:</span>
+                              <strong className="font-black">₹{sessCaTotal.toLocaleString('en-IN')}</strong>
+                            </div>
+                          )}
+                          <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
+                            <span>Submitted Tally:</span>
+                            <strong className="text-emerald-800 dark:text-emerald-400">₹{Number(saved?.total || 0).toLocaleString('en-IN')}</strong>
+                          </div>
+                          {sessNum === 1 && Number(info.carriedForwardTotal || 0) > 0 && (
+                            <div className="px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-semibold">
+                              Includes Prior Post-Close: +₹{Number(info.carriedForwardTotal).toLocaleString('en-IN')}
+                            </div>
+                          )}
+                          {saved?.approvalStatus === 'APPROVED' && sessClosedAt && (
+                            <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-mono font-semibold">
+                              Closed at {new Date(saved.closedAt || sessClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
+                          {canEdit && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <button
+                                type="button"
+                                disabled={reviewDenomMutation.isPending}
+                                onClick={() =>
+                                  reviewDenomMutation.mutate({
+                                    branchId: selectedBranchId,
+                                    date: selectedDate,
+                                    staffName: saved.staffName || info.staffName,
+                                    sessionNumber: sessNum,
+                                    action: 'APPROVE'
+                                  })
+                                }
+                                className="flex-1 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
+                              >
+                                Approve S{sessNum}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewDenomMutation.isPending}
+                                onClick={() =>
+                                  reviewDenomMutation.mutate({
+                                    branchId: selectedBranchId,
+                                    date: selectedDate,
+                                    staffName: saved.staffName || info.staffName,
+                                    sessionNumber: sessNum,
+                                    action: 'REJECT',
+                                    rejectionReason: 'Rejected from Cashbook verification'
+                                  })
+                                }
+                                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          )}
+                          {sessNum === 2 && Number(info.postCloseNextDayTotal || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDenomBreakdownFilter('AFTER_CLOSE');
+                                setDenomBreakdownStaff(normKey);
+                                document.getElementById('denom-collection-breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }}
+                              className="w-full text-left px-2 py-1 rounded bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-mono text-[10px] font-bold transition cursor-pointer flex items-center justify-between"
+                              title="Click to inspect itemized post-close receipts below"
+                            >
+                              <span>After-Close (Next Day): ₹{Number(info.postCloseNextDayTotal).toLocaleString('en-IN')}</span>
+                              <span>View →</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {Object.entries(denomData?.staffExpectedCollections || {}).map(([normKey, info]: [string, any]) => {
-                  const saved = (denomData?.denomination?.staffDenominations || []).find(
-                    (s: any) => String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey
-                  );
-                  return (
-                    <div key={normKey} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-black text-stone-900 dark:text-stone-100 uppercase">{info.staffName}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                          saved?.approvalStatus === 'APPROVED'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                            : saved?.approvalStatus === 'REJECTED'
-                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
-                            : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
-                        }`}>
-                          {saved?.approvalStatus || 'PENDING'}
-                        </span>
-                      </div>
-                      <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
-                        <span>Handover Due:</span>
-                        <strong className="text-stone-950 dark:text-white">₹{Number(info.total || 0).toLocaleString('en-IN')}</strong>
-                      </div>
-                      <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
-                        <span>Submitted Tally:</span>
-                        <strong className="text-emerald-800 dark:text-emerald-400">₹{Number(saved?.total || 0).toLocaleString('en-IN')}</strong>
-                      </div>
-                      {Number(info.carriedForwardTotal || 0) > 0 && (
-                        <div className="px-2 py-1 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-900 dark:text-sky-200 font-mono text-[10px] font-semibold">
-                          Includes Prior Post-Close: +₹{Number(info.carriedForwardTotal).toLocaleString('en-IN')}
-                        </div>
-                      )}
-                      {Number(info.postCloseNextDayTotal || 0) > 0 && (
-                        <div className="px-2 py-1 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-mono text-[10px] font-bold">
-                          After-Close (Next Day Handover): ₹{Number(info.postCloseNextDayTotal).toLocaleString('en-IN')}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              ))}
             </div>
           )}
+
+          {/* Post-Close & Denomination Day Collection Register */}
+          {denomData?.collectionBreakdown && (denomData.collectionBreakdown.payments?.length > 0 || denomData.collectionBreakdown.vaultClosedAt) && (() => {
+            const cb = denomData.collectionBreakdown;
+            const allPays: any[] = cb.payments || [];
+            const afterPays = allPays.filter(p => p.isAfterAnyClose);
+            const beforePays = allPays.filter(p => !p.isAfterAnyClose);
+            const effectiveTab = denomBreakdownFilter === 'AUTO'
+              ? (afterPays.length > 0 ? 'AFTER_CLOSE' : 'ALL')
+              : denomBreakdownFilter;
+
+            const baseList = effectiveTab === 'AFTER_CLOSE'
+              ? afterPays
+              : effectiveTab === 'BEFORE_CLOSE'
+              ? beforePays
+              : allPays;
+
+            const filteredPays = denomBreakdownStaff === 'ALL'
+              ? baseList
+              : baseList.filter(p => p.staffKey === denomBreakdownStaff);
+
+            const filteredSum = filteredPays.reduce((s, p) => s + Number(p.amount || 0), 0);
+            const staffOptionsMap = new Map<string, string>();
+            for (const p of allPays) {
+              if (p.staffKey && !staffOptionsMap.has(p.staffKey)) {
+                staffOptionsMap.set(p.staffKey, p.staffName);
+              }
+            }
+
+            return (
+              <div id="denom-collection-breakdown" className="glass-card p-5 rounded-2xl space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-stone-900 dark:text-stone-100">
+                      Collected Money Register — After Close &amp; Denomination Audit ({selectedDate})
+                    </h3>
+                    <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                      View every collection recorded after staff handover close or branch vault denomination close, alongside pre-close settled receipts.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      value={denomBreakdownStaff}
+                      onChange={(e) => setDenomBreakdownStaff(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs font-bold text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600 cursor-pointer"
+                    >
+                      <option value="ALL">All Staff ({allPays.length})</option>
+                      {Array.from(staffOptionsMap.entries()).map(([k, name]) => (
+                        <option key={k} value={k}>{name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Filter Pills */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDenomBreakdownFilter('AFTER_CLOSE')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                      effectiveTab === 'AFTER_CLOSE'
+                        ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                        : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                    }`}
+                  >
+                    After Close: ₹{Number(cb.afterAnyCloseTotal || 0).toLocaleString('en-IN')} ({afterPays.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDenomBreakdownFilter('BEFORE_CLOSE')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                      effectiveTab === 'BEFORE_CLOSE'
+                        ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                        : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                    }`}
+                  >
+                    Before Close / Settled: ₹{Number(cb.beforeCloseTotal || 0).toLocaleString('en-IN')} ({beforePays.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDenomBreakdownFilter('ALL')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                      effectiveTab === 'ALL'
+                        ? 'bg-[#0c3122] text-emerald-300 border-emerald-800/50 shadow-xs'
+                        : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#f5faf6]'
+                    }`}
+                  >
+                    All Day Collections: ₹{Number(cb.totalDayCollected || 0).toLocaleString('en-IN')} ({allPays.length})
+                  </button>
+                  <span className="ml-auto text-xs font-black font-mono text-stone-800 dark:text-stone-200">
+                    Showing: ₹{filteredSum.toLocaleString('en-IN')} ({filteredPays.length} receipt{filteredPays.length === 1 ? '' : 's'})
+                  </span>
+                </div>
+
+                {filteredPays.length === 0 ? (
+                  <div className="p-6 text-center rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs font-semibold text-stone-500">
+                    {effectiveTab === 'AFTER_CLOSE'
+                      ? 'No collections were recorded after staff/vault denomination close on this date.'
+                      : 'No collections found matching the selected filter.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto max-h-[380px] overflow-y-auto rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="sticky top-0 bg-emerald-50/90 dark:bg-[#0d2219] text-stone-800 dark:text-stone-200 uppercase text-[10px] font-black tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                        <tr>
+                          <th className="py-2.5 px-3">Time</th>
+                          <th className="py-2.5 px-3">Receipt #</th>
+                          <th className="py-2.5 px-3">Customer</th>
+                          <th className="py-2.5 px-3">Group</th>
+                          <th className="py-2.5 px-3">Collector</th>
+                          <th className="py-2.5 px-3">Mode</th>
+                          <th className="py-2.5 px-3">Denomination Status</th>
+                          <th className="py-2.5 px-3 text-right">Amount (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#e4efe8] dark:divide-[#1f3b2c] bg-white dark:bg-[#15281e]">
+                        {filteredPays.map((p: any) => (
+                          <tr key={p.id} className={p.isAfterAnyClose ? 'bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50/80 transition' : 'hover:bg-[#f5faf6] dark:hover:bg-[#1a3326] transition'}>
+                            <td className="py-2 px-3 font-mono text-stone-600 dark:text-stone-300 whitespace-nowrap">
+                              {p.recordedAt ? new Date(p.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '—'}
+                            </td>
+                            <td className="py-2 px-3 font-mono font-bold text-stone-900 dark:text-stone-100 whitespace-nowrap">
+                              {p.receiptNumber || '—'}
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="font-bold text-stone-900 dark:text-stone-100">{p.customerName}</div>
+                              <div className="text-[10px] text-stone-500 font-mono">
+                                {p.customerPhone ? `${p.customerPhone} • ` : ''}{formatShortLoanNumber(p.loanNumber || '')}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-stone-700 dark:text-stone-300">{p.groupName}</td>
+                            <td className="py-2 px-3 text-stone-700 dark:text-stone-300 font-medium">{p.staffName}</td>
+                            <td className="py-2 px-3">
+                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                p.paymentMethod === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
+                              }`}>
+                                {p.paymentMethod}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="flex flex-wrap gap-1">
+                                {p.sessionTag && (
+                                  <span className={`text-[10px] font-black px-1.5 py-0.5 rounded border ${
+                                    p.sessionTag === 'SESSION_2'
+                                      ? 'bg-sky-50 text-sky-900 border-sky-200'
+                                      : p.sessionTag === 'POST_CLOSE'
+                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                      : 'bg-stone-100 text-stone-700 border-stone-200'
+                                  }`}>
+                                    {p.sessionTag === 'SESSION_2' ? 'Session #2' : p.sessionTag === 'POST_CLOSE' ? 'After Close' : 'Session #1'}
+                                  </span>
+                                )}
+                                {p.afterStaffClose && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                    After Staff Close ({p.staffClosedAt ? new Date(p.staffClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''})
+                                  </span>
+                                )}
+                                {p.afterVaultClose && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
+                                    After Vault Close ({p.vaultClosedAt ? new Date(p.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''})
+                                  </span>
+                                )}
+                                {!p.isAfterAnyClose && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                    In Denomination
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 text-right font-black font-mono text-stone-950 dark:text-white">
+                              ₹{Number(p.amount || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1718,7 +2085,7 @@ export const Cashbook: React.FC = () => {
 
       {/* Partner Cash Flow / Capital Adjustment Modal */}
       {isEntryModalOpen && (
-        <div className="fixed inset-0 bg-stone-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-stone-900/60 flex items-center justify-center p-4 z-50">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-[#cde0d3] dark:border-[#244733] space-y-5 animate-in fade-in duration-200">
             <div className="flex items-center justify-between border-b border-[#dcebe0] dark:border-[#244733] pb-3">
               <div className="flex items-center gap-2.5">

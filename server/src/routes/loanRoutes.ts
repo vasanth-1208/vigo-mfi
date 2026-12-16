@@ -11,7 +11,7 @@ import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
 import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
-import { recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
+import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { getNextReceiptNumber } from '../services/receiptService';
@@ -25,6 +25,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { Enquiry } from '../models/Enquiry';
+import { AuditLog } from '../models/AuditLog';
 import { LoanTier } from '../models/LoanTier';
 import { Counter } from '../models/Counter';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
@@ -60,6 +61,14 @@ async function buildUniqueLoanNumber(
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid loan ID format' });
+    return;
+  }
+  next();
+});
 
 const OVERDUE_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 const overdueSyncLastRun = new Map<string, number>();
@@ -271,7 +280,7 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
       }
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -345,7 +354,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       payments
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -390,7 +399,7 @@ router.post('/calculate', async (req: Request, res: Response) => {
 
     res.json({ success: true, calculation: result });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -411,7 +420,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
     }
     const group: any = locatedGroup.doc;
     const branchId = group.branchId;
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', branchId)) return;
 
     const loan = await withTenant(locatedGroup.tenant, async () => {
       const customer = await Customer.findById(customerId);
@@ -510,7 +519,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
     await invalidateDashboardCache(loan.branchId);
     res.status(201).json({ success: true, loan });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -571,7 +580,7 @@ router.put('/:id/assign-staff', requirePagePermission('loans', 'EDIT'), async (r
       message: `Loan successfully transferred to ${targetStaffName} (${isTemporary ? 'One-Time Temporary' : 'Until Changed'})`
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -661,7 +670,7 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
       message: `${totalModified} loan(s) successfully transferred to ${targetStaffName} (${isTemporary ? 'One-Time Temporary' : 'Until Changed'})`
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -878,7 +887,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
     await invalidateLedgerCache(loan.branchId, loan.disbursedDate || loan.createdAt);
     res.json({ success: true, loan: updatedLoan, message: 'Loan account updated successfully' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -895,13 +904,25 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
 
     await withTenant(located.tenant, async () => {
       const { CashTransaction } = await import('../models/CashTransaction');
-      const linkedPayments = await Payment.find({ loanId: loan._id }).select('_id paymentDate').lean();
+      const { Expense } = await import('../models/Expense');
+      const linkedPayments = await Payment.find({ loanId: loan._id }).select('_id receiptNumber paymentDate amount paymentMethod currentAccountId referenceNo').lean();
       const paymentIds = linkedPayments.map((p: any) => p._id);
-      const relatedEntityIds = [loan._id, ...paymentIds];
+      const receiptNumbers = linkedPayments.map((p: any) => p.receiptNumber).filter(Boolean);
+      const linkedDiscountExpenses = receiptNumbers.length > 0
+        ? await Expense.find({
+            branchId: loan.branchId,
+            billRef: { $in: receiptNumbers },
+            category: { $in: ['INTEREST_DISCOUNT', 'INTEREST DISCOUNT'] }
+          }).lean()
+        : [];
+      const discountExpenseIds = linkedDiscountExpenses.map((e: any) => e._id);
+      const relatedEntityIds = [loan._id, ...paymentIds, ...discountExpenseIds];
 
       const linkedCashTxs = await CashTransaction.find({ relatedEntityId: { $in: relatedEntityIds } }).lean();
       let cashDelta = 0;
       let bankDelta = 0;
+      let savRefundBankAmt = 0;
+      let discExpBankAmt = 0;
       let minAffectedDate: Date | null = loan.disbursedDate || loan.createdAt || null;
 
       for (const tx of linkedCashTxs) {
@@ -909,6 +930,22 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
         const rev = tx.type === 'CREDIT' ? -amt : amt;
         if (tx.accountType === 'BANK') bankDelta += rev;
         else cashDelta += rev;
+        if (
+          tx.relatedEntityType === 'SETTLEMENT' &&
+          tx.type === 'DEBIT' &&
+          tx.accountType === 'BANK' &&
+          /^SAVINGS RETURN REFUND/i.test(String(tx.category || ''))
+        ) {
+          savRefundBankAmt += amt;
+        }
+        if (
+          tx.relatedEntityType === 'EXPENSE' &&
+          tx.type === 'DEBIT' &&
+          tx.accountType === 'BANK' &&
+          discountExpenseIds.some((id: any) => String(id) === String(tx.relatedEntityId))
+        ) {
+          discExpBankAmt += amt;
+        }
         if (tx.transactionDate && (!minAffectedDate || new Date(tx.transactionDate) < new Date(minAffectedDate))) {
           minAffectedDate = tx.transactionDate;
         }
@@ -919,11 +956,43 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
           Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
         );
       }
+      for (const lp of linkedPayments as any[]) {
+        if (lp.paymentMethod === 'BANK_TRANSFER' && Number(lp.amount) > 0) {
+          await adjustBranchCurrentAccountBalance(loan.branchId, {
+            currentAccountId: lp.currentAccountId,
+            referenceNo: lp.referenceNo,
+            delta: -Number(lp.amount),
+            fallbackSingleCa: true
+          });
+        }
+      }
+      if (discExpBankAmt > 0) {
+        const settlePay = (linkedPayments as any[]).find((lp: any) => lp.paymentMethod === 'BANK_TRANSFER' && lp.currentAccountId);
+        if (settlePay) {
+          await adjustBranchCurrentAccountBalance(loan.branchId, {
+            currentAccountId: settlePay.currentAccountId,
+            referenceNo: settlePay.referenceNo,
+            delta: discExpBankAmt,
+            fallbackSingleCa: true
+          });
+        }
+      }
+      if (savRefundBankAmt > 0 && String(loan.savingsReturnMethod || '').toUpperCase() === 'BANK_TRANSFER') {
+        const fallbackCaId =
+          loan.savingsReturnCurrentAccountId ||
+          (linkedPayments as any[]).find((lp: any) => lp.paymentMethod === 'BANK_TRANSFER' && lp.currentAccountId)?.currentAccountId;
+        await adjustBranchCurrentAccountBalance(loan.branchId, {
+          currentAccountId: fallbackCaId,
+          delta: savRefundBankAmt,
+          fallbackSingleCa: true
+        });
+      }
 
       await Promise.all([
         Installment.deleteMany({ loanId: loan._id }),
         Payment.deleteMany({ loanId: loan._id }),
         FollowUp.deleteMany({ loanId: loan._id }),
+        ...(discountExpenseIds.length > 0 ? [Expense.deleteMany({ _id: { $in: discountExpenseIds } })] : []),
         CashTransaction.deleteMany({ relatedEntityId: { $in: relatedEntityIds } })
       ]);
 
@@ -959,7 +1028,7 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
 
     res.json({ success: true, message: `Loan account ${loan.loanNumber} deleted successfully` });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1033,12 +1102,12 @@ router.post('/:id/verify', requirePagePermission('loans', 'EDIT'), async (req: R
       message: 'Field verification submitted successfully. Ready for Manager approval.' 
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
-// Approve Loan (Requires DELETE permission)
-router.post('/:id/approve', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+// Approve Loan (Requires EDIT permission)
+router.post('/:id/approve', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { remarks } = req.body;
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id));
@@ -1047,11 +1116,14 @@ router.post('/:id/approve', requirePagePermission('loans', 'DELETE'), async (req
       return;
     }
     const loan: any = located.doc;
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', loan.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', loan.branchId)) return;
 
-    const approvable = ['SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'DRAFT'];
-    if (!approvable.includes(loan.status)) {
-      res.status(400).json({ success: false, message: `Cannot approve loan in ${loan.status} status` });
+    if (loan.status !== 'VERIFIED') {
+      const msg =
+        loan.status === 'SUBMITTED' || loan.status === 'PENDING_VERIFICATION' || loan.status === 'DRAFT'
+          ? 'Please complete Field KYC Verification before approving this loan application'
+          : `Cannot approve loan in ${loan.status} status`;
+      res.status(400).json({ success: false, message: msg });
       return;
     }
 
@@ -1070,12 +1142,12 @@ router.post('/:id/approve', requirePagePermission('loans', 'DELETE'), async (req
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan successfully approved' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
-// Reject Loan (Requires DELETE permission)
-router.post('/:id/reject', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+// Reject Loan (Requires EDIT permission)
+router.post('/:id/reject', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { remarks } = req.body;
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id));
@@ -1084,7 +1156,7 @@ router.post('/:id/reject', requirePagePermission('loans', 'DELETE'), async (req:
       return;
     }
     const loan: any = located.doc;
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', loan.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', loan.branchId)) return;
 
     const rejectable = ['DRAFT', 'SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'APPROVED'];
     if (!rejectable.includes(loan.status)) {
@@ -1104,13 +1176,13 @@ router.post('/:id/reject', requirePagePermission('loans', 'DELETE'), async (req:
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan rejected' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
 
-// Disburse Loan (Requires DELETE permission)
-router.post('/:id/disburse', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+// Disburse Loan (Requires EDIT permission)
+router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { disbursementDate = getIstTodayNoonUtc() } = req.body;
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id).populate('groupId'));
@@ -1119,10 +1191,21 @@ router.post('/:id/disburse', requirePagePermission('loans', 'DELETE'), async (re
       return;
     }
     const loan: any = located.doc;
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', loan.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', loan.branchId)) return;
 
     if (loan.status !== 'APPROVED') {
       res.status(400).json({ success: false, message: 'Only APPROVED loans can be disbursed' });
+      return;
+    }
+
+    const branchForDisb = await withTenant('PP', () => Branch.findById(loan.branchId).select('cashBalance name code').lean());
+    const availableVaultCash = Number((branchForDisb as any)?.cashBalance || 0);
+    const netCashRequired = Math.max(0, Number(loan.principal || 0) - Number(loan.docCharges || 0));
+    if (netCashRequired > availableVaultCash) {
+      res.status(400).json({
+        success: false,
+        message: `Insufficient branch vault cash balance. Available: ₹${availableVaultCash.toLocaleString('en-IN')}, Net Disbursement Required: ₹${netCashRequired.toLocaleString('en-IN')}.`
+      });
       return;
     }
 
@@ -1141,6 +1224,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'DELETE'), async (re
         monthlyWeekOrdinal: loan.monthlyWeekOrdinal,
         monthlyWeekday: loan.monthlyWeekday,
         startDate: new Date(disbursementDate),
+        firstInstallmentDate: loan.firstInstallmentDate || null,
         collectionDay: loan.collectionDay || group?.collectionDay || 'MONDAY'
       });
 
@@ -1217,7 +1301,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'DELETE'), async (re
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan successfully disbursed with installment schedule created' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1242,14 +1326,14 @@ router.get('/:id/settlement-quote', async (req: Request, res: Response) => {
     const quote = calculateEarlySettlement(loan, isNaN(settleDate.getTime()) ? new Date() : settleDate);
     res.json({ success: true, quote });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
-// Execute early settlement (Requires DELETE permission)
-router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req: Request, res: Response) => {
+// Execute early settlement (Requires EDIT permission)
+router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { paymentMethod = 'CASH', referenceNo = '', remarks = '', discountAmount = 0, deductSavings = false, settlementAmount, settlementDate } = req.body;
+    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, deductSavings = false, returnSavings = true, settlementAmount, settlementDate } = req.body;
     let loan = await Loan.findById(req.params.id).populate('groupId');
     if (!loan) {
       const currentStore = tenantContext.getStore();
@@ -1262,7 +1346,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       return;
     }
 
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', loan.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', loan.branchId)) return;
 
     if (loan.status !== 'ACTIVE' && !isOverdueLoanStatus(loan.status)) {
       res.status(400).json({ success: false, message: 'Loan is not in active or overdue status' });
@@ -1272,9 +1356,32 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
     const paymentDate = settlementDate ? new Date(settlementDate) : getIstTodayNoonUtc();
     const quote = calculateEarlySettlement(loan, paymentDate);
     const totalRemaining = quote.outstandingTotal;
+    if (discountAmount !== undefined && discountAmount !== null && String(discountAmount).trim() !== '') {
+      const rawDiscount = parseFloat(String(discountAmount));
+      if (!Number.isFinite(rawDiscount) || rawDiscount < 0) {
+        res.status(400).json({ success: false, message: 'Discount amount cannot be negative.' });
+        return;
+      }
+      if (rawDiscount > totalRemaining) {
+        res.status(400).json({
+          success: false,
+          message: `Discount amount (₹${rawDiscount.toLocaleString('en-IN')}) cannot exceed remaining loan balance (₹${totalRemaining.toLocaleString('en-IN')}).`
+        });
+        return;
+      }
+    }
     const discount = Math.max(0, parseFloat(String(discountAmount)) || 0);
-    const isDeductSavings = deductSavings === true || deductSavings === 'true';
-    const savingsAmount = Number(loan.savingsAmount) || 0;
+    const loanBranchId = String((loan.branchId as any)?._id || loan.branchId || '');
+    const rawSavingsAmount = Number(loan.savingsAmount) || 0;
+    const hasAllocSavings = await withTenant(loanBranchId, async () =>
+      Boolean(await Installment.exists({ loanId: loan._id, allocatedSavings: { $gt: 0 } }))
+    );
+    const isSavingsCollected =
+      rawSavingsAmount > 0 &&
+      (Number(loan.totalPayable || 0) > (Number(loan.principal || 0) + Number(loan.interestAmount || 0)) || hasAllocSavings);
+    const savingsAmount = isSavingsCollected ? rawSavingsAmount : 0;
+    const isDeductSavings = isSavingsCollected && (deductSavings === true || deductSavings === 'true');
+    const shouldReturnSavings = isSavingsCollected && !isDeductSavings && returnSavings !== false && returnSavings !== 'false';
 
     let calculatedPayoff = Math.max(0, totalRemaining - discount);
     if (isDeductSavings) {
@@ -1287,7 +1394,6 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
     const settleAmt = parsedSettleAmt;
     // Collect full contractual balance (never reduce interest on loan/installments); record discount separately as an Expense
     const fullCollectionAmt = Math.min(totalRemaining, settleAmt + discount);
-    const loanBranchId = String((loan.branchId as any)?._id || loan.branchId || '');
     const accountType: 'CASH' | 'BANK' = (paymentMethod === 'UPI' || paymentMethod === 'BANK_TRANSFER') ? 'BANK' : 'CASH';
 
     const { payment, discountExpense } = await withTenant(loanBranchId, async () => {
@@ -1364,8 +1470,9 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
             paymentDate,
             amount: fullCollectionAmt,
             paymentMethod,
+            currentAccountId: currentAccountId || null,
             referenceNo,
-            remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : 'Refunded in cash'})). ${remarks}`.trim(),
+            remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : shouldReturnSavings ? 'Refunded in cash' : 'Held for later return'})). ${remarks}`.trim(),
             allocations,
             waivedInstallments
           });
@@ -1391,6 +1498,25 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
       loan!.outstandingTotal = 0;
       loan!.earlySettlementDiscount = discount;
       loan!.closedDate = paymentDate;
+      if (savingsAmount > 0) {
+        if (isDeductSavings) {
+          loan!.savingsReturned = true;
+          loan!.savingsReturnedDate = paymentDate;
+          loan!.savingsReturnMethod = 'OFFSET';
+          loan!.savingsReturnCurrentAccountId = null;
+        } else if (shouldReturnSavings) {
+          loan!.savingsReturned = true;
+          loan!.savingsReturnedDate = paymentDate;
+          loan!.savingsReturnMethod = paymentMethod;
+          loan!.savingsReturnCurrentAccountId =
+            paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+        } else {
+          loan!.savingsReturned = false;
+          loan!.savingsReturnedDate = null;
+          loan!.savingsReturnMethod = '';
+          loan!.savingsReturnCurrentAccountId = null;
+        }
+      }
       await loan!.save();
 
       await FollowUp.updateMany(
@@ -1429,6 +1555,14 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
           description: `Settlement receipt ${createdPayment.receiptNumber}. Contractual Bal ₹${totalRemaining}${discount > 0 ? `, Discount ₹${discount} debited to Expenses` : ''}`,
           createdById: req.user?.id
         });
+        if (paymentMethod === 'BANK_TRANSFER') {
+          await adjustBranchCurrentAccountBalance(loan!.branchId, {
+            currentAccountId,
+            referenceNo,
+            delta: fullCollectionAmt,
+            fallbackSingleCa: true
+          });
+        }
       }
 
       // Auto-create an APPROVED Interest Discount Expense + Cashbook DEBIT when discount > 0
@@ -1466,10 +1600,18 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
           description: expenseDescription,
           createdById: req.user?.id
         });
+        if (paymentMethod === 'BANK_TRANSFER') {
+          await adjustBranchCurrentAccountBalance(loan!.branchId, {
+            currentAccountId,
+            referenceNo,
+            delta: -discount,
+            fallbackSingleCa: true
+          });
+        }
       }
 
-      // If savings is returned separately in cash (not deducted from settlement payoff), record cashbook outflow
-      if (!isDeductSavings && savingsAmount > 0) {
+      // If savings is returned separately in cash (not deducted from settlement payoff and not held for later), record cashbook outflow
+      if (shouldReturnSavings && savingsAmount > 0) {
         await recordSavingsReturnRefundOnClosure({
           branchId: loan!.branchId,
           loanId: loan!._id,
@@ -1478,6 +1620,9 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
           savingsAmount,
           transactionDate: paymentDate,
           accountType,
+          paymentMethod,
+          currentAccountId,
+          referenceNo,
           createdById: req.user?.id
         });
       }
@@ -1498,11 +1643,121 @@ router.post('/:id/settle', requirePagePermission('loans', 'DELETE'), async (req:
         discountAmount: discount,
         settlementAmount: settleAmt,
         fullCollectionAmount: fullCollectionAmt,
-        isDeductSavings
+        isDeductSavings,
+        returnSavings: shouldReturnSavings
       }
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+// POST /api/loans/:id/return-savings - Return held customer savings for a closed/settled loan
+router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', returnDate, remarks = '' } = req.body;
+    const located = await findTenantForId<any>(() => Loan.findById(req.params.id).populate('groupId'));
+    if (!located) {
+      res.status(404).json({ success: false, message: 'Loan not found' });
+      return;
+    }
+    const loan = located.doc;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', loan.branchId)) return;
+
+    if (loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
+      res.status(400).json({ success: false, message: 'Savings can only be returned on CLOSED or SETTLED loans.' });
+      return;
+    }
+    if (loan.savingsReturned !== false) {
+      res.status(400).json({ success: false, message: 'Savings for this loan have already been returned or offset.' });
+      return;
+    }
+    const savingsAmt = Number(loan.savingsAmount) || 0;
+    if (savingsAmt <= 0) {
+      res.status(400).json({ success: false, message: 'No savings amount exists on this loan.' });
+      return;
+    }
+
+    let txDate = getIstTodayNoonUtc();
+    if (returnDate) {
+      const parsed = new Date(String(returnDate).includes('T') ? returnDate : `${returnDate}T12:00:00.000Z`);
+      if (!isNaN(parsed.getTime())) txDate = parsed;
+    }
+    const cleanMethod = String(paymentMethod || 'CASH').toUpperCase();
+    const accountType: 'CASH' | 'BANK' = (cleanMethod === 'UPI' || cleanMethod === 'BANK_TRANSFER') ? 'BANK' : 'CASH';
+
+    const refundedAmount = await withTenant(located.tenant, async () => {
+      const paidInstsForSav = await Installment.find({ loanId: loan._id, status: { $ne: 'WAIVED' } })
+        .select('paidAmount allocatedPrincipal allocatedInterest allocatedSavings')
+        .lean();
+      let collectedSavings = 0;
+      let hasAllocSav = false;
+      for (const si of paidInstsForSav as any[]) {
+        const aS = Number(si.allocatedSavings) || 0;
+        if (aS > 0) hasAllocSav = true;
+        const nonSav = (Number(si.allocatedPrincipal) || 0) + (Number(si.allocatedInterest) || 0);
+        collectedSavings += Math.min(aS, Math.max(0, (Number(si.paidAmount) || 0) - nonSav));
+      }
+      const isSavingsCollected =
+        Number(loan.totalPayable || 0) > (Number(loan.principal || 0) + Number(loan.interestAmount || 0)) ||
+        hasAllocSav;
+      const refundAmt = hasAllocSav ? Math.min(savingsAmt, collectedSavings) : savingsAmt;
+      if (!isSavingsCollected || refundAmt <= 0) {
+        const err: any = new Error('No collected savings available to return on this loan.');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const grpName = ((loan.groupId as any)?.name || loan.groupName || 'GROUP');
+      const recorded = await recordSavingsReturnRefundOnClosure({
+        branchId: loan.branchId,
+        loanId: loan._id,
+        loanNumber: loan.loanNumber,
+        groupName: grpName,
+        savingsAmount: refundAmt,
+        transactionDate: txDate,
+        accountType,
+        paymentMethod: cleanMethod,
+        currentAccountId,
+        referenceNo,
+        remarks,
+        createdById: req.user?.id
+      });
+      if (!recorded) {
+        throw new Error('Savings return refund is already recorded in cashbook for this loan.');
+      }
+
+      loan.savingsReturned = true;
+      loan.savingsReturnedDate = txDate;
+      loan.savingsReturnMethod = cleanMethod;
+      loan.savingsReturnCurrentAccountId = cleanMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+      loan.savingsReturnRemarks = String(remarks || '').trim();
+      loan.savingsReturnedBy = req.user?.id || null;
+      await loan.save();
+
+      await AuditLog.create({
+        branchId: loan.branchId,
+        action: 'RETURN_SAVINGS',
+        entityType: 'Loan',
+        entityId: loan._id,
+        performedBy: req.user?.id,
+        performedByName: (req.user as any)?.name || (req.user as any)?.username || 'Manager',
+        details: `Returned ₹${refundAmt} savings for loan ${loan.loanNumber} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`
+      }).catch(() => {});
+
+      await invalidateLedgerCache(loan.branchId, txDate);
+      invalidateDashboardCache(loan.branchId);
+      return refundAmt;
+    });
+
+    res.json({
+      success: true,
+      message: `Savings of ₹${refundedAmount.toLocaleString('en-IN')} returned successfully.`,
+      refundedAmount,
+      loan
+    });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1531,6 +1786,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       month = '',
       collectionDay = 'MONDAY',
       loanDate = getIstTodayNoonUtc(),
+      firstInstallmentDate,
       selectedPresetCode,
       productType: incomingProductType,
       groupId,
@@ -1579,7 +1835,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       res.status(400).json({ success: false, message: 'Branch ID is required.' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'loans', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', branchId)) return;
 
     const branchDoc = await withTenant('PP', () => Branch.findById(branchId).lean());
     const bCode = (branchDoc?.code || 'PP').trim().toUpperCase();
@@ -1595,20 +1851,22 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         if (customCustomerId) {
           customer = await Customer.findOne({ customerId: customCustomerId, branchId });
         }
-        if (!customer && customerPhone) {
+        const normCustPhoneDigits = String(customerPhone || '').replace(/\D/g, '');
+        if (!customer && normCustPhoneDigits.length >= 10) {
+          const phoneTailRegex = new RegExp(normCustPhoneDigits.slice(-10).split('').join('\\D*') + '$');
+          customer = await Customer.findOne({ phone: phoneTailRegex, branchId });
+        } else if (!customer && customerPhone) {
           customer = await Customer.findOne({ phone: customerPhone, branchId });
         }
-        if (!customer && aadharNumber && String(aadharNumber).trim().length >= 4) {
-          customer = await Customer.findOne({ aadharNumber: String(aadharNumber).trim(), branchId });
+        const normAadhaar = String(aadharNumber || '').replace(/[\s-]/g, '').trim();
+        if (!customer && normAadhaar.length >= 4) {
+          const flexAadhaarRx = new RegExp('^' + normAadhaar.split('').map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]*') + '$', 'i');
+          customer = await Customer.findOne({ aadharNumber: flexAadhaarRx, branchId });
         }
-        if (!customer && voterIdNumber && String(voterIdNumber).trim().length >= 3) {
-          customer = await Customer.findOne({ voterIdNumber: String(voterIdNumber).trim().toUpperCase(), branchId });
-        }
-        if (!customer && smartCardNumber && String(smartCardNumber).trim().length >= 3) {
-          customer = await Customer.findOne({ smartCardNumber: String(smartCardNumber).trim().toUpperCase(), branchId });
-        }
-        if (!customer && panNumber && String(panNumber).trim().length >= 5) {
-          customer = await Customer.findOne({ panNumber: String(panNumber).trim().toUpperCase(), branchId });
+        const normSmart = String(smartCardNumber || '').replace(/[\s-]/g, '').trim().toUpperCase();
+        if (!customer && normSmart.length >= 3) {
+          const flexSmartRx = new RegExp('^' + normSmart.split('').map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]*') + '$', 'i');
+          customer = await Customer.findOne({ smartCardNumber: flexSmartRx, branchId });
         }
       }
 
@@ -1725,13 +1983,15 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
           : null;
 
       if (!splitSchedule || splitSchedule.length === 0) {
-        const preset: any = matchedTierByCode || await LoanTier.findOne({
-          principal: principalNum,
-          tenureWeeks: tenureNum,
-          frequency: frequency || 'WEEKLY',
-          ...(interestNum > 0 ? { interestAmount: interestNum } : {}),
-          isActive: true
-        }).lean();
+        const preset: any = matchedTierByCode || (presetCandidate !== 'CUSTOM'
+          ? await LoanTier.findOne({
+              principal: principalNum,
+              tenureWeeks: tenureNum,
+              frequency: frequency || 'WEEKLY',
+              ...(interestNum > 0 ? { interestAmount: interestNum } : {}),
+              isActive: true
+            }).lean()
+          : null);
         if (preset && preset.schedule && preset.schedule.length > 0) {
           splitSchedule = preset.schedule;
         } else {
@@ -1766,6 +2026,17 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
           err.statusCode = 400;
           throw err;
         }
+        for (const r of splitSchedule) {
+          const rp = Number(r?.principal || 0);
+          const ri = Number(r?.interest || 0);
+          const rs = Number(r?.savings || 0);
+          const rt = Number(r?.total || 0);
+          if (!Number.isFinite(rp) || !Number.isFinite(ri) || !Number.isFinite(rs) || !Number.isFinite(rt) || rp < 0 || ri < 0 || rs < 0 || rt < 0) {
+            const err: any = new Error('Installment schedule rows cannot have negative or invalid amounts.');
+            err.statusCode = 400;
+            throw err;
+          }
+        }
         const splitP = splitSchedule.reduce((s, r) => s + (Number(r.principal) || 0), 0);
         const splitI = splitSchedule.reduce((s, r) => s + (Number(r.interest) || 0), 0);
         const splitS = splitSchedule.reduce((s, r) => s + (Number(r.savings) || 0), 0);
@@ -1794,7 +2065,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         resolvedProductType = matchedTierByCode.code;
       } else if (presetCandidate && presetCandidate !== 'CUSTOM') {
         resolvedProductType = presetCandidate;
-      } else {
+      } else if (presetCandidate !== 'CUSTOM') {
         const matchedTier = await LoanTier.findOne({
           principal: principalNum,
           tenureWeeks: tenureNum,
@@ -1805,8 +2076,34 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         resolvedProductType = matchedTier ? matchedTier.code : 'CUSTOM';
       }
 
+      const parsedFirstInstallmentDate =
+        firstInstallmentDate && /^\d{4}-\d{2}-\d{2}$/.test(String(firstInstallmentDate).trim())
+          ? new Date(`${String(firstInstallmentDate).trim()}T12:00:00.000Z`)
+          : (firstInstallmentDate ? new Date(firstInstallmentDate) : null);
+      if (parsedFirstInstallmentDate && !isNaN(parsedFirstInstallmentDate.getTime())) {
+        const loanDateKey = new Date(loanDate).toISOString().split('T')[0];
+        const firstDueKey = parsedFirstInstallmentDate.toISOString().split('T')[0];
+        if (firstDueKey < loanDateKey) {
+          const err: any = new Error('First installment date cannot be earlier than Loan Date.');
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
       const allowedCreateStatuses = ['ACTIVE', 'APPROVED', 'DRAFT', 'SUBMITTED'];
       const effectiveStatus = allowedCreateStatuses.includes(status) ? status : 'ACTIVE';
+
+      if (effectiveStatus === 'ACTIVE') {
+        const availableVaultCash = Number((branchDoc as any)?.cashBalance || 0);
+        const netCashRequired = Math.max(0, principalNum - docChargeNum);
+        if (netCashRequired > availableVaultCash) {
+          const err: any = new Error(
+            `Insufficient branch vault cash balance. Available: ₹${availableVaultCash.toLocaleString('en-IN')}, Net Disbursement Required: ₹${netCashRequired.toLocaleString('en-IN')}.`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+      }
 
       const newLoan = await Loan.create({
         loanNumber: finalLoanNumber,
@@ -1833,6 +2130,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         month: month || new Date(loanDate).toLocaleString('default', { month: 'long' }),
         collectionDay: collectionDay || group.collectionDay,
         loanDate: new Date(loanDate),
+        firstInstallmentDate: parsedFirstInstallmentDate && !isNaN(parsedFirstInstallmentDate.getTime()) ? parsedFirstInstallmentDate : null,
         groupNo: String(group.groupCode),
         area: area.trim(),
         groupName: group.name,
@@ -1870,7 +2168,8 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
             monthlyScheduleType,
             monthlyDayOfMonth ? parseInt(String(monthlyDayOfMonth)) : undefined,
             monthlyWeekOrdinal ? parseInt(String(monthlyWeekOrdinal)) : undefined,
-            monthlyWeekday
+            monthlyWeekday,
+            parsedFirstInstallmentDate
           );
 
           await Installment.create({
@@ -1950,7 +2249,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       message: `Formal Loan ${createResult.finalLoanNumber} created successfully${createResult.newLoan.status === 'ACTIVE' ? ` with ${createResult.scheduleCount} installment schedules.` : '.'}`
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 

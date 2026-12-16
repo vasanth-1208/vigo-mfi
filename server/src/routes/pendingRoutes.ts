@@ -9,7 +9,7 @@ import { Payment } from '../models/Payment';
 import { User } from '../models/User';
 import { Notification } from '../models/Notification';
 import { createNotification } from '../services/notificationService';
-import { recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
+import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
 import { invalidateLedgerCache } from './cashbookRoutes';
@@ -134,8 +134,12 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       status = 'LIVE_OD',
       actionTaken,
       amountPaidNow = 0,
-      paymentMethod = 'CASH'
+      paymentMethod = 'CASH',
+      currentAccountId = '',
+      referenceNo = '',
+      returnSavings = true
     } = req.body;
+    const shouldReturnSavings = returnSavings !== false && returnSavings !== 'false';
     const cleanRemarks = String(remarks || '').trim();
     const lookupId = id || loanId;
     if (!lookupId || !cleanRemarks) {
@@ -302,6 +306,8 @@ router.post('/follow-up', async (req: Request, res: Response) => {
             paymentDate,
             amount: payAmt,
             paymentMethod,
+            currentAccountId: currentAccountId || null,
+            referenceNo: referenceNo || '',
             remarks: `Delinquency Recovery: ${cleanRemarks}`,
             allocations
           });
@@ -360,6 +366,14 @@ router.post('/follow-up', async (req: Request, res: Response) => {
         description: `Delinquency recovery receipt ${paymentRecord.receiptNumber} (${paymentMethod}). Remarks: ${cleanRemarks}`,
         createdById: req.user?.id
       });
+      if (paymentMethod === 'BANK_TRANSFER') {
+        await adjustBranchCurrentAccountBalance(loan.branchId, {
+          currentAccountId,
+          referenceNo,
+          delta: payAmt,
+          fallbackSingleCa: true
+        });
+      }
 
       const savingsAmt = Number(loan.savingsAmount) || 0;
       if (!wasAlreadyClosed && loan.status === 'CLOSED' && savingsAmt > 0) {
@@ -367,16 +381,33 @@ router.post('/follow-up', async (req: Request, res: Response) => {
           Number(loan.totalPayable || 0) > (Number(loan.principal || 0) + Number(loan.interestAmount || 0)) ||
           Boolean(await Installment.exists({ loanId: loan._id, allocatedSavings: { $gt: 0 } }));
         if (isSavingsCollected) {
-          await recordSavingsReturnRefundOnClosure({
-            branchId: loan.branchId,
-            loanId: loan._id,
-            loanNumber: loan.loanNumber,
-            groupName: followUp.groupName || loan.groupName || 'GROUP',
-            savingsAmount: savingsAmt,
-            transactionDate: paymentDate,
-            accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
-            createdById: req.user?.id
-          });
+          if (shouldReturnSavings) {
+            loan.savingsReturned = true;
+            loan.savingsReturnedDate = paymentDate;
+            loan.savingsReturnMethod = paymentMethod;
+            (loan as any).savingsReturnCurrentAccountId =
+              paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+            await loan.save();
+            await recordSavingsReturnRefundOnClosure({
+              branchId: loan.branchId,
+              loanId: loan._id,
+              loanNumber: loan.loanNumber,
+              groupName: followUp.groupName || loan.groupName || 'GROUP',
+              savingsAmount: savingsAmt,
+              transactionDate: paymentDate,
+              accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+              paymentMethod,
+              currentAccountId,
+              referenceNo,
+              createdById: req.user?.id
+            });
+          } else {
+            loan.savingsReturned = false;
+            loan.savingsReturnedDate = null;
+            loan.savingsReturnMethod = '';
+            (loan as any).savingsReturnCurrentAccountId = null;
+            await loan.save();
+          }
         }
       }
       await invalidateLedgerCache(loan.branchId, paymentDate);

@@ -256,6 +256,7 @@ export const api = {
   getSettlementQuote: (id: string, settlementDate?: string) =>
     apiRequest(`/loans/${id}/settlement-quote${cleanQuery({ settlementDate })}`),
   settleLoan: (id: string, data: any) => apiRequest(`/loans/${id}/settle`, { method: 'POST', body: JSON.stringify(data) }),
+  returnSavings: (id: string, data: any) => apiRequest(`/loans/${id}/return-savings`, { method: 'POST', body: JSON.stringify(data) }),
 
   // Field Enquiries (Collection Staff & Manager)
   getEnquiries: (params?: any) => apiRequest(`/enquiries${cleanQuery(params)}`),
@@ -361,6 +362,10 @@ export const api = {
     apiRequest(`/km-logs/${id}/review`, { method: 'POST', body: JSON.stringify(data) }),
   payKmLogs: (data: { logIds: string[]; ratePerKm: number; paymentMethod?: 'CASH' | 'BANK'; paymentDate?: string }) =>
     apiRequest('/km-logs/pay', { method: 'POST', body: JSON.stringify(data) }),
+  requestDeleteKmLog: (id: string, reason?: string) =>
+    apiRequest(`/km-logs/${id}/request-delete`, { method: 'POST', body: JSON.stringify({ reason }) }),
+  reviewKmDeleteRequest: (id: string, action: 'APPROVE' | 'REJECT') =>
+    apiRequest(`/km-logs/${id}/review-delete`, { method: 'POST', body: JSON.stringify({ action }) }),
   deleteKmLog: (id: string) => apiRequest(`/km-logs/${id}`, { method: 'DELETE' }),
 
   // Audit Logs (Collection deletion logs - view by Manager/Admin, delete ONLY Admin)

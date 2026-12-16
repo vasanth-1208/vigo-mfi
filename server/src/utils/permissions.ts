@@ -14,9 +14,11 @@ export const ALL_PAGE_KEYS = [
   'customers',
   'groups',
   'enquiries',
+  'reloans',
   'loans',
   'loan-tiers',
   'collections',
+  'km-tracker',
   'pending',
   'overdue',
   'bad-debts',
@@ -65,6 +67,50 @@ export function hasMinPermission(level: PermissionLevel, required: PermissionLev
   return PERMISSION_RANK[level] >= PERMISSION_RANK[required];
 }
 
+function maxPermissionLevel(...levels: PermissionLevel[]): PermissionLevel {
+  let best: PermissionLevel = 'NONE';
+  for (const lvl of levels) {
+    if (PERMISSION_RANK[lvl] > PERMISSION_RANK[best]) best = lvl;
+  }
+  return best;
+}
+
+function resolveMissingNewPageKey(
+  role: UserRole,
+  bpSection: Record<string, any> | null,
+  normalizedKey: string,
+  isOwnBranch: boolean
+): PermissionLevel {
+  if (normalizedKey === 'logs') {
+    return getDefaultPagePermissionForRole(role, 'logs', isOwnBranch);
+  }
+  if (normalizedKey === 'reloans') {
+    if (bpSection && (bpSection['loans'] !== undefined || bpSection['enquiries'] !== undefined)) {
+      return maxPermissionLevel(
+        normalizePermissionLevel(bpSection['loans']),
+        normalizePermissionLevel(bpSection['enquiries'])
+      );
+    }
+    return getDefaultPagePermissionForRole(role, 'reloans', isOwnBranch);
+  }
+  if (normalizedKey === 'km-tracker') {
+    if (
+      bpSection &&
+      (bpSection['collections'] !== undefined ||
+        bpSection['cashbook'] !== undefined ||
+        bpSection['expenses'] !== undefined)
+    ) {
+      return maxPermissionLevel(
+        normalizePermissionLevel(bpSection['collections']),
+        normalizePermissionLevel(bpSection['cashbook']),
+        normalizePermissionLevel(bpSection['expenses'])
+      );
+    }
+    return getDefaultPagePermissionForRole(role, 'km-tracker', isOwnBranch);
+  }
+  return 'NONE';
+}
+
 /**
  * Default permission level for a role on a page when no explicit branchPermissions override exists.
  */
@@ -88,13 +134,15 @@ export function getDefaultPagePermissionForRole(
 
   if (role === 'BRANCH_MANAGER') {
     if (pageKey === 'logs') return isOwnBranch ? 'VIEW' : 'NONE';
-    return isOwnBranch ? 'DELETE' : 'NONE';
+    return isOwnBranch ? 'EDIT' : 'NONE';
   }
 
   if (role === 'COLLECTION_STAFF') {
     if (!isOwnBranch) return 'NONE';
-    if (pageKey === 'enquiries') return 'DELETE';
+    if (pageKey === 'enquiries') return 'EDIT';
     if (pageKey === 'collections') return 'EDIT';
+    if (pageKey === 'km-tracker') return 'EDIT';
+    if (pageKey === 'reloans') return 'VIEW';
     if (pageKey === 'groups') return 'VIEW';
     if (pageKey === 'logs') return 'NONE';
     return 'NONE';
@@ -135,7 +183,7 @@ export function getUserPagePermission(
     const isOwnTarget = Boolean(userBranchId && effectiveTarget === userBranchId);
     const resolved = isValidPermissionLevel(rawLevel)
       ? rawLevel
-      : (normalizedKey === 'logs' ? getDefaultPagePermissionForRole(user.role, 'logs', isOwnTarget) : 'NONE');
+      : resolveMissingNewPageKey(user.role, bp[effectiveTarget], normalizedKey, isOwnTarget);
     if (normalizedKey === 'logs' && user.role !== 'MAIN_ADMIN' && user.role !== 'BRANCH_ADMIN') {
       return resolved === 'NONE' ? 'NONE' : 'VIEW';
     }
@@ -216,7 +264,7 @@ export function getUserPagePermission(
     }
     const defaultOwn = getDefaultPagePermissionForRole(user.role, normalizedKey, true);
     if (defaultOwn !== 'NONE') return defaultOwn;
-    return user.role === 'COLLECTION_STAFF' ? 'EDIT' : 'DELETE';
+    return user.role === 'MAIN_ADMIN' || user.role === 'BRANCH_ADMIN' ? 'DELETE' : 'EDIT';
   }
 
   return getDefaultPagePermissionForRole(user.role, normalizedKey, isOwnBranch);
@@ -240,7 +288,7 @@ export function canUserAccessBranch(
 
   // If this branch has an explicit map, require at least one page with VIEW+ access
   if (bp && bp[targetBranchId] && typeof bp[targetBranchId] === 'object') {
-    return ALL_PAGE_KEYS.some((k) => hasMinPermission(normalizePermissionLevel(bp[targetBranchId][k]), 'VIEW'));
+    return ALL_PAGE_KEYS.some((k) => hasMinPermission(getUserPagePermission(user, k, targetBranchId), 'VIEW'));
   }
 
   // Own branch is accessible unless explicitly wiped to NONE
@@ -326,9 +374,13 @@ export function sanitizeBranchPermissions(
     for (const pageKey of ALL_PAGE_KEYS) {
       let level = normalizePermissionLevel((rawPageMap as Record<string, any>)[pageKey]);
 
-      // Non-MAIN_ADMIN callers cannot grant global 'branches' admin access
-      if (callerRole !== 'MAIN_ADMIN' && pageKey === 'branches') {
-        level = 'NONE';
+      // Non-MAIN_ADMIN callers cannot grant global 'branches' admin access or DELETE (Full Access)
+      if (callerRole !== 'MAIN_ADMIN') {
+        if (pageKey === 'branches') {
+          level = 'NONE';
+        } else if (level === 'DELETE') {
+          level = 'EDIT';
+        }
       }
 
       // Cross-branch rule: only VIEW / NONE is permitted on other branches (no EDIT or DELETE)

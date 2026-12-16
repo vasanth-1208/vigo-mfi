@@ -186,6 +186,36 @@ export async function recordBranchTransferTransactions(
   });
 }
 
+export async function adjustBranchCurrentAccountBalance(
+  branchId: string | mongoose.Types.ObjectId,
+  opts: { currentAccountId?: any; referenceNo?: string; delta: number; fallbackSingleCa?: boolean }
+): Promise<boolean> {
+  const { currentAccountId, referenceNo = '', delta, fallbackSingleCa = false } = opts;
+  if (!branchId || !Number.isFinite(delta) || delta === 0) return false;
+  const branchDoc = await withTenant('PP', () => Branch.findById(branchId)).catch(() => null);
+  if (!branchDoc || !Array.isArray(branchDoc.currentAccounts) || branchDoc.currentAccounts.length === 0) {
+    return false;
+  }
+  let targetIdx = -1;
+  if (currentAccountId) {
+    targetIdx = branchDoc.currentAccounts.findIndex((ca: any) => String(ca._id) === String(currentAccountId));
+  }
+  if (targetIdx < 0 && referenceNo) {
+    targetIdx = branchDoc.currentAccounts.findIndex(
+      (ca: any) => ca.accountNumber && String(referenceNo).includes(String(ca.accountNumber).slice(-4))
+    );
+  }
+  if (targetIdx < 0 && fallbackSingleCa && branchDoc.currentAccounts.length === 1) {
+    targetIdx = 0;
+  }
+  if (targetIdx < 0) return false;
+  branchDoc.currentAccounts[targetIdx].balance = Number(branchDoc.currentAccounts[targetIdx].balance || 0) + delta;
+  branchDoc.caUpdatedAt = new Date();
+  branchDoc.markModified('currentAccounts');
+  await withTenant('PP', () => branchDoc.save()).catch(() => {});
+  return true;
+}
+
 export interface RecordSavingsReturnRefundInput {
   branchId: string | mongoose.Types.ObjectId;
   loanId: string | mongoose.Types.ObjectId;
@@ -194,6 +224,10 @@ export interface RecordSavingsReturnRefundInput {
   savingsAmount: number;
   transactionDate: Date;
   accountType: AccountType;
+  paymentMethod?: string;
+  currentAccountId?: string | mongoose.Types.ObjectId | null;
+  referenceNo?: string;
+  remarks?: string;
   createdById?: string | mongoose.Types.ObjectId | null;
 }
 
@@ -220,6 +254,7 @@ export async function recordSavingsReturnRefundOnClosure(
   if (alreadyRecorded) return false;
 
   const grpLabel = (input.groupName || 'GROUP').trim().toUpperCase();
+  const extraDesc = input.remarks ? ` Note: ${input.remarks}` : '';
   await recordCashbookEntry({
     branchId: input.branchId,
     transactionDate: input.transactionDate,
@@ -230,8 +265,20 @@ export async function recordSavingsReturnRefundOnClosure(
     vNo: input.loanNumber,
     relatedEntityType: 'SETTLEMENT',
     relatedEntityId: input.loanId,
-    description: `Savings return refunded to customer upon account closure for loan ${input.loanNumber}`,
+    description: `Savings return refunded to customer upon account closure for loan ${input.loanNumber}.${extraDesc}`,
     createdById: input.createdById ?? null
   });
+
+  if (
+    input.accountType === 'BANK' &&
+    (String(input.paymentMethod || '').toUpperCase() === 'BANK_TRANSFER' || input.currentAccountId)
+  ) {
+    await adjustBranchCurrentAccountBalance(input.branchId, {
+      currentAccountId: input.currentAccountId,
+      referenceNo: input.referenceNo,
+      delta: -amt,
+      fallbackSingleCa: true
+    });
+  }
   return true;
 }

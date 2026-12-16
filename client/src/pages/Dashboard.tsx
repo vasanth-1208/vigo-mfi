@@ -208,7 +208,9 @@ export const Dashboard: React.FC = () => {
               <StatCard
                 title="Total Collected Amount"
                 value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
-                subtitle="Closed: Minus Savings • Live: With Savings"
+                subtitle={(metrics?.savingsPendingReturnCount || 0) > 0
+                  ? `Savings Held (Pending Return): ₹${(metrics?.savingsPendingReturnAmount || 0).toLocaleString('en-IN')} (${metrics?.savingsPendingReturnCount} loan${metrics?.savingsPendingReturnCount === 1 ? '' : 's'})`
+                  : 'Closed: Minus Savings • Live: With Savings'}
                 icon={<Coins className="w-5 h-5" />}
                 color="emerald"
               />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -13,7 +13,9 @@ import {
   ShieldCheck,
   Edit3,
   Trash2,
-  X
+  X,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
@@ -54,6 +56,7 @@ export const CustomerDetail: React.FC = () => {
   const [editFormError, setEditFormError] = useState('');
 
   const [selectedLoanId, setSelectedLoanId] = useScopedState<string | null>(null, id || '');
+  const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customer', id],
@@ -165,6 +168,69 @@ export const CustomerDetail: React.FC = () => {
   const currentLoan = loanDetailData?.loan || (loans.find((l: any) => l._id === effectiveLoanId) || activeLoan);
   const installments = loanDetailData?.installments ?? (isViewingDefaultActive ? data?.installments : []) ?? [];
   const payments = loanDetailData?.payments ?? (isViewingDefaultActive ? data?.payments : []) ?? [];
+
+  const paymentsByInstallment = useMemo(() => {
+    const map: Record<string, any[]> = {};
+    const instIdByNo = new Map<number, string>();
+    for (const ins of installments) {
+      if (ins?._id) {
+        map[String(ins._id)] = [];
+        instIdByNo.set(Number(ins.installmentNumber), String(ins._id));
+      }
+    }
+    for (const p of payments) {
+      if (!p || p.isReversed) continue;
+      const allocs = Array.isArray(p.allocations) ? p.allocations : [];
+      if (allocs.length > 0) {
+        for (const a of allocs) {
+          const targetId = a.installmentId
+            ? String(a.installmentId)
+            : instIdByNo.get(Number(a.installmentNumber));
+          if (!targetId || !map[targetId]) continue;
+          map[targetId].push({
+            _id: `${p._id}-${a.installmentNumber || targetId}`,
+            receiptNumber: p.receiptNumber,
+            paymentDate: p.paymentDate || p.createdAt,
+            createdAt: p.createdAt,
+            amount: a.amount ?? p.amount,
+            principalPortion: a.principalPortion || 0,
+            interestPortion: a.interestPortion || 0,
+            savingsPortion: a.savingsPortion || 0,
+            paymentMethod: p.paymentMethod || 'CASH',
+            remarks: p.remarks || '',
+            isSyntheticLedger: Boolean(p.isSyntheticLedger)
+          });
+        }
+      } else if (p.isSyntheticLedger) {
+        const m = String(p.receiptNumber || '').match(/LEDGER-[WM](\d+)/i);
+        const targetId = m ? instIdByNo.get(Number(m[1])) : undefined;
+        if (targetId && map[targetId]) {
+          map[targetId].push({
+            _id: p._id,
+            receiptNumber: p.receiptNumber,
+            paymentDate: p.paymentDate || p.createdAt,
+            createdAt: p.createdAt,
+            amount: p.amount || 0,
+            principalPortion: 0,
+            interestPortion: 0,
+            savingsPortion: 0,
+            paymentMethod: p.paymentMethod || 'CASH',
+            remarks: p.remarks || '',
+            isSyntheticLedger: true
+          });
+        }
+      }
+    }
+    for (const key of Object.keys(map)) {
+      map[key].sort((a, b) => {
+        const tA = new Date(a.paymentDate || a.createdAt || 0).getTime();
+        const tB = new Date(b.paymentDate || b.createdAt || 0).getTime();
+        if (tA !== tB) return tA - tB;
+        return String(a.receiptNumber || '').localeCompare(String(b.receiptNumber || ''), undefined, { numeric: true });
+      });
+    }
+    return map;
+  }, [installments, payments]);
 
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(installments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
@@ -628,14 +694,52 @@ export const CustomerDetail: React.FC = () => {
                   </tr>
                 ) : sortedInstallments.map((inst: any) => {
                   const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
+                  const instPayments = paymentsByInstallment[String(inst._id)] || [];
+                  const hasMulti = instPayments.length > 1;
+                  const isExpanded = !collapsedRows[String(inst._id)];
                   return (
-                  <tr key={inst._id} className="hover:bg-slate-50/80 transition">
-                    <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(currentLoan).shortCode}{inst.installmentNumber}</td>
+                  <React.Fragment key={inst._id}>
+                  <tr className={`transition ${hasMulti ? 'bg-amber-50/30 hover:bg-amber-50/50 dark:bg-amber-950/20' : 'hover:bg-slate-50/80'}`}>
+                    <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        {hasMulti && (
+                          <button
+                            type="button"
+                            onClick={() => setCollapsedRows((prev) => ({ ...prev, [String(inst._id)]: !prev[String(inst._id)] }))}
+                            className="p-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 transition cursor-pointer"
+                            title={isExpanded ? 'Hide partial payments' : 'Show partial payments'}
+                          >
+                            {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                          </button>
+                        )}
+                        <span>{getInstallmentUnits(currentLoan).shortCode}{inst.installmentNumber}</span>
+                      </div>
+                    </td>
                     <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
                       {new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                     </td>
                     <td className="px-2 py-2 font-mono whitespace-nowrap">
-                      {inst.paidDate ? (
+                      {hasMulti ? (
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center gap-1">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-200 text-amber-950 border border-amber-300">
+                              {instPayments.length} Collections
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setCollapsedRows((prev) => ({ ...prev, [String(inst._id)]: !prev[String(inst._id)] }))}
+                              className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
+                            >
+                              {isExpanded ? 'Hide' : 'Show'}
+                            </button>
+                          </div>
+                          {inst.paidDate && (
+                            <span className="text-[10px] text-emerald-700 font-medium">
+                              Latest: {new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            </span>
+                          )}
+                        </div>
+                      ) : inst.paidDate ? (
                         <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                       ) : (
                         <span className="text-slate-400 dark:text-stone-500">—</span>
@@ -672,6 +776,65 @@ export const CustomerDetail: React.FC = () => {
                       </span>
                     </td>
                   </tr>
+                  {hasMulti && isExpanded && instPayments.map((p: any, pIdx: number) => {
+                    const hasPortions = (p.principalPortion || 0) > 0 || (p.interestPortion || 0) > 0 || (p.savingsPortion || 0) > 0;
+                    return (
+                      <tr
+                        key={p._id || `${inst._id}-part-${pIdx}`}
+                        className="bg-amber-50/40 hover:bg-amber-100/40 dark:bg-amber-950/30 text-[11px] transition"
+                      >
+                        <td className="px-2 py-1.5 pl-5 font-mono font-bold text-amber-950 dark:text-amber-200 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            <span className="text-amber-600 font-black">↳</span>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-[10px] font-black text-amber-950">
+                              Part {pIdx + 1}
+                            </span>
+                          </span>
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-400 font-mono whitespace-nowrap">
+                          {new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                        </td>
+                        <td className="px-2 py-1.5 font-mono whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-emerald-700 font-semibold">
+                              {new Date(p.paymentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            </span>
+                            <span className="text-[9px] font-black uppercase bg-stone-100 text-stone-700 px-1 py-0.5 rounded border border-stone-200">
+                              {p.paymentMethod || 'CASH'}
+                            </span>
+                            {p.receiptNumber && (
+                              <span className="text-[10px] text-amber-900 font-semibold">
+                                {p.receiptNumber}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-400 whitespace-nowrap">—</td>
+                        <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                          {hasPortions || !p.isSyntheticLedger ? `₹${(p.principalPortion || 0).toLocaleString('en-IN')}` : '—'}
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                          {hasPortions || !p.isSyntheticLedger ? `₹${(p.interestPortion || 0).toLocaleString('en-IN')}` : '—'}
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                          {hasPortions || !p.isSyntheticLedger ? `₹${(p.savingsPortion || 0).toLocaleString('en-IN')}` : '—'}
+                        </td>
+                        <td className="px-2 py-1.5 text-emerald-700 font-bold whitespace-nowrap">
+                          ₹{(p.amount || 0).toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-2 py-1.5 text-slate-400 whitespace-nowrap">—</td>
+                        <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                            title={p.remarks || `Part ${pIdx + 1} collection`}
+                          >
+                            COLLECTED
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  </React.Fragment>
                   );
                 })}
               </tbody>
@@ -736,7 +899,7 @@ export const CustomerDetail: React.FC = () => {
       </div>
       {/* Edit Customer Modal (Manager & Admin - All Fields) */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>

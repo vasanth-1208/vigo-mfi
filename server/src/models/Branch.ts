@@ -17,6 +17,8 @@ export interface IBranch extends Document {
   currentAccounts: IBranchCurrentAccount[];
   cashBalance: number;
   bankBalance: number;
+  caUpdatedAt?: Date | null;
+  manualCaUpdatedAt?: Date | null;
   active: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -41,6 +43,8 @@ const BranchSchema: Schema = new Schema(
     currentAccounts: { type: [BranchCurrentAccountSchema], default: [] },
     cashBalance: { type: Number, default: 0 },
     bankBalance: { type: Number, default: 0 },
+    caUpdatedAt: { type: Date, default: null },
+    manualCaUpdatedAt: { type: Date, default: null },
     active: { type: Boolean, default: true }
   },
   { timestamps: true }

@@ -26,6 +26,65 @@ const CUSTOMER_OD_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 
 const router = Router();
 
+const normalizeKycValue = (val: any): string =>
+  String(val || '').replace(/[\s-]/g, '').trim().toUpperCase();
+
+const buildFlexibleKycRegex = (normalized: string): RegExp =>
+  new RegExp(
+    '^' + normalized.split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]*') + '$',
+    'i'
+  );
+
+function buildCustomerDuplicateSpec(input: {
+  aadharNumber?: any;
+  smartCardNumber?: any;
+  phone?: any;
+  excludeId?: any;
+}) {
+  const conditions: any[] = [];
+  const normAadhar = normalizeKycValue(input.aadharNumber);
+  const normSmart = normalizeKycValue(input.smartCardNumber);
+  const cleanPhone = String(input.phone || '').trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, '');
+  const phoneKey = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+
+  if (normAadhar.length >= 4) {
+    conditions.push({ aadharNumber: buildFlexibleKycRegex(normAadhar) });
+  }
+  if (normSmart.length >= 3) {
+    conditions.push({ smartCardNumber: buildFlexibleKycRegex(normSmart) });
+  }
+  if (phoneKey) {
+    conditions.push({ phone: new RegExp(phoneKey.split('').join('\\D*') + '$') });
+  } else if (cleanPhone.length >= 8) {
+    conditions.push({ phone: cleanPhone });
+  }
+
+  const query: any = conditions.length > 0 ? { $or: conditions } : null;
+  if (query && input.excludeId && mongoose.Types.ObjectId.isValid(String(input.excludeId))) {
+    query._id = { $ne: input.excludeId };
+  }
+
+  const detectMatch = (existing: any) => {
+    if (normAadhar.length >= 4 && normalizeKycValue(existing?.aadharNumber) === normAadhar) {
+      return { fieldName: 'Aadhaar Number', fieldLabel: 'Aadhaar Card', matchedValue: existing.aadharNumber };
+    }
+    if (normSmart.length >= 3 && normalizeKycValue(existing?.smartCardNumber) === normSmart) {
+      return { fieldName: 'Smart Card', fieldLabel: 'Smart Card (Ration Card)', matchedValue: existing.smartCardNumber };
+    }
+    const existDigits = String(existing?.phone || '').replace(/\D/g, '');
+    if (
+      (phoneKey && existDigits.length >= 10 && existDigits.slice(-10) === phoneKey) ||
+      (cleanPhone.length >= 8 && String(existing?.phone || '').trim() === cleanPhone)
+    ) {
+      return { fieldName: 'Phone Number', fieldLabel: 'Phone Number', matchedValue: existing.phone };
+    }
+    return { fieldName: 'KYC details', fieldLabel: 'KYC Number', matchedValue: '' };
+  };
+
+  return { query, normAadhar, normSmart, cleanPhone, detectMatch };
+}
+
 router.use(authenticate);
 router.use(enforceBranchScope);
 
@@ -115,14 +174,23 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
 
     const hasSearchFilter = Boolean(search && String(search).trim() !== '');
     if (hasSearchFilter) {
-      const escapedSearch = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const trimmedSearch = String(search).trim();
+      const escapedSearch = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const searchRegex = new RegExp(escapedSearch, 'i');
-      baseQuery.$or = [
+      const orClauses: any[] = [
         { name: searchRegex },
         { phone: searchRegex },
         { customerId: searchRegex },
-        { area: searchRegex }
+        { area: searchRegex },
+        { aadharNumber: searchRegex },
+        { smartCardNumber: searchRegex }
       ];
+      const digitsOnly = trimmedSearch.replace(/\D/g, '');
+      if (digitsOnly.length >= 4) {
+        const spacedAadhar = new RegExp(digitsOnly.split('').join('[-\\s]*'), 'i');
+        orClauses.push({ aadharNumber: spacedAadhar });
+      }
+      baseQuery.$or = orClauses;
     }
 
     const hasAnyFilter = hasAreaFilter || hasSearchFilter || Boolean(statusFilter) || Boolean(staffFilter);
@@ -312,7 +380,7 @@ router.get('/', requirePagePermission('customers', 'VIEW'), async (req: Request,
       const customerIds = customers.map(c => c._id);
       const loans = customerIds.length > 0
         ? await Loan.find({ customerId: { $in: customerIds } })
-            .select('customerId loanNumber loanAccountNumber status principal totalPayable totalReceivable amountPaid totalPaid outstandingTotal productType productTier groupId assignedStaffId assignedStaffName disbursedDate createdAt')
+            .select('customerId loanNumber loanAccountNumber status principal totalPayable totalReceivable amountPaid totalPaid outstandingTotal productType productTier groupId assignedStaffId assignedStaffName disbursedDate createdAt nomineeName nomineePhone')
             .populate('assignedStaffId', 'name')
             .populate('groupId', 'name collectionDay groupCode staffId staffName')
             .lean()
@@ -433,54 +501,21 @@ router.get('/check-duplicate', async (req: Request, res: Response) => {
   try {
     const {
       aadharNumber,
-      voterIdNumber,
       smartCardNumber,
-      panNumber,
       phone,
       excludeId
     } = req.query;
 
-    const conditions: any[] = [];
-    const fieldMap: Record<string, string> = {};
+    const { query, detectMatch } = buildCustomerDuplicateSpec({
+      aadharNumber,
+      smartCardNumber,
+      phone,
+      excludeId
+    });
 
-    if (aadharNumber && String(aadharNumber).trim().length >= 4) {
-      const cleanAadhar = String(aadharNumber).trim();
-      conditions.push({ aadharNumber: cleanAadhar });
-      fieldMap['aadharNumber'] = cleanAadhar;
-    }
-
-    if (voterIdNumber && String(voterIdNumber).trim().length >= 3) {
-      const cleanVoter = String(voterIdNumber).trim().toUpperCase();
-      conditions.push({ voterIdNumber: cleanVoter });
-      fieldMap['voterIdNumber'] = cleanVoter;
-    }
-
-    if (smartCardNumber && String(smartCardNumber).trim().length >= 3) {
-      const cleanSmart = String(smartCardNumber).trim().toUpperCase();
-      conditions.push({ smartCardNumber: cleanSmart });
-      fieldMap['smartCardNumber'] = cleanSmart;
-    }
-
-    if (panNumber && String(panNumber).trim().length >= 5) {
-      const cleanPan = String(panNumber).trim().toUpperCase();
-      conditions.push({ panNumber: cleanPan });
-      fieldMap['panNumber'] = cleanPan;
-    }
-
-    if (phone && String(phone).trim().length >= 8) {
-      const cleanPhone = String(phone).trim();
-      conditions.push({ phone: cleanPhone });
-      fieldMap['phone'] = cleanPhone;
-    }
-
-    if (conditions.length === 0) {
+    if (!query) {
       res.json({ success: true, exists: false });
       return;
-    }
-
-    const query: any = { $or: conditions };
-    if (excludeId && mongoose.Types.ObjectId.isValid(String(excludeId))) {
-      query._id = { $ne: excludeId };
     }
 
     const dupLocated = await findTenantForId(() => Customer.findOne(query).lean());
@@ -495,26 +530,7 @@ router.get('/check-duplicate', async (req: Request, res: Response) => {
       ? await withTenant('PP', () => Branch.findById(existingCustomer.branchId).select('name code').lean()).catch(() => null)
       : null;
 
-    // Determine which field matched
-    let matchedField = 'KYC Number';
-    let matchedValue = '';
-
-    if (fieldMap['aadharNumber'] && existingCustomer.aadharNumber === fieldMap['aadharNumber']) {
-      matchedField = 'Aadhaar Card';
-      matchedValue = existingCustomer.aadharNumber;
-    } else if (fieldMap['voterIdNumber'] && existingCustomer.voterIdNumber?.toUpperCase() === fieldMap['voterIdNumber']) {
-      matchedField = 'Voter ID';
-      matchedValue = existingCustomer.voterIdNumber;
-    } else if (fieldMap['smartCardNumber'] && existingCustomer.smartCardNumber?.toUpperCase() === fieldMap['smartCardNumber']) {
-      matchedField = 'Smart Card (Ration Card)';
-      matchedValue = existingCustomer.smartCardNumber;
-    } else if (fieldMap['panNumber'] && existingCustomer.panNumber?.toUpperCase() === fieldMap['panNumber']) {
-      matchedField = 'PAN Card';
-      matchedValue = existingCustomer.panNumber;
-    } else if (fieldMap['phone'] && existingCustomer.phone === fieldMap['phone']) {
-      matchedField = 'Phone Number';
-      matchedValue = existingCustomer.phone;
-    }
+    const { fieldLabel: matchedField, matchedValue } = detectMatch(existingCustomer);
 
     res.json({
       success: true,
@@ -623,39 +639,29 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       nomineeRelationship
     } = req.body;
 
-    if (!name) {
+    const trimmedName = String(name || '').trim();
+    if (!trimmedName) {
       res.status(400).json({ success: false, message: 'Customer name is required' });
       return;
     }
-
-    // Duplicate check on KYC & Phone
-    const dupChecks: any[] = [];
-    if (aadharNumber && String(aadharNumber).trim().length >= 4) {
-      dupChecks.push({ aadharNumber: String(aadharNumber).trim() });
-    }
-    if (voterIdNumber && String(voterIdNumber).trim().length >= 3) {
-      dupChecks.push({ voterIdNumber: String(voterIdNumber).trim().toUpperCase() });
-    }
-    if (smartCardNumber && String(smartCardNumber).trim().length >= 3) {
-      dupChecks.push({ smartCardNumber: String(smartCardNumber).trim().toUpperCase() });
-    }
-    if (panNumber && String(panNumber).trim().length >= 5) {
-      dupChecks.push({ panNumber: String(panNumber).trim().toUpperCase() });
-    }
-    if (phone && String(phone).trim().length >= 8) {
-      dupChecks.push({ phone: String(phone).trim() });
+    const cleanPhoneRaw = phone !== undefined && phone !== null ? String(phone).trim() : '';
+    const phoneDigits = cleanPhoneRaw.replace(/\D/g, '');
+    if (cleanPhoneRaw.length > 0 && phoneDigits.length < 10) {
+      res.status(400).json({ success: false, message: 'Phone number must contain at least 10 digits' });
+      return;
     }
 
-    if (dupChecks.length > 0) {
-      const existing = await Customer.findOne({ $or: dupChecks }).populate('branchId', 'name').lean();
+    // Duplicate check on KYC (Aadhaar / Smart Card) & Phone
+    const { query: dupQuery, normAadhar, detectMatch } = buildCustomerDuplicateSpec({
+      aadharNumber,
+      smartCardNumber,
+      phone: cleanPhoneRaw
+    });
+
+    if (dupQuery) {
+      const existing = await Customer.findOne(dupQuery).populate('branchId', 'name').lean();
       if (existing) {
-        let fieldName = 'KYC details';
-        if (aadharNumber && existing.aadharNumber === String(aadharNumber).trim()) fieldName = 'Aadhaar Number';
-        else if (voterIdNumber && existing.voterIdNumber?.toUpperCase() === String(voterIdNumber).trim().toUpperCase()) fieldName = 'Voter ID';
-        else if (smartCardNumber && existing.smartCardNumber?.toUpperCase() === String(smartCardNumber).trim().toUpperCase()) fieldName = 'Smart Card';
-        else if (panNumber && existing.panNumber?.toUpperCase() === String(panNumber).trim().toUpperCase()) fieldName = 'PAN Number';
-        else if (phone && existing.phone === String(phone).trim()) fieldName = 'Phone Number';
-
+        const { fieldName } = detectMatch(existing);
         res.status(400).json({
           success: false,
           message: `Customer already exists with this ${fieldName}: ${existing.name} (${existing.customerId}) in ${(existing.branchId as any)?.name || existing.area || 'system'}`
@@ -670,15 +676,15 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       res.status(400).json({ success: false, message: 'Branch ID is required' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'customers', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'customers', 'EDIT', branchId)) return;
 
     const branch = await withTenant('PP', () => Branch.findById(branchId));
     const customerId = await getNextCustomerId(branch?.code || 'PP');
 
     const customer = await Customer.create({
       customerId,
-      name: name.trim(),
-      phone: phone ? String(phone).trim() : '',
+      name: trimmedName,
+      phone: cleanPhoneRaw,
       nomineePhone: nomineePhone ? String(nomineePhone).trim() : '',
       address: address ? String(address).trim() : '',
       area: area ? String(area).trim() : '',
@@ -686,7 +692,7 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       activeGroupId: activeGroupId || null,
       notes: notes || '',
       smartCardNumber: smartCardNumber ? String(smartCardNumber).trim().toUpperCase() : '',
-      aadharNumber: aadharNumber ? String(aadharNumber).trim() : '',
+      aadharNumber: normAadhar,
       voterIdNumber: voterIdNumber ? String(voterIdNumber).trim().toUpperCase() : '',
       panNumber: panNumber ? String(panNumber).trim().toUpperCase() : '',
       spouseName: spouseName ? String(spouseName).trim() : '',
@@ -732,34 +738,25 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
         notes
       } = req.body;
 
-      // Duplicate check on KYC & Phone excluding current customer
-      const dupChecks: any[] = [];
-      if (aadharNumber && String(aadharNumber).trim().length >= 4) {
-        dupChecks.push({ aadharNumber: String(aadharNumber).trim() });
+      if (name !== undefined && !String(name || '').trim()) {
+        return { errorStatus: 400, errorMessage: 'Customer name cannot be empty' };
       }
-      if (voterIdNumber && String(voterIdNumber).trim().length >= 3) {
-        dupChecks.push({ voterIdNumber: String(voterIdNumber).trim().toUpperCase() });
-      }
-      if (smartCardNumber && String(smartCardNumber).trim().length >= 3) {
-        dupChecks.push({ smartCardNumber: String(smartCardNumber).trim().toUpperCase() });
-      }
-      if (panNumber && String(panNumber).trim().length >= 5) {
-        dupChecks.push({ panNumber: String(panNumber).trim().toUpperCase() });
-      }
-      if (phone && String(phone).trim().length >= 8) {
-        dupChecks.push({ phone: String(phone).trim() });
+      if (phone !== undefined && String(phone).trim().length > 0 && String(phone).replace(/\D/g, '').length < 10) {
+        return { errorStatus: 400, errorMessage: 'Phone number must contain at least 10 digits' };
       }
 
-      if (dupChecks.length > 0) {
-        const existing = await Customer.findOne({ _id: { $ne: req.params.id }, $or: dupChecks }).lean();
+      // Duplicate check on KYC (Aadhaar / Smart Card) & Phone excluding current customer
+      const { query: dupQuery, normAadhar, detectMatch } = buildCustomerDuplicateSpec({
+        aadharNumber,
+        smartCardNumber,
+        phone,
+        excludeId: req.params.id
+      });
+
+      if (dupQuery) {
+        const existing = await Customer.findOne(dupQuery).lean();
         if (existing) {
-          let fieldName = 'KYC details';
-          if (aadharNumber && existing.aadharNumber === String(aadharNumber).trim()) fieldName = 'Aadhaar Number';
-          else if (voterIdNumber && existing.voterIdNumber?.toUpperCase() === String(voterIdNumber).trim().toUpperCase()) fieldName = 'Voter ID';
-          else if (smartCardNumber && existing.smartCardNumber?.toUpperCase() === String(smartCardNumber).trim().toUpperCase()) fieldName = 'Smart Card';
-          else if (panNumber && existing.panNumber?.toUpperCase() === String(panNumber).trim().toUpperCase()) fieldName = 'PAN Number';
-          else if (phone && existing.phone === String(phone).trim()) fieldName = 'Phone Number';
-
+          const { fieldName } = detectMatch(existing);
           return {
             errorStatus: 400,
             errorMessage: `Cannot update: ${fieldName} already belongs to another customer: ${existing.name} (${existing.customerId})`
@@ -768,7 +765,7 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       }
 
       const oldGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
-      if (name) customer.name = String(name).trim();
+      if (name !== undefined) customer.name = String(name).trim();
       if (phone !== undefined) customer.phone = String(phone).trim();
       if (spouseName !== undefined) customer.spouseName = String(spouseName).trim();
       if (nomineeName !== undefined) customer.nomineeName = String(nomineeName).trim();
@@ -777,7 +774,7 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       if (address !== undefined) customer.address = String(address).trim();
       if (area !== undefined) customer.area = String(area).trim();
       if (smartCardNumber !== undefined) customer.smartCardNumber = String(smartCardNumber).trim().toUpperCase();
-      if (aadharNumber !== undefined) customer.aadharNumber = String(aadharNumber).trim();
+      if (aadharNumber !== undefined) customer.aadharNumber = normAadhar;
       if (voterIdNumber !== undefined) customer.voterIdNumber = String(voterIdNumber).trim().toUpperCase();
       if (panNumber !== undefined) customer.panNumber = String(panNumber).trim().toUpperCase();
       if (activeGroupId !== undefined) customer.activeGroupId = activeGroupId || null;

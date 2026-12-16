@@ -27,6 +27,11 @@ export interface IKmLog extends Document {
   paidById?: mongoose.Types.ObjectId | null;
   paidByName?: string;
   paidAt?: Date;
+  deletionRequested?: boolean;
+  deletionReason?: string;
+  deletionRequestedById?: mongoose.Types.ObjectId | null;
+  deletionRequestedByName?: string;
+  deletionRequestedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -60,7 +65,12 @@ const KmLogSchema = new Schema<IKmLog>(
     rejectionReason: { type: String, default: '' },
     paidById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     paidByName: { type: String, default: '' },
-    paidAt: { type: Date }
+    paidAt: { type: Date },
+    deletionRequested: { type: Boolean, default: false, index: true },
+    deletionReason: { type: String, default: '', trim: true },
+    deletionRequestedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    deletionRequestedByName: { type: String, default: '' },
+    deletionRequestedAt: { type: Date, default: null }
   },
   { timestamps: true }
 );

@@ -7,6 +7,7 @@ import { Group } from '../models/Group';
 import { Payment } from '../models/Payment';
 import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
+import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { CashTransaction } from '../models/CashTransaction';
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, getCachedActiveBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
@@ -19,7 +20,7 @@ import { getNextReceiptNumber } from '../services/receiptService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { hardDeleteAndRevertPayment } from './collectionRoutes';
-import { recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
+import { adjustBranchCurrentAccountBalance, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { ACTIVE_PORTFOLIO_STATUSES, resolveOverdueLoanStatus } from '../utils/loanStatus';
 import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 
@@ -311,6 +312,50 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
   }
 });
 
+const CUSTOMER_MERGE_FIELDS = [
+  'phone',
+  'spouseName',
+  'nomineeName',
+  'nomineeRelationship',
+  'nomineePhone',
+  'address',
+  'area',
+  'aadharNumber',
+  'smartCardNumber',
+  'voterIdNumber',
+  'panNumber'
+] as const;
+
+const ACTIVE_MERGE_GROUP_STATUSES = new Set(['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT']);
+
+async function resequenceMergedCustomerLoans(customerId: any, fallbackGroupId: any) {
+  const allLoans = await Loan.find({ customerId });
+  allLoans.sort((a: any, b: any) => {
+    const tA = new Date(a.disbursedDate || a.loanDate || a.createdAt || 0).getTime();
+    const tB = new Date(b.disbursedDate || b.loanDate || b.createdAt || 0).getTime();
+    if (tA !== tB) return tA - tB;
+    const cA = new Date(a.createdAt || 0).getTime();
+    const cB = new Date(b.createdAt || 0).getTime();
+    if (cA !== cB) return cA - cB;
+    return String(a.loanNumber || '').localeCompare(String(b.loanNumber || ''), undefined, { numeric: true });
+  });
+
+  let activeGrp = fallbackGroupId;
+  for (let i = 0; i < allLoans.length; i++) {
+    const ln: any = allLoans[i];
+    const nextCycle = i + 1;
+    if (ln.cycle !== nextCycle || ln.cycleNumber !== nextCycle) {
+      ln.cycle = nextCycle;
+      ln.cycleNumber = nextCycle;
+      await ln.save();
+    }
+    if (ACTIVE_MERGE_GROUP_STATUSES.has(ln.status)) {
+      activeGrp = ln.groupId;
+    }
+  }
+  return activeGrp;
+}
+
 // Merge 2 specific customer profiles (Requires DELETE permission - deletes source customer)
 router.post('/customers/merge', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
   try {
@@ -332,8 +377,8 @@ router.post('/customers/merge', requirePagePermission('master-data', 'DELETE'), 
       res.status(404).json({ success: false, message: 'Source or Target customer not found' });
       return;
     }
-    if (locatedSource.tenant !== locatedTarget.tenant) {
-      res.status(400).json({ success: false, message: 'Cannot merge customers across different branch tenants' });
+    if (locatedSource.tenant !== locatedTarget.tenant || String(locatedSource.doc.branchId) !== String(locatedTarget.doc.branchId)) {
+      res.status(400).json({ success: false, message: 'Cannot merge customers across different branches' });
       return;
     }
 
@@ -342,38 +387,69 @@ router.post('/customers/merge', requirePagePermission('master-data', 'DELETE'), 
     if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', source.branchId) || !assertBranchActionPermission(req, res, 'master-data', 'DELETE', target.branchId)) return;
 
     await withTenant(locatedTarget.tenant, async () => {
-      const mergeFields = ['phone', 'nomineePhone', 'address', 'area', 'aadharNumber', 'smartCardNumber', 'voterIdNumber', 'panNumber'];
-      for (const f of mergeFields) {
+      for (const f of CUSTOMER_MERGE_FIELDS) {
         if (!target[f] && source[f]) {
           target[f] = source[f];
         }
       }
+      if (source.notes) {
+        if (!target.notes) {
+          target.notes = source.notes;
+        } else if (!String(target.notes).includes(String(source.notes))) {
+          target.notes = `${target.notes}\n[Merged ${source.customerId}]: ${source.notes}`;
+        }
+      }
+      if (source.noReloan && !target.noReloan) {
+        target.noReloan = true;
+        target.noReloanReason = source.noReloanReason || target.noReloanReason || '';
+        target.noReloanBy = source.noReloanBy || target.noReloanBy || null;
+        target.noReloanByName = source.noReloanByName || target.noReloanByName || '';
+        target.noReloanAt = source.noReloanAt || target.noReloanAt || null;
+      }
 
-      // Cascade re-pointing across Loans, Installments, Payments, FollowUps, and Group heads
+      const loanSnapshotUpdate: any = { customerId: target._id, customerName: target.name };
+      if (target.phone) loanSnapshotUpdate.customerPhone = target.phone;
+      if (target.area) loanSnapshotUpdate.area = target.area;
+      if (target.nomineeName) loanSnapshotUpdate.nomineeName = target.nomineeName;
+      if (target.nomineePhone) loanSnapshotUpdate.nomineePhone = target.nomineePhone;
+      if (target.nomineeRelationship) loanSnapshotUpdate.nomineeRelationship = target.nomineeRelationship;
+      if (target.spouseName) loanSnapshotUpdate.spouseName = target.spouseName;
+
+      // Cascade re-pointing across Loans, Installments, Payments, FollowUps, Deletion Requests, and Group heads
       await Promise.all([
-        Loan.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
+        Loan.updateMany({ customerId: source._id }, { $set: loanSnapshotUpdate }),
         Installment.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
         Payment.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
-        FollowUp.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
+        FollowUp.updateMany({ customerId: source._id }, { $set: loanSnapshotUpdate }),
+        CollectionDeletionRequest.updateMany(
+          { customerId: source._id },
+          { $set: { customerId: target._id, customerName: target.name, customerPhone: target.phone || '' } }
+        ),
         Group.updateMany({ headCustomerId: source._id }, { $set: { headCustomerId: target._id, headName: target.name, headPhone: target.phone || '' } })
       ]);
 
-      // Re-sequence cycle numbers on target
-      const allTargetLoans = await Loan.find({ customerId: target._id }).sort({ createdAt: 1, disbursedDate: 1 });
-      let activeGrp = target.activeGroupId;
-      for (let i = 0; i < allTargetLoans.length; i++) {
-        allTargetLoans[i].cycle = i + 1;
-        (allTargetLoans[i] as any).cycleNumber = i + 1;
-        await allTargetLoans[i].save();
-        if (allTargetLoans[i].status === 'ACTIVE' || allTargetLoans[i].status === 'LIVE_OD' || allTargetLoans[i].status === 'CLOSED_OD') {
-          activeGrp = allTargetLoans[i].groupId;
-        }
-      }
+      // Re-sequence cycle numbers chronologically on target
+      const activeGrp = await resequenceMergedCustomerLoans(target._id, target.activeGroupId);
 
       if (activeGrp) target.activeGroupId = activeGrp;
       await target.save();
 
       await Customer.findByIdAndDelete(source._id);
+
+      const affectedGroupIds = Array.from(
+        new Set(
+          [source.activeGroupId, target.activeGroupId, activeGrp]
+            .filter(Boolean)
+            .map((gid: any) => String(gid))
+        )
+      );
+      for (const gid of affectedGroupIds) {
+        const activeCount = await Loan.countDocuments({
+          groupId: gid,
+          status: { $in: Array.from(ACTIVE_MERGE_GROUP_STATUSES) }
+        });
+        await Group.findByIdAndUpdate(gid, { totalMembers: activeCount });
+      }
     });
 
     await invalidateDashboardCache(target.branchId);
@@ -435,34 +511,45 @@ router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 
             const secIds = secondaries.map(s => s._id);
 
             const updateFields: any = {};
+            const mergedSnapshot: any = { ...primary };
             for (const sec of secondaries) {
-              if (!primary.phone && sec.phone) updateFields.phone = sec.phone;
-              if (!primary.nomineePhone && sec.nomineePhone) updateFields.nomineePhone = sec.nomineePhone;
-              if (!primary.address && sec.address) updateFields.address = sec.address;
-              if (!primary.area && sec.area) updateFields.area = sec.area;
-              if (!primary.aadharNumber && sec.aadharNumber) updateFields.aadharNumber = sec.aadharNumber;
-              if (!primary.smartCardNumber && sec.smartCardNumber) updateFields.smartCardNumber = sec.smartCardNumber;
+              for (const f of CUSTOMER_MERGE_FIELDS) {
+                if (!mergedSnapshot[f] && sec[f]) {
+                  mergedSnapshot[f] = sec[f];
+                  updateFields[f] = sec[f];
+                }
+              }
+              if (sec.noReloan && !mergedSnapshot.noReloan) {
+                mergedSnapshot.noReloan = true;
+                updateFields.noReloan = true;
+                updateFields.noReloanReason = sec.noReloanReason || mergedSnapshot.noReloanReason || '';
+                updateFields.noReloanBy = sec.noReloanBy || mergedSnapshot.noReloanBy || null;
+                updateFields.noReloanByName = sec.noReloanByName || mergedSnapshot.noReloanByName || '';
+                updateFields.noReloanAt = sec.noReloanAt || mergedSnapshot.noReloanAt || null;
+              }
             }
 
+            const targetPhone = updateFields.phone || primary.phone || '';
+            const loanSnapshotUpdate: any = { customerId: primary._id, customerName: primary.name };
+            if (targetPhone) loanSnapshotUpdate.customerPhone = targetPhone;
+
             const [loanRes] = await Promise.all([
-              Loan.updateMany({ customerId: { $in: secIds } }, { $set: { customerId: primary._id } }),
+              Loan.updateMany({ customerId: { $in: secIds } }, { $set: loanSnapshotUpdate }),
               Installment.updateMany({ customerId: { $in: secIds } }, { $set: { customerId: primary._id } }),
               Payment.updateMany({ customerId: { $in: secIds } }, { $set: { customerId: primary._id } }),
-              FollowUp.updateMany({ customerId: { $in: secIds } }, { $set: { customerId: primary._id } }),
-              Group.updateMany({ headCustomerId: { $in: secIds } }, { $set: { headCustomerId: primary._id } })
+              FollowUp.updateMany({ customerId: { $in: secIds } }, { $set: loanSnapshotUpdate }),
+              CollectionDeletionRequest.updateMany(
+                { customerId: { $in: secIds } },
+                { $set: { customerId: primary._id, customerName: primary.name, customerPhone: targetPhone } }
+              ),
+              Group.updateMany(
+                { headCustomerId: { $in: secIds } },
+                { $set: { headCustomerId: primary._id, headName: primary.name, headPhone: targetPhone } }
+              )
             ]);
             remappedLoans += loanRes.modifiedCount || 0;
 
-            const targetLoans = await Loan.find({ customerId: primary._id }).sort({ createdAt: 1, disbursedDate: 1 });
-            let activeGrp = primary.activeGroupId;
-            for (let i = 0; i < targetLoans.length; i++) {
-              targetLoans[i].cycle = i + 1;
-              (targetLoans[i] as any).cycleNumber = i + 1;
-              await targetLoans[i].save();
-              if (targetLoans[i].status === 'ACTIVE' || targetLoans[i].status === 'LIVE_OD' || targetLoans[i].status === 'CLOSED_OD') {
-                activeGrp = targetLoans[i].groupId;
-              }
-            }
+            const activeGrp = await resequenceMergedCustomerLoans(primary._id, primary.activeGroupId);
 
             if (activeGrp) updateFields.activeGroupId = activeGrp;
             if (Object.keys(updateFields).length > 0) {
@@ -583,8 +670,26 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
         loan.disbursedDate = parseExcelDate(req.body.disbursedDate);
       }
 
-      // Sync assignedStaffId when assignedStaffName changes
-      if (req.body.assignedStaffName !== undefined && req.body.assignedStaffId === undefined) {
+      // Sync assignedStaffId / assignedStaffName in either direction
+      if (req.body.assignedStaffId !== undefined) {
+        const { User } = await import('../models/User');
+        const incomingStaffId = String(req.body.assignedStaffId || '').trim();
+        if (incomingStaffId) {
+          const st = await withTenant('PP', () => User.findById(incomingStaffId).select('_id name').lean());
+          if (!st) {
+            const err: any = new Error('Assigned collection staff member not found');
+            err.statusCode = 404;
+            throw err;
+          }
+          loan.assignedStaffId = st._id;
+          if (req.body.assignedStaffName === undefined) {
+            loan.assignedStaffName = st.name;
+          }
+        } else {
+          loan.assignedStaffId = null;
+          if (req.body.assignedStaffName === undefined) loan.assignedStaffName = '';
+        }
+      } else if (req.body.assignedStaffName !== undefined) {
         const trimmed = String(req.body.assignedStaffName || '').trim();
         if (trimmed) {
           const { User } = await import('../models/User');
@@ -641,7 +746,7 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan account updated successfully' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -836,9 +941,32 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
 
     const oldAmount = payment.amount || 0;
     const oldMethod = payment.paymentMethod || 'CASH';
+    const oldCaId = (payment as any).currentAccountId ? String((payment as any).currentAccountId) : '';
     const oldReceiptNumber = payment.receiptNumber;
     const oldPaymentDate = payment.paymentDate;
-    const { receiptNumber, paymentDate, amount, paymentMethod, remarks, referenceNo } = req.body;
+    const { receiptNumber, paymentDate, amount, paymentMethod, currentAccountId, remarks, referenceNo } = req.body;
+    const targetMethod = paymentMethod || oldMethod;
+    const nextCaId = currentAccountId !== undefined ? (currentAccountId ? String(currentAccountId) : '') : oldCaId;
+    const nextRef = referenceNo !== undefined ? String(referenceNo) : String(payment.referenceNo || '');
+
+    if (targetMethod === 'BANK_TRANSFER') {
+      const brDoc: any = await withTenant('PP', () =>
+        Branch.findById(payment.branchId).select('currentAccounts').lean()
+      );
+      const cas: any[] = Array.isArray(brDoc?.currentAccounts) ? brDoc.currentAccounts : [];
+      if (cas.length >= 2) {
+        const hasValidCa =
+          (nextCaId && cas.some((ca: any) => String(ca._id) === nextCaId)) ||
+          (nextRef && cas.some((ca: any) => ca.accountNumber && nextRef.includes(String(ca.accountNumber).slice(-4))));
+        if (!hasValidCa) {
+          res.status(400).json({
+            success: false,
+            message: 'Please select which Current Account (CA) should be linked to this Bank Transfer payment.'
+          });
+          return;
+        }
+      }
+    }
 
     const updatedPayment = await withTenant(located.tenant, async () => {
       const oldAllocAmounts = (payment.allocations || []).map((a: any) => Number(a.amount || 0));
@@ -869,6 +997,11 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
       }
       if (paymentMethod) {
         payment.paymentMethod = paymentMethod;
+      }
+      if (currentAccountId !== undefined) {
+        (payment as any).currentAccountId = currentAccountId || null;
+      } else if (paymentMethod && paymentMethod !== 'BANK_TRANSFER') {
+        (payment as any).currentAccountId = null;
       }
       if (remarks !== undefined) {
         payment.remarks = remarks;
@@ -928,10 +1061,17 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
               });
               loan.status = hasOverdueInst ? await resolveOverdueLoanStatus(loan._id) : 'ACTIVE';
               loan.closedDate = null as any;
+              loan.savingsReturned = undefined;
+              loan.savingsReturnedDate = null;
+              loan.savingsReturnMethod = '';
             }
             await loan.save();
 
             if (!wasClosed && loan.status === 'CLOSED' && (Number(loan.savingsAmount) || 0) > 0) {
+              loan.savingsReturned = true;
+              loan.savingsReturnedDate = payment.paymentDate || new Date();
+              loan.savingsReturnMethod = payment.paymentMethod || 'CASH';
+              await loan.save();
               const savAmt = Number(loan.savingsAmount) || 0;
               const grpDoc: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
               await recordSavingsReturnRefundOnClosure({
@@ -942,6 +1082,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
                 savingsAmount: savAmt,
                 transactionDate: payment.paymentDate || new Date(),
                 accountType: payment.paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+                paymentMethod: payment.paymentMethod || 'CASH',
                 createdById: req.user?.id
               });
             } else if (wasClosed && loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
@@ -988,18 +1129,32 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
           );
         }
       }
-      if ((payment as any).currentAccountId && (amountDelta !== 0 || oldMethod !== payment.paymentMethod)) {
+      const activeNewCaId = (payment as any).currentAccountId ? String((payment as any).currentAccountId) : nextCaId;
+      if (oldMethod === 'BANK_TRANSFER' && payment.paymentMethod === 'BANK_TRANSFER' && oldCaId && activeNewCaId && oldCaId !== activeNewCaId) {
+        if (oldAmount > 0) {
+          await adjustBranchCurrentAccountBalance(payment.branchId, {
+            currentAccountId: oldCaId,
+            delta: -oldAmount,
+            fallbackSingleCa: true
+          });
+        }
+        if ((payment.amount || 0) > 0) {
+          await adjustBranchCurrentAccountBalance(payment.branchId, {
+            currentAccountId: activeNewCaId,
+            referenceNo: payment.referenceNo,
+            delta: payment.amount || 0,
+            fallbackSingleCa: true
+          });
+        }
+      } else if (amountDelta !== 0 || oldMethod !== payment.paymentMethod) {
         const caDelta = (payment.paymentMethod === 'BANK_TRANSFER' ? (payment.amount || 0) : 0) - (oldMethod === 'BANK_TRANSFER' ? oldAmount : 0);
         if (caDelta !== 0) {
-          const brDoc = await withTenant('PP', () => Branch.findById(payment.branchId));
-          if (brDoc && Array.isArray(brDoc.currentAccounts)) {
-            const cIdx = brDoc.currentAccounts.findIndex((ca: any) => String(ca._id) === String((payment as any).currentAccountId));
-            if (cIdx !== -1) {
-              (brDoc.currentAccounts[cIdx] as any).balance = Number((brDoc.currentAccounts[cIdx] as any).balance || 0) + caDelta;
-              brDoc.markModified('currentAccounts');
-              await brDoc.save();
-            }
-          }
+          await adjustBranchCurrentAccountBalance(payment.branchId, {
+            currentAccountId: payment.paymentMethod === 'BANK_TRANSFER' ? activeNewCaId : oldCaId,
+            referenceNo: payment.referenceNo,
+            delta: caDelta,
+            fallbackSingleCa: true
+          });
         }
       }
 
@@ -1175,6 +1330,9 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', tx.branchId)) return;
 
     const oldTxDate = tx.transactionDate;
+    const oldAmount = Number(tx.amount || 0);
+    const oldType = String(tx.type || 'CREDIT').toUpperCase();
+    const oldAccountType = String(tx.accountType || 'CASH').toUpperCase();
     const { vNo, transactionDate, type, accountType, category, description, amount } = req.body;
     const updatedTx = await withTenant(located.tenant, async () => {
       if (vNo !== undefined) tx.vNo = String(vNo).trim();
@@ -1183,8 +1341,34 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
       if (accountType) tx.accountType = accountType;
       if (category) tx.category = String(category).trim().toUpperCase();
       if (description !== undefined) tx.description = description;
-      if (amount !== undefined) tx.amount = Number(amount);
+      if (amount !== undefined) {
+        const numAmt = Number(amount);
+        if (!Number.isFinite(numAmt) || numAmt < 0) {
+          const err: any = new Error('Transaction amount must be a valid non-negative number');
+          err.statusCode = 400;
+          throw err;
+        }
+        tx.amount = numAmt;
+      }
       await tx.save();
+
+      const newAmount = Number(tx.amount || 0);
+      const newType = String(tx.type || 'CREDIT').toUpperCase();
+      const newAccountType = String(tx.accountType || 'CASH').toUpperCase();
+      const oldSigned = (oldType === 'CREDIT' ? 1 : -1) * oldAmount;
+      const newSigned = (newType === 'CREDIT' ? 1 : -1) * newAmount;
+      let cashDelta = 0;
+      let bankDelta = 0;
+      if (oldAccountType === 'CASH') cashDelta -= oldSigned;
+      else bankDelta -= oldSigned;
+      if (newAccountType === 'CASH') cashDelta += newSigned;
+      else bankDelta += newSigned;
+      if (cashDelta !== 0 || bankDelta !== 0) {
+        await withTenant('PP', () =>
+          Branch.findByIdAndUpdate(tx.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
+        );
+      }
+
       return tx;
     });
 
@@ -1199,7 +1383,7 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
       transaction: updatedTx
     });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -1224,6 +1408,19 @@ router.delete('/cash-transactions/:id', requirePagePermission('master-data', 'DE
           $inc: tx.accountType === 'BANK' ? { bankBalance: revDelta } : { cashBalance: revDelta }
         })
       );
+      if (tx.accountType === 'BANK' && tx.relatedEntityId && (tx.relatedEntityType === 'COLLECTION' || tx.relatedEntityType === 'SETTLEMENT')) {
+        const linkedPay = await withTenant(located.tenant, () =>
+          Payment.findById(tx.relatedEntityId).select('paymentMethod currentAccountId referenceNo').lean()
+        ).catch(() => null);
+        if (linkedPay && (linkedPay as any).paymentMethod === 'BANK_TRANSFER') {
+          await adjustBranchCurrentAccountBalance(branchId, {
+            currentAccountId: (linkedPay as any).currentAccountId,
+            referenceNo: (linkedPay as any).referenceNo,
+            delta: revDelta,
+            fallbackSingleCa: true
+          });
+        }
+      }
     }
     await withTenant(located.tenant, () => CashTransaction.findByIdAndDelete(tx._id));
 
@@ -1355,11 +1552,18 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             });
             loan.status = hasOverdue ? await resolveOverdueLoanStatus(loan._id) : 'ACTIVE';
             loan.closedDate = null as any;
+            loan.savingsReturned = undefined;
+            loan.savingsReturnedDate = null;
+            loan.savingsReturnMethod = '';
           }
         }
         await loan.save();
 
         if (!wasClosed && loan.status === 'CLOSED' && (Number(loan.savingsAmount) || 0) > 0) {
+          loan.savingsReturned = true;
+          loan.savingsReturnedDate = inst.paidDate || inst.dueDate || new Date();
+          loan.savingsReturnMethod = 'CASH';
+          await loan.save();
           const grpObj: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
           await recordSavingsReturnRefundOnClosure({
             branchId: loan.branchId,
@@ -1762,7 +1966,7 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
 
 /** Permanently deletes one loan and cascades to its installments, payments, follow-ups, cashbook entries, and branch balance. */
 async function deleteLoanCascadeInTenant(loan: any): Promise<{ minAffectedDate: Date | null }> {
-  const linkedPayments = await Payment.find({ loanId: loan._id }).select('_id paymentDate').lean();
+  const linkedPayments = await Payment.find({ loanId: loan._id }).select('_id paymentDate amount paymentMethod currentAccountId referenceNo').lean();
   const paymentIds = linkedPayments.map((p: any) => p._id);
   const relatedEntityIds = [loan._id, ...paymentIds];
 
@@ -1788,9 +1992,19 @@ async function deleteLoanCascadeInTenant(loan: any): Promise<{ minAffectedDate: 
   }
 
   if (cashDelta !== 0 || bankDelta !== 0) {
-    await withTenant('PL', () =>
+    await withTenant('PP', () =>
       Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
     );
+  }
+  for (const pay of linkedPayments as any[]) {
+    if (pay.paymentMethod === 'BANK_TRANSFER' && Number(pay.amount) > 0) {
+      await adjustBranchCurrentAccountBalance(loan.branchId, {
+        currentAccountId: pay.currentAccountId,
+        referenceNo: pay.referenceNo,
+        delta: -Number(pay.amount),
+        fallbackSingleCa: true
+      });
+    }
   }
 
   await Promise.all([

@@ -777,7 +777,7 @@ export const Transfers: React.FC = () => {
 
       {/* Record Transfer Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
@@ -898,7 +898,7 @@ export const Transfers: React.FC = () => {
 
       {/* Edit Transfer Modal (Manager & Admin - All Fields) */}
       {editingTransfer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
@@ -1048,7 +1048,7 @@ export const Transfers: React.FC = () => {
 
       {/* Mark Received Confirmation Modal */}
       {receivingTransfer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-700/30 text-xs">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>

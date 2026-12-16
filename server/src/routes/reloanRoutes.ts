@@ -19,10 +19,7 @@ const MANAGER_ROLES = new Set(['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']);
 const canViewReloansOnBranch = (user: any, branchId: any): boolean => {
   if (!user) return false;
   if (user.role === 'MAIN_ADMIN') return true;
-  return (
-    hasMinPermission(getUserPagePermission(user, 'loans', branchId), 'VIEW') ||
-    hasMinPermission(getUserPagePermission(user, 'enquiries', branchId), 'VIEW')
-  );
+  return hasMinPermission(getUserPagePermission(user, 'reloans', branchId), 'VIEW');
 };
 
 // GET /api/reloans - Customers eligible for next loan (Closed OR active LIVE with <= maxWeeks balance weeks left)
@@ -45,16 +42,7 @@ router.get('/', async (req: Request, res: Response) => {
     const staffFilter = String(staffId || 'ALL');
     const searchLower = String(search || '').trim().toLowerCase();
 
-    const explicitReqBranch =
-      branchId && branchId !== 'ALL' && branchId !== 'undefined' ? String(branchId) : '';
-    const scopedBranch = explicitReqBranch
-      ? (hasMinPermission(getUserPagePermission(req.user, 'loans', explicitReqBranch), 'VIEW')
-          ? resolveScopedBranchId(req, branchId, 'loans')
-          : resolveScopedBranchId(req, branchId, 'enquiries'))
-      : (resolveScopedBranchId(req, 'ALL', 'loans') === undefined ||
-          resolveScopedBranchId(req, 'ALL', 'enquiries') === undefined
-          ? undefined
-          : (resolveScopedBranchId(req, branchId, 'loans') || resolveScopedBranchId(req, branchId, 'enquiries')));
+    const scopedBranch = resolveScopedBranchId(req, branchId, 'reloans');
 
     if (branchId && branchId !== 'ALL' && branchId !== 'undefined' && !canViewReloansOnBranch(req.user, branchId)) {
       res.status(403).json({ success: false, message: 'Forbidden: Missing permission to view reloan pipeline' });
@@ -248,7 +236,7 @@ router.get('/', async (req: Request, res: Response) => {
           } else if (overdueWeeksCount > 0) {
             trackStatus = 'DELAYED';
           }
-        } else if (!hasBadOpenLoan && closedLoans.length > 0) {
+        } else if (openLoans.length === 0 && closedLoans.length > 0) {
           refLoan = closedLoans[0];
           const st = instStatsByLoan.get(String(refLoan._id));
           totalWeeks = st?.totalInsts || Number(refLoan.tenureWeeks || 0);
@@ -390,7 +378,7 @@ router.patch('/customers/:customerId/no-reloan', async (req: Request, res: Respo
     const customer: any = located.doc;
     if (
       role !== 'MAIN_ADMIN' &&
-      !assertBranchActionPermission(req, res, 'loans', 'EDIT', customer.branchId)
+      !assertBranchActionPermission(req, res, 'reloans', 'EDIT', customer.branchId)
     ) {
       return;
     }

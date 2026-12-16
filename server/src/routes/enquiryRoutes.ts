@@ -104,7 +104,7 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
       res.status(400).json({ success: false, message: 'A specific branch is required to create enquiries' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'enquiries', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'enquiries', 'EDIT', branchId)) return;
 
     const staffId = req.user?.id || req.user?._id;
     const staffName = req.user?.name || req.user?.username || 'Field Staff';

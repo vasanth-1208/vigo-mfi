@@ -24,6 +24,19 @@ const resolveBranchId = (req: Request, branchIdQuery?: any) => {
   return resolveScopedBranchId(req, branchIdQuery, 'reports');
 };
 
+const isValidOptionalDateParam = (val: any): boolean => {
+  if (val === undefined || val === null || String(val).trim() === '') return true;
+  const s = String(val).trim();
+  const normalized = s.includes('T') ? s : `${s}T00:00:00.000Z`;
+  const parsed = new Date(normalized);
+  if (isNaN(parsed.getTime())) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map(Number);
+    return parsed.getUTCFullYear() === y && parsed.getUTCMonth() + 1 === m && parsed.getUTCDate() === d;
+  }
+  return true;
+};
+
 const getAllowedReportBranchIds = async (req: Request): Promise<string[]> => {
   const allBranches = await getCachedActiveBranches();
   const hasMd = Boolean(getSecondaryConnection());
@@ -46,6 +59,10 @@ router.get('/daily', async (req: Request, res: Response) => {
     const { startDate, endDate, date, staffId, status, mode } = req.query as {
       startDate?: string; endDate?: string; date?: string; staffId?: string; status?: string; mode?: 'LIVE' | 'OVERDUE' | 'ALL';
     };
+    if (!isValidOptionalDateParam(date) || !isValidOptionalDateParam(startDate) || !isValidOptionalDateParam(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid date query parameter format' });
+      return;
+    }
     const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status, mode });
     res.json({ success: true, ...result });
   } catch (error: any) {
@@ -194,7 +211,20 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
       : await (async () => {
           const allowedBranchIds = await getAllowedReportBranchIds(req);
           if (allowedBranchIds.length === 0) {
-            return { followUps: [], summary: { totalActualPending: 0, totalBalancePending: 0, totalSavings: 0 } };
+            return {
+              followUps: [],
+              summary: {
+                totalActualPending: 0,
+                totalBalancePending: 0,
+                totalCustomerKnown: 0,
+                totalSavings: 0,
+                totalOverdueCount: 0,
+                totalLiveOdCount: 0,
+                totalClosedOdCount: 0,
+                totalBadDebtsCount: 0,
+                totalBadDebtsAmount: 0
+              }
+            };
           }
           const branchResults = await Promise.all(
             allowedBranchIds.map(bId => withTenant(bId, () => getPendingOverdueRegister({ ...filterOpts, branchId: bId })))
@@ -204,7 +234,13 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
             summary: {
               totalActualPending: branchResults.reduce((s, r) => s + (r.summary.totalActualPending || 0), 0),
               totalBalancePending: branchResults.reduce((s, r) => s + (r.summary.totalBalancePending || 0), 0),
-              totalSavings: branchResults.reduce((s, r) => s + (r.summary.totalSavings || 0), 0)
+              totalCustomerKnown: branchResults.reduce((s, r) => s + (r.summary.totalCustomerKnown || 0), 0),
+              totalSavings: branchResults.reduce((s, r) => s + (r.summary.totalSavings || 0), 0),
+              totalOverdueCount: branchResults.reduce((s, r) => s + (r.summary.totalOverdueCount || 0), 0),
+              totalLiveOdCount: branchResults.reduce((s, r) => s + (r.summary.totalLiveOdCount || 0), 0),
+              totalClosedOdCount: branchResults.reduce((s, r) => s + (r.summary.totalClosedOdCount || 0), 0),
+              totalBadDebtsCount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsCount || 0), 0),
+              totalBadDebtsAmount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsAmount || 0), 0)
             }
           };
         })();
@@ -236,7 +272,13 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
         totalOverdueAmount,
         totalActualPending: result.summary.totalActualPending,
         totalBalancePending: result.summary.totalBalancePending,
+        totalCustomerKnown: result.summary.totalCustomerKnown || 0,
         totalSavings: result.summary.totalSavings,
+        totalOverdueCount: result.summary.totalOverdueCount || 0,
+        totalLiveOdCount: result.summary.totalLiveOdCount || 0,
+        totalClosedOdCount: result.summary.totalClosedOdCount || 0,
+        totalBadDebtsCount: result.summary.totalBadDebtsCount || 0,
+        totalBadDebtsAmount: result.summary.totalBadDebtsAmount || 0,
         highRiskCount
       },
       pendingList
@@ -279,6 +321,10 @@ router.get('/profit-loss', async (req: Request, res: Response) => {
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
+    if (!isValidOptionalDateParam(startDate) || !isValidOptionalDateParam(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid startDate or endDate query parameter' });
+      return;
+    }
     const staffId = req.query.staffId as string;
     const status = req.query.status as string;
 

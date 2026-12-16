@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Expense } from '../models/Expense';
 import { KmLog } from '../models/KmLog';
 import { Branch } from '../models/Branch';
@@ -50,6 +51,14 @@ router.use(authenticate);
 router.use(enforceBranchScope);
 router.use(requirePagePermission('expenses', 'VIEW'));
 
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid expense ID format' });
+    return;
+  }
+  next();
+});
+
 router.get('/categories', async (_req: Request, res: Response) => {
   try {
     const categories = await getOrInitExpenseCategories();
@@ -67,14 +76,16 @@ router.post('/categories', requirePagePermission('expenses', 'EDIT'), async (req
       return;
     }
     const existing = await getOrInitExpenseCategories();
-    const categories = sortCategories([...existing, cleanName]);
-    if (!existing.includes(cleanName) || existing.join('|') !== categories.join('|')) {
-      await Settings.findOneAndUpdate(
-        { branchId: null },
-        { $set: { expenseCategories: categories, expenseCategoriesInitialized: true } },
-        { upsert: true, new: true }
-      );
+    if (existing.includes(cleanName)) {
+      res.status(409).json({ success: false, message: `Expense category "${cleanName}" already exists` });
+      return;
     }
+    const categories = sortCategories([...existing, cleanName]);
+    await Settings.findOneAndUpdate(
+      { branchId: null },
+      { $set: { expenseCategories: categories, expenseCategoriesInitialized: true } },
+      { upsert: true, new: true }
+    );
     res.status(201).json({ success: true, category: cleanName, categories });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -124,8 +135,22 @@ router.get('/', async (req: Request, res: Response) => {
 
     if (startDate || endDate) {
       baseQuery.expenseDate = {};
-      if (startDate) baseQuery.expenseDate.$gte = new Date(String(startDate).includes('T') ? String(startDate) : `${String(startDate).trim()}T00:00:00.000Z`);
-      if (endDate) baseQuery.expenseDate.$lte = new Date(String(endDate).includes('T') ? String(endDate) : `${String(endDate).trim()}T23:59:59.999Z`);
+      if (startDate) {
+        const parsedStart = new Date(String(startDate).includes('T') ? String(startDate) : `${String(startDate).trim()}T00:00:00.000Z`);
+        if (isNaN(parsedStart.getTime())) {
+          res.status(400).json({ success: false, message: 'Invalid startDate query parameter' });
+          return;
+        }
+        baseQuery.expenseDate.$gte = parsedStart;
+      }
+      if (endDate) {
+        const parsedEnd = new Date(String(endDate).includes('T') ? String(endDate) : `${String(endDate).trim()}T23:59:59.999Z`);
+        if (isNaN(parsedEnd.getTime())) {
+          res.status(400).json({ success: false, message: 'Invalid endDate query parameter' });
+          return;
+        }
+        baseQuery.expenseDate.$lte = parsedEnd;
+      }
     }
 
     const perBranch = await mapAcrossUserBranches(req, branchId, 'expenses', async (branch) => {
@@ -176,7 +201,7 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
       res.status(400).json({ success: false, message: 'Branch and category are required' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'expenses', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'EDIT', branchId)) return;
 
     let finalAmount = parseFloat(amount);
     let fuelRate = parseFloat(customFuelRate) || 0;
@@ -213,6 +238,18 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
     }
 
     const branch = await withTenant('PP', () => Branch.findById(branchId).lean());
+    if (vchType === 'DR') {
+      const availableBal = paymentMethod === 'CASH'
+        ? Number((branch as any)?.cashBalance || 0)
+        : Number((branch as any)?.bankBalance || 0);
+      if (finalAmount > availableBal) {
+        res.status(400).json({
+          success: false,
+          message: `Insufficient branch ${paymentMethod === 'CASH' ? 'vault cash' : 'bank'} balance. Available: ₹${availableBal.toLocaleString('en-IN')}, Requested: ₹${finalAmount.toLocaleString('en-IN')}.`
+        });
+        return;
+      }
+    }
     const bCode = (branch?.code || 'PP').trim().toUpperCase();
     const expense = await withTenant(String(branchId), async () => {
       const voucherNumber = await getNextVoucherNumber(bCode, vchType, resolvedExpenseDate);
@@ -266,8 +303,8 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
   }
 });
 
-// Approve pending staff expense claim (Requires DELETE permission)
-router.put('/:id/approve', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
+// Approve pending staff expense claim (Requires EDIT permission)
+router.put('/:id/approve', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const located = await findTenantForId<any>(() => Expense.findById(req.params.id));
     if (!located || !located.doc) {
@@ -276,11 +313,25 @@ router.put('/:id/approve', requirePagePermission('expenses', 'DELETE'), async (r
     }
     const expense: any = located.doc;
 
-    if (!assertBranchActionPermission(req, res, 'expenses', 'DELETE', expense.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'EDIT', expense.branchId)) return;
 
     if (expense.status === 'APPROVED') {
       res.status(400).json({ success: false, message: 'Expense already approved' });
       return;
+    }
+
+    if (expense.amount > 0) {
+      const brDoc = await withTenant('PP', () => Branch.findById(expense.branchId).lean());
+      const availableBal = expense.paymentMethod === 'CASH'
+        ? Number((brDoc as any)?.cashBalance || 0)
+        : Number((brDoc as any)?.bankBalance || 0);
+      if (expense.amount > availableBal) {
+        res.status(400).json({
+          success: false,
+          message: `Insufficient branch ${expense.paymentMethod === 'CASH' ? 'vault cash' : 'bank'} balance to approve expense. Available: ₹${availableBal.toLocaleString('en-IN')}, Required: ₹${expense.amount.toLocaleString('en-IN')}.`
+        });
+        return;
+      }
     }
 
     await withTenant(located.tenant, async () => {
@@ -360,6 +411,29 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
     }
     if (expenseDate) {
       expense.expenseDate = new Date(expenseDate);
+    }
+
+    const nextMethod = paymentMethod || expense.paymentMethod;
+    const nextStatus = status || expense.status;
+    if (nextStatus === 'APPROVED' && expense.amount > 0) {
+      const brDoc = await withTenant('PP', () => Branch.findById(expense.branchId).lean());
+      let availableBal = nextMethod === 'CASH'
+        ? Number((brDoc as any)?.cashBalance || 0)
+        : Number((brDoc as any)?.bankBalance || 0);
+      if (wasApproved) {
+        const oldWasCash = oldMethod === 'CASH';
+        const nextIsCash = nextMethod === 'CASH';
+        if (oldWasCash === nextIsCash) {
+          availableBal += oldAmount < 0 ? -Math.abs(oldAmount) : Math.abs(oldAmount);
+        }
+      }
+      if (expense.amount > availableBal) {
+        res.status(400).json({
+          success: false,
+          message: `Insufficient branch ${nextMethod === 'CASH' ? 'vault cash' : 'bank'} balance. Available: ₹${availableBal.toLocaleString('en-IN')}, Required: ₹${expense.amount.toLocaleString('en-IN')}.`
+        });
+        return;
+      }
     }
 
     const newVchType: 'DR' | 'CR' = expense.amount < 0 ? 'CR' : 'DR';

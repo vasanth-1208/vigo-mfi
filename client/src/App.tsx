@@ -254,7 +254,7 @@ export const App: React.FC = () => {
                 <Route path="groups" element={<PermissionRoute pageKey="groups"><Groups /></PermissionRoute>} />
                 <Route path="groups/:id" element={<PermissionRoute pageKey="groups"><GroupDetail /></PermissionRoute>} />
                 <Route path="enquiries" element={<PermissionRoute pageKey="enquiries"><LoanEnquiries /></PermissionRoute>} />
-                <Route path="reloans" element={<PermissionRoute pageKey={['loans', 'enquiries']}><ReloanEligible /></PermissionRoute>} />
+                <Route path="reloans" element={<PermissionRoute pageKey="reloans"><ReloanEligible /></PermissionRoute>} />
                 <Route path="loans" element={<PermissionRoute pageKey="loans"><Loans /></PermissionRoute>} />
                 <Route path="loans/:id" element={<PermissionRoute pageKey="loans"><LoanDetail /></PermissionRoute>} />
                 <Route path="loan-tiers" element={<PermissionRoute pageKey="loan-tiers"><LoanTiers /></PermissionRoute>} />
@@ -264,7 +264,7 @@ export const App: React.FC = () => {
                 <Route path="notifications" element={<Notifications />} />
                 <Route path="approvals" element={<Navigate to="/loans" replace />} />
                 <Route path="collections" element={<PermissionRoute pageKey="collections"><Collections /></PermissionRoute>} />
-                <Route path="km-tracker" element={<KmTracker />} />
+                <Route path="km-tracker" element={<PermissionRoute pageKey="km-tracker"><KmTracker /></PermissionRoute>} />
                 <Route path="pending" element={<PermissionRoute pageKey="pending"><Pending /></PermissionRoute>} />
                 <Route path="overdue" element={<PermissionRoute pageKey="overdue"><OverduePage /></PermissionRoute>} />
                 <Route path="bad-debts" element={<PermissionRoute pageKey="bad-debts"><BadDebtsPage /></PermissionRoute>} />

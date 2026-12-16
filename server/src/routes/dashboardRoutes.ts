@@ -13,6 +13,7 @@ import { Expense } from '../models/Expense';
 import { getRouteDateForWeekday, invalidateCollectionsCache } from './collectionRoutes';
 import { getPendingOverdueRegister, getPendingOverdueSummary } from '../services/pendingService';
 import { getFullDailyLedger, onLedgerCacheInvalidate } from './cashbookRoutes';
+import { ReportService } from '../services/reportService';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { getSecondaryConnection, withTenant } from '../config/tenantContext';
@@ -74,7 +75,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     activeGroups,
     activeLoanDocs,
     loanFinancialsAgg,
-    interestCollectedAgg,
+    realizedInterestCollected,
     interestDiscountAgg,
     routeGroups,
     pendingData,
@@ -143,7 +144,12 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
                 { $ifNull: ['$totalPaid', 0] },
                 {
                   $cond: [
-                    { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] },
+                    {
+                      $and: [
+                        { $ne: ['$savingsReturned', false] },
+                        { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] }
+                      ]
+                    },
                     {
                       $max: [
                         0,
@@ -170,32 +176,43 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
                 }
               ]
             }
-          }
-        }
-      }
-    ]),
-    Installment.aggregate([
-      {
-        $match: {
-          ...aggBranchMatch,
-          paidAmount: { $gt: 0 },
-          status: { $nin: ['WAIVED', 'DISCOUNT'] }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalInterestCollected: {
+          },
+          savingsPendingReturnCount: {
             $sum: {
-              $min: [
-                { $ifNull: ['$allocatedInterest', 0] },
-                { $max: [0, { $subtract: [{ $ifNull: ['$paidAmount', 0] }, { $ifNull: ['$allocatedPrincipal', 0] }] }] }
+              $cond: [
+                {
+                  $and: [
+                    { $in: ['$status', ['CLOSED', 'SETTLED']] },
+                    { $eq: ['$savingsReturned', false] },
+                    { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          },
+          savingsPendingReturnAmount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $in: ['$status', ['CLOSED', 'SETTLED']] },
+                    { $eq: ['$savingsReturned', false] },
+                    { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
+                  ]
+                },
+                { $ifNull: ['$savingsAmount', 0] },
+                0
               ]
             }
           }
         }
       }
     ]),
+    ReportService.compileProfitLossData({
+      branchId: targetBranchId ? String(targetBranchId) : undefined
+    }).then((d: any) => Number(d?.summary?.revenue?.interestEarned ?? d?.revenue?.interestEarned ?? 0)).catch(() => 0),
     Expense.aggregate([
       {
         $match: {
@@ -279,13 +296,15 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     totalCollectedWithSavings: 0,
     totalPrincipalOutstanding: 0,
     totalRouteBalance: 0,
-    totalCollectedAmount: 0
+    totalCollectedAmount: 0,
+    savingsPendingReturnCount: 0,
+    savingsPendingReturnAmount: 0
   };
 
   const totalLoanAmountGiven = fin.totalLoanAmountGiven;
   const totalDocCharges = fin.totalDocCharges;
   const totalInterest = fin.totalInterest;
-  const totalInterestCollected = interestCollectedAgg?.[0]?.totalInterestCollected || 0;
+  const totalInterestCollected = Number(realizedInterestCollected) || 0;
   const totalInterestDiscount = interestDiscountAgg?.[0]?.totalInterestDiscount || 0;
   const interestDiscountCount = interestDiscountAgg?.[0]?.interestDiscountCount || 0;
   const totalCollectedWithSavings = fin.totalCollectedWithSavings;
@@ -553,6 +572,8 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     pendingApprovals,
     totalCashBalance,
     totalBankBalance,
+    savingsPendingReturnCount: fin.savingsPendingReturnCount || 0,
+    savingsPendingReturnAmount: fin.savingsPendingReturnAmount || 0,
     interBranchBalance,
     pendingIncomingTransfers
   };
@@ -639,6 +660,8 @@ router.get('/metrics', async (req: Request, res: Response) => {
       pendingApprovals: sumField('pendingApprovals'),
       totalCashBalance,
       totalBankBalance: sumField('totalBankBalance'),
+      savingsPendingReturnCount: sumField('savingsPendingReturnCount'),
+      savingsPendingReturnAmount: sumField('savingsPendingReturnAmount'),
       interBranchBalance: 0,
       pendingIncomingTransfers: perBranchMetrics.flatMap((m: any) => m.pendingIncomingTransfers || [])
     };

@@ -11,6 +11,15 @@ const router = Router();
 
 router.use(authenticate);
 
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  const s = String(idVal || '');
+  if (!s.startsWith('live-trf-') && !mongoose.Types.ObjectId.isValid(s)) {
+    res.status(400).json({ success: false, message: 'Invalid notification ID format' });
+    return;
+  }
+  next();
+});
+
 function buildNotificationFilter(user: any) {
   const userId = new mongoose.Types.ObjectId(String(user.id || user._id));
   const userBranchStr = extractBranchIdString(user.branchId);

@@ -323,7 +323,7 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       res.status(400).json({ success: false, message: 'Branch ID is required' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'groups', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'groups', 'EDIT', branchId)) return;
 
     let resolvedStaffId = staffId || null;
     let resolvedStaffName = staffName || '';

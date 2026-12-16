@@ -86,10 +86,21 @@ router.post('/', requirePagePermission('loan-tiers', 'EDIT'), async (req: Reques
       sortOrder = 99
     } = req.body;
 
-    if (!code || !name || !principal || !slabs || slabs.length === 0) {
+    if (!code || !name || !slabs || slabs.length === 0) {
       res.status(400).json({
         success: false,
         message: 'Code, Name, Principal amount, and Amortization Slabs are required.'
+      });
+      return;
+    }
+
+    const parsedPrincipal = Number(principal);
+    const parsedDocCharges = Number(docCharges ?? 0);
+    const parsedSortOrder = Number(sortOrder ?? 99);
+    if (!Number.isFinite(parsedPrincipal) || parsedPrincipal <= 0 || !Number.isFinite(parsedDocCharges) || parsedDocCharges < 0 || !Number.isFinite(parsedSortOrder)) {
+      res.status(400).json({
+        success: false,
+        message: 'Principal must be greater than 0, and Doc Charges / Sort Order cannot be negative.'
       });
       return;
     }
@@ -194,10 +205,31 @@ router.put('/:id', requirePagePermission('loan-tiers', 'EDIT'), async (req: Requ
     if (name) tier.name = name.trim();
     if (category) tier.category = category;
     if (frequency) tier.frequency = frequency;
-    if (principal !== undefined) tier.principal = Number(principal);
-    if (docCharges !== undefined) tier.docCharges = Number(docCharges);
+    if (principal !== undefined) {
+      const pNum = Number(principal);
+      if (!Number.isFinite(pNum) || pNum <= 0) {
+        res.status(400).json({ success: false, message: 'Principal amount must be greater than 0.' });
+        return;
+      }
+      tier.principal = pNum;
+    }
+    if (docCharges !== undefined) {
+      const dNum = Number(docCharges);
+      if (!Number.isFinite(dNum) || dNum < 0) {
+        res.status(400).json({ success: false, message: 'Doc Charges cannot be negative.' });
+        return;
+      }
+      tier.docCharges = dNum;
+    }
     if (isActive !== undefined) tier.isActive = Boolean(isActive);
-    if (sortOrder !== undefined) tier.sortOrder = Number(sortOrder);
+    if (sortOrder !== undefined) {
+      const sNum = Number(sortOrder);
+      if (!Number.isFinite(sNum)) {
+        res.status(400).json({ success: false, message: 'Invalid sort order.' });
+        return;
+      }
+      tier.sortOrder = sNum;
+    }
 
     if (slabs && Array.isArray(slabs) && slabs.length > 0) {
       const targetPrincipal = principal !== undefined ? Number(principal) : tier.principal;
@@ -229,6 +261,12 @@ router.put('/:id', requirePagePermission('loan-tiers', 'EDIT'), async (req: Requ
       tier.interestAmount = schedule.reduce((sum, item) => sum + (Number(item.interest) || 0), 0);
       tier.savingsAmount = schedule.reduce((sum, item) => sum + (Number(item.savings) || 0), 0);
       tier.totalPayable = schedule.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+    } else if (principal !== undefined && Array.isArray(tier.slabs) && tier.slabs.length > 0) {
+      const validationErr = validateAmortizationSlabs(tier.slabs, tier.principal);
+      if (validationErr) {
+        res.status(400).json({ success: false, message: validationErr });
+        return;
+      }
     }
 
     await tier.save();

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
+import { usePagePermission } from '../hooks/usePagePermission';
 import { getIstDateString } from '../utils/dateUtils';
 import { SortableTh } from './SortableTh';
 import { useTableSort } from '../utils/tableSort';
@@ -25,6 +26,9 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const isManagerOrAdmin = isAdmin || isBranchAdmin || isManager;
   const isCollectionStaff = user?.role === 'COLLECTION_STAFF';
+  const { canEdit: canEditKm, canDelete: canDeleteKm } = usePagePermission('km-tracker');
+  const canCreateTripPerm = isAdmin || canEditKm;
+  const canReviewKm = isManagerOrAdmin && (isAdmin || canEditKm) && !isReadOnlyBranch;
   const queryClient = useQueryClient();
 
   const [tripDate, setTripDate] = useState<string>(getIstDateString());
@@ -125,6 +129,28 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
     },
     onError: (err: any) => {
       alert(err?.message || 'Failed to delete KM trip');
+    }
+  });
+
+  const requestDeleteMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) => api.requestDeleteKmLog(id, reason),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
+      alert(res?.message || 'Deletion request submitted for manager approval');
+    },
+    onError: (err: any) => {
+      alert(err?.message || 'Failed to submit deletion request');
+    }
+  });
+
+  const reviewDeleteMutation = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'APPROVE' | 'REJECT' }) => api.reviewKmDeleteRequest(id, action),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
+      alert(res?.message || 'Deletion request updated');
+    },
+    onError: (err: any) => {
+      alert(err?.message || 'Failed to process deletion request');
     }
   });
 
@@ -232,7 +258,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       </div>
 
       {/* Add Travel Trip Form (Supports Multiple Trips Per Day) */}
-      {(isCollectionStaff || isManagerOrAdmin) && (
+      {(isCollectionStaff || isManagerOrAdmin) && canCreateTripPerm && (
         <form onSubmit={handleSubmitTrip} className="glass-card p-4 sm:p-5 rounded-2xl space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -523,28 +549,40 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                       <td className="px-4 py-3 text-right font-black font-mono text-stone-900 dark:text-stone-100 whitespace-nowrap">
                         {l.totalKm} km
                       </td>
-                      <td className="px-4 py-3 text-stone-700 dark:text-stone-300 max-w-xs">
-                        {l.routeNote || <span className="text-stone-400 italic">—</span>}
+                      <td className="px-4 py-3 text-stone-700 dark:text-stone-300 font-medium min-w-[200px] max-w-xs">
+                        <span className="bg-[#fcf9f2] dark:bg-[#142b1d] px-2 py-1 rounded border border-[#cde0d3] dark:border-emerald-800/60 text-[10px] leading-tight block whitespace-normal break-words">
+                          {l.routeNote || <span className="text-stone-400 italic">—</span>}
+                        </span>
                         {l.status === 'REJECTED' && l.rejectionReason && (
-                          <span className="block text-[10px] font-bold text-rose-700 mt-0.5">
+                          <span className="block text-[10px] font-bold text-rose-700 mt-1 whitespace-normal break-words">
                             Rejected: {l.rejectionReason}
                           </span>
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
-                            l.status === 'PAID'
-                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                              : l.status === 'APPROVED'
-                              ? 'bg-sky-100 text-sky-800 border-sky-300'
-                              : l.status === 'REJECTED'
-                              ? 'bg-rose-100 text-rose-800 border-rose-300'
-                              : 'bg-amber-100 text-amber-900 border-amber-300'
-                          }`}
-                        >
-                          {l.status}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              l.status === 'PAID'
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : l.status === 'APPROVED'
+                                ? 'bg-sky-100 text-sky-800 border-sky-300'
+                                : l.status === 'REJECTED'
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : 'bg-amber-100 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            {l.status}
+                          </span>
+                          {l.status === 'PENDING' && l.deletionRequested && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-100 text-rose-800 border border-rose-300"
+                              title={l.deletionReason || 'Deletion requested by staff'}
+                            >
+                              Delete Requested
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
                         {l.status === 'PAID' ? (
@@ -562,7 +600,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          {isManagerOrAdmin && l.status === 'PENDING' && (
+                          {canReviewKm && l.status === 'PENDING' && (
                             <>
                               <button
                                 type="button"
@@ -584,7 +622,33 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                               </button>
                             </>
                           )}
-                          {l.status !== 'PAID' && (isManagerOrAdmin || l.status === 'PENDING' || l.status === 'REJECTED') && (
+                          {canReviewKm && l.status === 'PENDING' && l.deletionRequested && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={reviewDeleteMutation.isPending}
+                                onClick={() => {
+                                  if (window.confirm(`Approve deletion of Trip #${l.tripNumber || 1} (${l.totalKm} km)?`)) {
+                                    reviewDeleteMutation.mutate({ id: lid, action: 'APPROVE' });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-700 hover:bg-rose-800 text-white rounded-lg text-[10px] font-black cursor-pointer"
+                                title={l.deletionReason || 'Approve staff deletion request'}
+                              >
+                                <Trash2 className="w-3 h-3" /> Approve Del
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reviewDeleteMutation.isPending}
+                                onClick={() => reviewDeleteMutation.mutate({ id: lid, action: 'REJECT' })}
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-stone-200 hover:bg-stone-300 text-stone-800 rounded-lg text-[10px] font-bold cursor-pointer"
+                                title="Reject deletion request and keep trip pending"
+                              >
+                                Keep
+                              </button>
+                            </>
+                          )}
+                          {isManagerOrAdmin && l.status !== 'PAID' && canDeleteKm && !isReadOnlyBranch && (
                             <button
                               type="button"
                               onClick={() => {
@@ -597,6 +661,32 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
+                          )}
+                          {!isManagerOrAdmin && canEditKm && !isReadOnlyBranch && l.status === 'PENDING' && !l.deletionRequested && (
+                            <button
+                              type="button"
+                              disabled={requestDeleteMutation.isPending}
+                              onClick={() => {
+                                const reason = window.prompt(`Reason to request deletion for Trip #${l.tripNumber || 1} (${l.totalKm} km)?`, '');
+                                if (reason === null) return;
+                                requestDeleteMutation.mutate({ id: lid, reason: reason.trim() });
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg text-[10px] font-bold cursor-pointer"
+                              title="Request manager approval to delete this pending trip"
+                            >
+                              <Trash2 className="w-3 h-3" /> Request Delete
+                            </button>
+                          )}
+                          {!isManagerOrAdmin && l.status === 'PENDING' && l.deletionRequested && (
+                            <span
+                              className="text-[10px] font-bold text-amber-800 italic"
+                              title={l.deletionReason || 'Awaiting manager approval'}
+                            >
+                              Awaiting Delete Review
+                            </span>
+                          )}
+                          {!isManagerOrAdmin && l.status !== 'PENDING' && (
+                            <span className="text-stone-400">—</span>
                           )}
                         </div>
                         {rejectTargetId === lid && (

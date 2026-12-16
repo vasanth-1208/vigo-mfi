@@ -176,12 +176,19 @@ export async function mapAcrossUserBranches<T>(
 export async function findTenantForId<T = any>(
   fetcher: () => Promise<T | null>
 ): Promise<{ tenant: 'PP' | 'SECONDARY'; doc: T } | null> {
-  const primaryDoc = await withTenant('PP', fetcher);
-  if (primaryDoc) return { tenant: 'PP', doc: primaryDoc };
-  if (!getSecondaryConnection()) return null;
-  const secDoc = await withTenant('SECONDARY', fetcher);
-  if (secDoc) return { tenant: 'SECONDARY', doc: secDoc };
-  return null;
+  try {
+    const primaryDoc = await withTenant('PP', fetcher);
+    if (primaryDoc) return { tenant: 'PP', doc: primaryDoc };
+    if (!getSecondaryConnection()) return null;
+    const secDoc = await withTenant('SECONDARY', fetcher);
+    if (secDoc) return { tenant: 'SECONDARY', doc: secDoc };
+    return null;
+  } catch (err: any) {
+    if (err?.name === 'CastError' || String(err?.message || '').includes('Cast to ObjectId failed')) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /**

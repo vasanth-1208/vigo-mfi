@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { User } from '../models/User';
 import { Group } from '../models/Group';
@@ -25,6 +26,14 @@ import { resolveScopedBranchId } from '../utils/branchScope';
 const router = Router();
 
 router.use(authenticate);
+
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid user ID format' });
+    return;
+  }
+  next();
+});
 
 router.get('/', async (req: Request, res: Response) => {
   try {
@@ -94,7 +103,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
       return;
     }
 
-    if (effectiveBranchId && !assertBranchActionPermission(req, res, 'staff', 'DELETE', effectiveBranchId)) {
+    if (effectiveBranchId && !assertBranchActionPermission(req, res, 'staff', 'EDIT', effectiveBranchId)) {
       return;
     }
 

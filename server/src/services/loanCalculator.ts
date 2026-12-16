@@ -23,6 +23,7 @@ export interface LoanCalculationInput {
   savingsAmount?: number;
   tenureWeeks?: number;
   startDate: Date;
+  firstInstallmentDate?: Date | null;
   collectionDay?: WeekdayName | string;
   frequency?: 'WEEKLY' | 'MONTHLY' | 'DAILY' | string;
   monthlyScheduleType?: 'DATE_OF_MONTH' | 'DAY_OF_WEEK_PATTERN';
@@ -102,18 +103,32 @@ export function calculateInstallmentDueDate(
   monthlyScheduleType: 'DATE_OF_MONTH' | 'DAY_OF_WEEK_PATTERN' = 'DATE_OF_MONTH',
   monthlyDayOfMonth: number = 5,
   monthlyWeekOrdinal: number = 2,
-  monthlyWeekday: string = 'FRIDAY'
+  monthlyWeekday: string = 'FRIDAY',
+  firstInstallmentDate?: Date | null
 ): Date {
   const effectiveFreq = collectionDay === 'MONTHLY' ? 'MONTHLY' : (frequency || 'WEEKLY');
+  const customFirst =
+    firstInstallmentDate && !isNaN(new Date(firstInstallmentDate).getTime())
+      ? (() => {
+          const d = new Date(firstInstallmentDate);
+          d.setUTCHours(12, 0, 0, 0);
+          return d;
+        })()
+      : null;
 
   if (effectiveFreq === 'WEEKLY') {
-    const firstDueDate = getNextWeekdayDate(loanDate, collectionDay || 'MONDAY');
+    const firstDueDate = customFirst || getNextWeekdayDate(loanDate, collectionDay || 'MONDAY');
     const d = new Date(firstDueDate);
     d.setUTCDate(firstDueDate.getUTCDate() + (installmentIndex * 7));
     return d;
   }
 
   if (effectiveFreq === 'DAILY') {
+    if (customFirst) {
+      const d = new Date(customFirst);
+      d.setUTCDate(customFirst.getUTCDate() + installmentIndex);
+      return d;
+    }
     const d = new Date(loanDate);
     d.setUTCHours(12, 0, 0, 0);
     d.setUTCDate(d.getUTCDate() + installmentIndex + 1);
@@ -121,6 +136,19 @@ export function calculateInstallmentDueDate(
   }
 
   // MONTHLY
+  if (customFirst) {
+    if (installmentIndex === 0) return customFirst;
+    const targetMonthIndex = customFirst.getUTCMonth() + installmentIndex;
+    const targetYear = customFirst.getUTCFullYear() + Math.floor(targetMonthIndex / 12);
+    const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+    if (monthlyScheduleType === 'DAY_OF_WEEK_PATTERN') {
+      return getNthWeekdayOfMonth(targetYear, targetMonth, monthlyWeekday || 'FRIDAY', monthlyWeekOrdinal || 2);
+    }
+    const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(daysInMonth, Math.max(1, customFirst.getUTCDate()));
+    return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0));
+  }
+
   const start = new Date(loanDate);
   const targetMonthIndex = start.getUTCMonth() + installmentIndex + 1;
   const targetYear = start.getUTCFullYear() + Math.floor(targetMonthIndex / 12);
@@ -140,15 +168,15 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   const productType = input.productType || 'CUSTOM';
   const isExplicitCustom = input.productType === 'CUSTOM';
 
-  // Always load active tiers strictly from MongoDB LoanTier collection
+  // Always load tiers from MongoDB LoanTier collection (allow inactive tier when matching an existing loan's productType code; skip for CUSTOM)
   let matchingPreset: any = undefined;
   if (!isExplicitCustom) {
-    const dbTiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
     const reqFreq = input.frequency ? String(input.frequency).toUpperCase() : undefined;
     if (input.productType) {
-      matchingPreset = dbTiers.find(p => p.code === input.productType);
+      matchingPreset = await LoanTier.findOne({ code: input.productType }).lean();
     }
     if (!matchingPreset) {
+      const dbTiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
       matchingPreset = dbTiers.find(p =>
         p.principal === principal &&
         (input.tenureWeeks ? p.tenureWeeks === input.tenureWeeks : true) &&
@@ -181,7 +209,8 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
         input.monthlyScheduleType,
         input.monthlyDayOfMonth,
         input.monthlyWeekOrdinal,
-        input.monthlyWeekday
+        input.monthlyWeekday,
+        input.firstInstallmentDate
       );
 
       schedule.push({
@@ -244,7 +273,8 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
       input.monthlyScheduleType,
       input.monthlyDayOfMonth,
       input.monthlyWeekOrdinal,
-      input.monthlyWeekday
+      input.monthlyWeekday,
+      input.firstInstallmentDate
     );
 
     const expAmt = weeklyInstallments[i];

@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Branch } from '../models/Branch';
 import { User } from '../models/User';
 import { Loan } from '../models/Loan';
@@ -13,6 +14,14 @@ import { ENV } from '../config/env';
 const router = Router();
 
 router.use(authenticate);
+
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid branch ID format' });
+    return;
+  }
+  next();
+});
 
 router.get('/', async (req: Request, res: Response) => {
   try {
@@ -56,12 +65,23 @@ const normalizeCurrentAccountsInput = (rawList: any, fallbackNumber?: string) =>
 router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { code, name, address, phone, currentAccountNumber, currentAccounts } = req.body;
+    const cleanCode = String(code || '').trim().toUpperCase();
+    const cleanName = String(name || '').trim();
+    if (!cleanCode || !cleanName) {
+      res.status(400).json({ success: false, message: 'Branch code and name are required' });
+      return;
+    }
+    const dupCode = await Branch.exists({ code: cleanCode });
+    if (dupCode) {
+      res.status(409).json({ success: false, message: `Branch code "${cleanCode}" already exists` });
+      return;
+    }
     const cleanedCAs = normalizeCurrentAccountsInput(currentAccounts, currentAccountNumber);
     const primaryCa = cleanedCAs[0]?.accountNumber || String(currentAccountNumber || '').trim();
     const initialBankBal = cleanedCAs.reduce((sum: number, c: any) => sum + (Number(c.balance) || 0), 0);
     const branch = await Branch.create({
-      code,
-      name,
+      code: cleanCode,
+      name: cleanName,
       address,
       phone,
       currentAccountNumber: primaryCa,
@@ -75,6 +95,10 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
     invalidateBranchScopeCache();
     res.status(201).json({ success: true, branch });
   } catch (error: any) {
+    if (error?.code === 11000) {
+      res.status(409).json({ success: false, message: 'Branch code already exists' });
+      return;
+    }
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -98,6 +122,9 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
       const cleanedCAs = normalizeCurrentAccountsInput(currentAccounts, currentAccountNumber);
       branch.currentAccounts = cleanedCAs as any;
       branch.currentAccountNumber = cleanedCAs[0]?.accountNumber || '';
+      const now = new Date();
+      branch.caUpdatedAt = now;
+      branch.manualCaUpdatedAt = now;
       const caSum = cleanedCAs.reduce((s: number, c: any) => s + (Number(c.balance) || 0), 0);
       if (cleanedCAs.length > 0 && (caSum > 0 || bankBalance === undefined)) {
         branch.bankBalance = caSum;
@@ -108,6 +135,9 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
       if (currentAccountNumber !== undefined) branch.currentAccountNumber = String(currentAccountNumber || '').trim();
       if (bankBalance !== undefined && Number.isFinite(Number(bankBalance))) {
         branch.bankBalance = Number(bankBalance);
+        const now = new Date();
+        branch.caUpdatedAt = now;
+        branch.manualCaUpdatedAt = now;
       }
     }
     if (cashBalance !== undefined && Number.isFinite(Number(cashBalance))) {

@@ -356,7 +356,7 @@ export const Branches: React.FC = () => {
 
       {/* Add Branch Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <h3 className="text-lg font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
@@ -511,7 +511,7 @@ export const Branches: React.FC = () => {
       )}
       {/* Edit Branch Modal (Admin Only - All Fields) */}
       {editingBranch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <div>
@@ -673,6 +673,9 @@ export const Branches: React.FC = () => {
                   {editBranchForm.currentAccounts.length === 0 && (
                     <p className="text-[11px] text-stone-400 italic">No current accounts added yet.</p>
                   )}
+                  <p className="text-[10px] text-blue-700 font-medium pt-0.5">
+                    Updating CA balance here automatically syncs to Today&apos;s Vault Denomination CA tally.
+                  </p>
                 </div>
               </div>
 

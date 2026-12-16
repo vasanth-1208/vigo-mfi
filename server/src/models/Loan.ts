@@ -61,6 +61,7 @@ export interface ILoan extends Document {
   month?: string;
   collectionDay?: string;
   loanDate?: Date;
+  firstInstallmentDate?: Date | null;
   groupNo?: string;
   area?: string;
   groupName?: string;
@@ -87,6 +88,12 @@ export interface ILoan extends Document {
   totalPaid: number;
   earlySettlementDiscount: number;
   closedDate: Date | null;
+  savingsReturned?: boolean;
+  savingsReturnedDate?: Date | null;
+  savingsReturnMethod?: string;
+  savingsReturnCurrentAccountId?: mongoose.Types.ObjectId | null;
+  savingsReturnRemarks?: string;
+  savingsReturnedBy?: mongoose.Types.ObjectId | null;
   excludeFromCashbook?: boolean;
   notes: string;
   createdAt: Date;
@@ -148,6 +155,7 @@ const LoanSchema: Schema = new Schema(
     month: { type: String, default: '' },
     collectionDay: { type: String, default: '' },
     loanDate: { type: Date, default: Date.now },
+    firstInstallmentDate: { type: Date, default: null },
     groupNo: { type: String, default: '' },
     area: { type: String, default: '', trim: true },
     groupName: { type: String, default: '', trim: true },
@@ -176,6 +184,12 @@ const LoanSchema: Schema = new Schema(
     totalPaid: { type: Number, default: 0 },
     earlySettlementDiscount: { type: Number, default: 0 },
     closedDate: { type: Date, default: null },
+    savingsReturned: { type: Boolean, default: undefined },
+    savingsReturnedDate: { type: Date, default: null },
+    savingsReturnMethod: { type: String, default: '' },
+    savingsReturnCurrentAccountId: { type: Schema.Types.ObjectId, default: null },
+    savingsReturnRemarks: { type: String, default: '' },
+    savingsReturnedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     excludeFromCashbook: { type: Boolean, default: false },
     notes: { type: String, default: '' }
   },

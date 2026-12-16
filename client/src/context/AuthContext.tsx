@@ -139,21 +139,49 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [token, isOnline, logout]);
 
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     if (!navigator.onLine) return;
     try {
       const res: any = await api.getMe();
       if (res.success && res.user) {
         const cleanUser = normalizeUser(res.user);
-        setUser(cleanUser);
         if (cleanUser) {
+          setUser((prev) => {
+            if (prev && JSON.stringify(prev) === JSON.stringify(cleanUser)) {
+              return prev;
+            }
+            return cleanUser;
+          });
           authStorage.updateUser(cleanUser);
         }
       }
     } catch {
       // ignore offline
     }
-  };
+  }, []);
+
+  // Dynamically refresh user permissions when tab regains focus or periodically while online
+  useEffect(() => {
+    if (!token || !isOnline) return;
+    let lastCheckedAt = Date.now();
+
+    const syncPermissions = () => {
+      if (!navigator.onLine || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastCheckedAt < 5000) return;
+      lastCheckedAt = now;
+      void refreshUser();
+    };
+
+    window.addEventListener('focus', syncPermissions);
+    document.addEventListener('visibilitychange', syncPermissions);
+    const intervalId = window.setInterval(syncPermissions, 30000);
+    return () => {
+      window.removeEventListener('focus', syncPermissions);
+      document.removeEventListener('visibilitychange', syncPermissions);
+      window.clearInterval(intervalId);
+    };
+  }, [token, isOnline, refreshUser]);
 
   const updateUserLocally = (fields: Partial<User>) => {
     setUser(prev => {

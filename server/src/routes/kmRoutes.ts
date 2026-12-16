@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { KmLog } from '../models/KmLog';
 import { Expense } from '../models/Expense';
 import { Branch } from '../models/Branch';
@@ -20,6 +21,14 @@ import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 const router = Router();
 router.use(authenticate);
 router.use(enforceBranchScope);
+
+router.param('id', (_req: Request, res: Response, next, idVal) => {
+  if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
+    res.status(400).json({ success: false, message: 'Invalid KM log ID format' });
+    return;
+  }
+  next();
+});
 
 const kmPayLocks = new Map<string, Promise<any>>();
 async function withKmPayLock<T>(branchId: string, fn: () => Promise<T>): Promise<T> {
@@ -45,13 +54,9 @@ const isManagerOrAdminRole = (role?: string) =>
   ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'].includes(role || '');
 
 const canViewKmLogs = (req: Request, branchId?: any) => {
-  if (req.user?.role === 'MAIN_ADMIN' || req.user?.role === 'COLLECTION_STAFF') return true;
+  if (req.user?.role === 'MAIN_ADMIN') return true;
   const scope = branchId || getRequestTargetBranchId(req) || req.user?.branchId || 'ALL';
-  return (
-    hasMinPermission(getUserPagePermission(req.user, 'collections', scope), 'VIEW') ||
-    hasMinPermission(getUserPagePermission(req.user, 'cashbook', scope), 'VIEW') ||
-    hasMinPermission(getUserPagePermission(req.user, 'expenses', scope), 'VIEW')
-  );
+  return hasMinPermission(getUserPagePermission(req.user, 'km-tracker', scope), 'VIEW');
 };
 
 // List KM trip logs (Collection Staff sees own trips; Manager/Admin sees all branch staff trips)
@@ -74,6 +79,12 @@ router.get('/', async (req: Request, res: Response) => {
       baseQuery.status = status;
     }
 
+    const isValidDateKey = (v?: string) => !v || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(new Date(`${v}T00:00:00.000Z`).getTime()));
+    if (!isValidDateKey(date) || !isValidDateKey(startDate) || !isValidDateKey(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid date filter format. Expected YYYY-MM-DD.' });
+      return;
+    }
+
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       baseQuery.dateKey = date;
     } else if (startDate || endDate) {
@@ -82,7 +93,7 @@ router.get('/', async (req: Request, res: Response) => {
       if (endDate) baseQuery.dateKey.$lte = endDate;
     }
 
-    const permKey = req.user?.role === 'COLLECTION_STAFF' ? 'collections' : 'cashbook';
+    const permKey = 'km-tracker';
     const perBranch = await mapAcrossUserBranches(req, branchId, permKey, async (branch) => {
       const q: any = { ...baseQuery };
       if (branch._id) q.branchId = branch._id;
@@ -146,16 +157,7 @@ router.post('/', async (req: Request, res: Response) => {
       return;
     }
 
-    if (req.user?.role !== 'COLLECTION_STAFF' && req.user?.role !== 'MAIN_ADMIN') {
-      const canCol = hasMinPermission(getUserPagePermission(req.user, 'collections', branchId), 'EDIT');
-      const canCash = hasMinPermission(getUserPagePermission(req.user, 'cashbook', branchId), 'EDIT');
-      if (!canCol && !canCash) {
-        res.status(403).json({ success: false, message: 'Forbidden: EDIT permission required to log KM trips' });
-        return;
-      }
-    } else if (req.user?.role === 'COLLECTION_STAFF') {
-      if (!assertBranchActionPermission(req, res, 'collections', 'EDIT', branchId)) return;
-    }
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', branchId)) return;
 
     let startKm = 0;
     let endKm = 0;
@@ -243,9 +245,16 @@ router.post('/:id/review', async (req: Request, res: Response) => {
       return;
     }
     const doc = located.doc;
-    if (!assertBranchActionPermission(req, res, 'cashbook', 'EDIT', doc.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', doc.branchId)) return;
     if (doc.status === 'PAID') {
       res.status(400).json({ success: false, message: 'Paid KM trips cannot be modified' });
+      return;
+    }
+    if (doc.deletionRequested) {
+      res.status(400).json({
+        success: false,
+        message: 'A staff deletion request is pending for this KM trip. Review the deletion request before approving or rejecting.'
+      });
       return;
     }
 
@@ -255,6 +264,8 @@ router.post('/:id/review', async (req: Request, res: Response) => {
       doc.approvedByName = req.user?.name || 'Manager';
       doc.approvedAt = new Date();
       doc.rejectionReason = action === 'REJECT' ? String(rejectionReason || '').trim() : '';
+      doc.deletionRequested = false;
+      doc.deletionReason = '';
       await doc.save();
     });
 
@@ -291,7 +302,7 @@ router.post('/pay', async (req: Request, res: Response) => {
       return;
     }
     const branchId = firstLoc.doc.branchId;
-    if (!assertBranchActionPermission(req, res, 'cashbook', 'EDIT', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', branchId)) return;
 
     const result = await withKmPayLock(String(branchId), () => withTenant(firstLoc.tenant, async () => {
       const docs = await KmLog.find({ _id: { $in: ids }, branchId });
@@ -328,6 +339,29 @@ router.post('/pay', async (req: Request, res: Response) => {
 
       const createdExpenses: any[] = [];
       let totalPaidOut = 0;
+
+      // Verify sufficient vault cash / bank balance BEFORE mutating any KM logs or expenses
+      let plannedTotalPayout = 0;
+      for (const [, staffDocs] of byStaff.entries()) {
+        const staffKm = Math.round(staffDocs.reduce((s, d) => s + Number(d.totalKm || 0), 0) * 100) / 100;
+        const staffAmount = Math.round(staffKm * ratePerKm);
+        if (staffAmount > 0) plannedTotalPayout += staffAmount;
+      }
+      if (plannedTotalPayout <= 0) {
+        const err: any = new Error('Calculated KM fuel payout must be greater than ₹0.');
+        err.statusCode = 400;
+        throw err;
+      }
+      const availableBal = payMode === 'CASH'
+        ? Number((branchDoc as any)?.cashBalance || 0)
+        : Number((branchDoc as any)?.bankBalance || 0);
+      if (plannedTotalPayout > availableBal) {
+        const err: any = new Error(
+          `Insufficient branch ${payMode === 'CASH' ? 'vault cash' : 'bank'} balance for KM fuel payout. Available: ₹${availableBal.toLocaleString('en-IN')}, Required: ₹${plannedTotalPayout.toLocaleString('en-IN')}.`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
 
       for (const [staffKey, staffDocs] of byStaff.entries()) {
         const staffName = staffDocs[0].staffName || 'Staff';
@@ -422,24 +456,111 @@ router.post('/pay', async (req: Request, res: Response) => {
   }
 });
 
-// Delete a PENDING or REJECTED KM trip
+// Staff request deletion of their own PENDING KM trip (before approval only)
+router.post('/:id/request-delete', async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => KmLog.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'KM trip entry not found' });
+      return;
+    }
+    const doc = located.doc;
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', doc.branchId)) return;
+
+    const isSelf = String(doc.staffId) === String(req.user?.id || req.user?._id);
+    if (!isManagerOrAdminRole(req.user?.role) && !isSelf) {
+      res.status(403).json({ success: false, message: 'You can only request deletion for your own KM trips' });
+      return;
+    }
+    if (doc.status !== 'PENDING') {
+      res.status(400).json({ success: false, message: 'Deletion can only be requested before approval (PENDING trips only)' });
+      return;
+    }
+    if (doc.deletionRequested) {
+      res.status(400).json({ success: false, message: 'A deletion request is already pending for this KM trip' });
+      return;
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    await withTenant(located.tenant, async () => {
+      doc.deletionRequested = true;
+      doc.deletionReason = reason || 'Staff requested deletion before approval';
+      doc.deletionRequestedById = req.user?.id || null;
+      doc.deletionRequestedByName = req.user?.name || req.user?.username || 'Staff';
+      doc.deletionRequestedAt = new Date();
+      await doc.save();
+    });
+
+    res.json({ success: true, log: doc, message: 'Deletion request submitted for manager approval' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Manager / Admin approve or reject a staff KM deletion request (before approval)
+router.post('/:id/review-delete', async (req: Request, res: Response) => {
+  try {
+    if (!isManagerOrAdminRole(req.user?.role)) {
+      res.status(403).json({ success: false, message: 'Only Branch Manager or Admin can review KM deletion requests' });
+      return;
+    }
+    const action = String(req.body?.action || '').toUpperCase();
+    if (action !== 'APPROVE' && action !== 'REJECT') {
+      res.status(400).json({ success: false, message: 'action must be APPROVE or REJECT' });
+      return;
+    }
+
+    const located = await findTenantForId<any>(() => KmLog.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'KM trip entry not found' });
+      return;
+    }
+    const doc = located.doc;
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', doc.branchId)) return;
+    if (doc.status !== 'PENDING') {
+      res.status(400).json({ success: false, message: 'Only PENDING trips can be reviewed for deletion' });
+      return;
+    }
+
+    if (action === 'APPROVE') {
+      await withTenant(located.tenant, () => KmLog.findByIdAndDelete(doc._id));
+      res.json({ success: true, deleted: true, message: 'KM deletion request approved and trip removed' });
+      return;
+    }
+
+    await withTenant(located.tenant, async () => {
+      doc.deletionRequested = false;
+      doc.deletionReason = '';
+      doc.deletionRequestedById = null;
+      doc.deletionRequestedByName = '';
+      doc.deletionRequestedAt = null;
+      await doc.save();
+    });
+    res.json({ success: true, deleted: false, log: doc, message: 'KM deletion request rejected' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Direct hard delete of unpaid KM trip (Admin / Full Access only; Collection Staff must use request-delete before approval)
 router.delete('/:id', async (req: Request, res: Response) => {
   try {
+    if (!isManagerOrAdminRole(req.user?.role)) {
+      res.status(403).json({
+        success: false,
+        message: 'Staff cannot delete KM trips directly. Please submit a deletion request before approval.'
+      });
+      return;
+    }
     const located = await findTenantForId<any>(() => KmLog.findById(req.params.id));
     if (!located || !located.doc) {
       res.status(404).json({ success: false, message: 'KM trip not found' });
       return;
     }
     const doc = located.doc;
-    const permPage = isManagerOrAdminRole(req.user?.role) ? 'cashbook' : 'collections';
-    if (!assertBranchActionPermission(req, res, permPage, 'EDIT', doc.branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'DELETE', doc.branchId)) return;
     if (doc.status === 'PAID') {
       res.status(400).json({ success: false, message: 'Paid KM trips cannot be deleted' });
-      return;
-    }
-    const isSelf = String(doc.staffId) === String(req.user?.id || req.user?._id);
-    if (!isManagerOrAdminRole(req.user?.role) && (!isSelf || doc.status === 'APPROVED')) {
-      res.status(403).json({ success: false, message: 'You can only delete your own pending/rejected trips' });
       return;
     }
 

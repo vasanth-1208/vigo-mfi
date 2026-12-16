@@ -14,6 +14,7 @@ import { SortableTh } from './SortableTh';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
 import { useTableSort } from '../utils/tableSort';
 import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 const formatInr = (val: number | undefined | null) => {
   const num = Math.round(val || 0);
@@ -645,8 +646,16 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
                   <td className="px-4 py-3 text-right font-bold whitespace-nowrap"><span className="text-[#8c6118] dark:!text-[#ecc26a]">{formatInr(d.docCharges)}</span></td>
                   <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">{formatInr(d.totalPayable)}</td>
                   <td className="px-4 py-3 text-right">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      {d.status}
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      d.status === 'CLOSED_OD' || d.status === 'OVERDUE'
+                        ? 'bg-rose-100 text-rose-800 border-rose-300'
+                        : d.status === 'LIVE_OD'
+                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                        : d.status === 'BAD_DEBT'
+                        ? 'bg-purple-100 text-purple-900 border-purple-300'
+                        : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                    }`}>
+                      {formatLoanStatusLabel(d.status)}
                     </span>
                   </td>
                 </tr>

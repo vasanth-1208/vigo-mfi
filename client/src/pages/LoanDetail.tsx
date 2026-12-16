@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -12,7 +12,9 @@ import {
   UserCheck,
   Edit3,
   X,
-  ExternalLink
+  ExternalLink,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
@@ -27,16 +29,17 @@ import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumbe
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { selectedBranchId } = useBranch();
+  const { selectedBranchId, branches } = useBranch();
   const { user } = useAuth();
   const { canEdit: pageCanEdit, canDelete: pageCanDelete } = usePagePermission('loans');
   const queryClient = useQueryClient();
   const [isSettleModalOpen, setIsSettleModalOpen] = useState(false);
   const [settleDate, setSettleDate] = useState<string>(getIstDateString());
   const [settleMethod, setSettleMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [settleCaId, setSettleCaId] = useState<string>('');
   const [settleRemarks, setSettleRemarks] = useState('');
   const [manualDiscount, setManualDiscount] = useState<number>(0);
-  const [deductSavings, setDeductSavings] = useState<boolean>(false);
+  const [savingsReturnOption, setSavingsReturnOption] = useState<'RETURN_NOW' | 'OFFSET' | 'HOLD'>('RETURN_NOW');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [selectedStaffId, setSelectedStaffId] = useState('');
 
@@ -65,6 +68,7 @@ export const LoanDetail: React.FC = () => {
     notes: ''
   });
   const [editLoanError, setEditLoanError] = useState('');
+  const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
 
   const approveMutation = useMutation({
     mutationFn: () => api.approveLoan(id!, `Approved by ${user?.name}`),
@@ -197,6 +201,71 @@ export const LoanDetail: React.FC = () => {
 
   const rawInstallments = data?.installments || [];
   const rawPayments = data?.payments || [];
+
+  const paymentsByInstallment = useMemo(() => {
+    const map: Record<string, any[]> = {};
+    const instIdByNo = new Map<number, string>();
+    for (const ins of rawInstallments) {
+      if (ins?._id) {
+        map[String(ins._id)] = [];
+        instIdByNo.set(Number(ins.installmentNumber), String(ins._id));
+      }
+    }
+
+    for (const p of rawPayments) {
+      if (!p || p.isReversed) continue;
+      const allocs = Array.isArray(p.allocations) ? p.allocations : [];
+      if (allocs.length > 0) {
+        for (const a of allocs) {
+          const targetId = a.installmentId
+            ? String(a.installmentId)
+            : instIdByNo.get(Number(a.installmentNumber));
+          if (!targetId || !map[targetId]) continue;
+          map[targetId].push({
+            _id: `${p._id}-${a.installmentNumber || targetId}`,
+            receiptNumber: p.receiptNumber,
+            paymentDate: p.paymentDate || p.createdAt,
+            createdAt: p.createdAt,
+            amount: a.amount ?? p.amount,
+            principalPortion: a.principalPortion || 0,
+            interestPortion: a.interestPortion || 0,
+            savingsPortion: a.savingsPortion || 0,
+            paymentMethod: p.paymentMethod || 'CASH',
+            remarks: p.remarks || '',
+            isSyntheticLedger: Boolean(p.isSyntheticLedger)
+          });
+        }
+      } else if (p.isSyntheticLedger) {
+        const m = String(p.receiptNumber || '').match(/LEDGER-[WM](\d+)/i);
+        const targetId = m ? instIdByNo.get(Number(m[1])) : undefined;
+        if (targetId && map[targetId]) {
+          map[targetId].push({
+            _id: p._id,
+            receiptNumber: p.receiptNumber,
+            paymentDate: p.paymentDate || p.createdAt,
+            createdAt: p.createdAt,
+            amount: p.amount || 0,
+            principalPortion: 0,
+            interestPortion: 0,
+            savingsPortion: 0,
+            paymentMethod: p.paymentMethod || 'CASH',
+            remarks: p.remarks || '',
+            isSyntheticLedger: true
+          });
+        }
+      }
+    }
+
+    for (const key of Object.keys(map)) {
+      map[key].sort((a, b) => {
+        const tA = new Date(a.paymentDate || a.createdAt || 0).getTime();
+        const tB = new Date(b.paymentDate || b.createdAt || 0).getTime();
+        if (tA !== tB) return tA - tB;
+        return String(a.receiptNumber || '').localeCompare(String(b.receiptNumber || ''), undefined, { numeric: true });
+      });
+    }
+    return map;
+  }, [rawInstallments, rawPayments]);
 
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(rawInstallments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
@@ -412,7 +481,7 @@ export const LoanDetail: React.FC = () => {
             </button>
           )}
 
-          {canDelete && (loan.status === 'VERIFIED' || loan.status === 'SUBMITTED' || loan.status === 'PENDING_VERIFICATION') && (
+          {canEditLoan && (loan.status === 'VERIFIED' || loan.status === 'SUBMITTED' || loan.status === 'PENDING_VERIFICATION') && (
             <>
               <button
                 onClick={() => approveMutation.mutate()}
@@ -431,7 +500,7 @@ export const LoanDetail: React.FC = () => {
             </>
           )}
 
-          {canDelete && loan.status === 'APPROVED' && (
+          {canEditLoan && loan.status === 'APPROVED' && (
             <button
               onClick={() => disburseMutation.mutate()}
               disabled={disburseMutation.isPending}
@@ -446,15 +515,16 @@ export const LoanDetail: React.FC = () => {
               onClick={() => {
                 setSettleDate(getIstDateString());
                 setManualDiscount(0);
-                setDeductSavings(false);
+                setSavingsReturnOption('RETURN_NOW');
                 setSettleRemarks('');
                 setSettleMethod('CASH');
+                setSettleCaId('');
                 setIsSettleModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
             >
               <Calculator className="w-4 h-4" />
-              <span>{!canDelete ? 'View Payoff Quote' : 'Early Loan Payoff Quote'}</span>
+              <span>{!canEditLoan ? 'View Pre Close' : 'Pre Close'}</span>
             </button>
           )}
           </div>
@@ -591,14 +661,52 @@ export const LoanDetail: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {installments.map((inst: any) => {
                 const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
+                const instPayments = paymentsByInstallment[String(inst._id)] || [];
+                const hasMulti = instPayments.length > 1;
+                const isExpanded = !collapsedRows[String(inst._id)];
                 return (
-                <tr key={inst._id} className="hover:bg-slate-50/80 transition">
-                  <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">{getInstallmentUnits(loan).shortCode}{inst.installmentNumber}</td>
+                <React.Fragment key={inst._id}>
+                <tr className={`transition ${hasMulti ? 'bg-amber-50/30 hover:bg-amber-50/50 dark:bg-amber-950/20' : 'hover:bg-slate-50/80'}`}>
+                  <td className="px-2 py-2 font-mono font-bold text-slate-700 whitespace-nowrap">
+                    <div className="flex items-center gap-1">
+                      {hasMulti && (
+                        <button
+                          type="button"
+                          onClick={() => setCollapsedRows((prev) => ({ ...prev, [String(inst._id)]: !prev[String(inst._id)] }))}
+                          className="p-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-950 transition cursor-pointer"
+                          title={isExpanded ? 'Hide partial payments' : 'Show partial payments'}
+                        >
+                          {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        </button>
+                      )}
+                      <span>{getInstallmentUnits(loan).shortCode}{inst.installmentNumber}</span>
+                    </div>
+                  </td>
                   <td className="px-2 py-2 text-slate-600 font-mono whitespace-nowrap">
                     {new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                   </td>
                   <td className="px-2 py-2 font-mono whitespace-nowrap">
-                    {inst.paidDate ? (
+                    {hasMulti ? (
+                      <div className="flex flex-col gap-0.5">
+                        <div className="flex items-center gap-1">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-200 text-amber-950 border border-amber-300">
+                            {instPayments.length} Collections
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setCollapsedRows((prev) => ({ ...prev, [String(inst._id)]: !prev[String(inst._id)] }))}
+                            className="text-[10px] font-bold text-amber-800 hover:underline cursor-pointer"
+                          >
+                            {isExpanded ? 'Hide' : 'Show'}
+                          </button>
+                        </div>
+                        {inst.paidDate && (
+                          <span className="text-[10px] text-emerald-700 font-medium">
+                            Latest: {new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                          </span>
+                        )}
+                      </div>
+                    ) : inst.paidDate ? (
                       <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                     ) : (
                       <span className="text-slate-400 dark:text-stone-500">—</span>
@@ -626,6 +734,65 @@ export const LoanDetail: React.FC = () => {
                     </span>
                   </td>
                 </tr>
+                {hasMulti && isExpanded && instPayments.map((p: any, pIdx: number) => {
+                  const hasPortions = (p.principalPortion || 0) > 0 || (p.interestPortion || 0) > 0 || (p.savingsPortion || 0) > 0;
+                  return (
+                    <tr
+                      key={p._id || `${inst._id}-part-${pIdx}`}
+                      className="bg-amber-50/40 hover:bg-amber-100/40 dark:bg-amber-950/30 text-[11px] transition"
+                    >
+                      <td className="px-2 py-1.5 pl-5 font-mono font-bold text-amber-950 dark:text-amber-200 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="text-amber-600 font-black">↳</span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-[10px] font-black text-amber-950">
+                            Part {pIdx + 1}
+                          </span>
+                        </span>
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-400 font-mono whitespace-nowrap">
+                        {new Date(inst.dueDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                      </td>
+                      <td className="px-2 py-1.5 font-mono whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-emerald-700 font-semibold">
+                            {new Date(p.paymentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                          </span>
+                          <span className="text-[9px] font-black uppercase bg-stone-100 text-stone-700 px-1 py-0.5 rounded border border-stone-200">
+                            {p.paymentMethod || 'CASH'}
+                          </span>
+                          {p.receiptNumber && (
+                            <span className="text-[10px] text-amber-900 font-semibold">
+                              {p.receiptNumber}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-400 whitespace-nowrap">—</td>
+                      <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                        {hasPortions || !p.isSyntheticLedger ? `₹${(p.principalPortion || 0).toLocaleString('en-IN')}` : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                        {hasPortions || !p.isSyntheticLedger ? `₹${(p.interestPortion || 0).toLocaleString('en-IN')}` : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-500 whitespace-nowrap">
+                        {hasPortions || !p.isSyntheticLedger ? `₹${(p.savingsPortion || 0).toLocaleString('en-IN')}` : '—'}
+                      </td>
+                      <td className="px-2 py-1.5 text-emerald-700 font-bold whitespace-nowrap">
+                        ₹{(p.amount || 0).toLocaleString('en-IN')}
+                      </td>
+                      <td className="px-2 py-1.5 text-slate-400 whitespace-nowrap">—</td>
+                      <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                        <span
+                          className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                          title={p.remarks || `Part ${pIdx + 1} collection`}
+                        >
+                          COLLECTED
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                </React.Fragment>
                 );
               })}
               {Number(loan.earlySettlementDiscount || 0) > 0 && (() => {
@@ -729,12 +896,12 @@ export const LoanDetail: React.FC = () => {
 
       {/* Early Settlement Modal with Manual Discount Entry & Savings Refund Breakdown */}
       {isSettleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col p-6 shadow-2xl border border-emerald-900/30 my-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3 shrink-0">
               <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                 <Calculator className="w-5 h-5 text-amber-700" />
-                <span>Early Loan Settlement & Account Closure</span>
+                <span>Pre Close & Account Closure</span>
               </h3>
               <button
                 type="button"
@@ -804,27 +971,57 @@ export const LoanDetail: React.FC = () => {
                 </div>
               </div>
 
-              {/* Option: Deduct savings from payoff */}
-              {(loan?.savingsAmount ?? quote?.savingsAmount ?? 0) > 0 && (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0) && (
-                <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-amber-50/60 border border-amber-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={deductSavings}
-                    onChange={(e) => setDeductSavings(e.target.checked)}
-                    className="mt-0.5 rounded text-amber-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-stone-900 block">
-                      Offset Savings Return Against Payoff Amount
-                    </span>
-                    <span className="text-[10px] text-stone-600">
-                      {deductSavings
-                        ? `Deducting ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings from the balance. Customer only pays the remaining net.`
-                        : `Customer pays full balance; ₹${(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings returned separately to customer in cash.`}
-                    </span>
+              {/* 3-Way Savings Return Option */}
+              {(loan?.savingsAmount ?? quote?.savingsAmount ?? 0) > 0 && (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0) && (() => {
+                const savAmt = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                return (
+                  <div className="space-y-1.5 p-2.5 rounded-xl bg-amber-50/70 dark:bg-[#173122] border border-amber-200 dark:border-emerald-800/60">
+                    <p className="text-[11px] font-black text-amber-950 dark:text-amber-300 uppercase tracking-wider">
+                      Customer Savings Handling (₹{savAmt.toLocaleString('en-IN')})
+                    </p>
+                    <div className="grid grid-cols-1 gap-1.5 text-xs">
+                      {([
+                        {
+                          val: 'RETURN_NOW' as const,
+                          title: 'Return Savings Separately Now',
+                          desc: `Customer pays full balance; ₹${savAmt.toLocaleString('en-IN')} savings returned & booked in Cashbook.`
+                        },
+                        {
+                          val: 'OFFSET' as const,
+                          title: 'Offset Savings Against Payoff Amount',
+                          desc: `Deduct ₹${savAmt.toLocaleString('en-IN')} savings from balance; customer pays only the remaining net.`
+                        },
+                        {
+                          val: 'HOLD' as const,
+                          title: 'Do Not Return Now (Hold for Later)',
+                          desc: `Customer pays full balance; ₹${savAmt.toLocaleString('en-IN')} savings held & shown in Loans -> Savings Pending Return.`
+                        }
+                      ]).map((opt) => (
+                        <label
+                          key={opt.val}
+                          className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ${
+                            savingsReturnOption === opt.val
+                              ? 'bg-white dark:bg-[#112419] border-emerald-600 dark:border-emerald-500 shadow-2xs'
+                              : 'bg-white/50 dark:bg-[#0d1c13]/80 border-amber-200/70 dark:border-emerald-900/60 hover:bg-white dark:hover:bg-[#152b1e]'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="savingsReturnOption"
+                            checked={savingsReturnOption === opt.val}
+                            onChange={() => setSavingsReturnOption(opt.val)}
+                            className="mt-0.5 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                          />
+                          <div>
+                            <span className="font-bold text-stone-900 dark:text-stone-100 block">{opt.title}</span>
+                            <span className="text-[10px] text-stone-600 dark:text-stone-300 block">{opt.desc}</span>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </label>
-              )}
+                );
+              })()}
 
               {/* Total Settlement Amount */}
               {(() => {
@@ -832,23 +1029,32 @@ export const LoanDetail: React.FC = () => {
                 const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
                 const savingsRefund = savingsIncludedInPayable ? (loan?.savingsAmount ?? quote?.savingsAmount ?? 0) : 0;
                 const discountVal = Math.min(totalBalance, Math.max(0, manualDiscount || 0));
-                const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
+                const isOffset = savingsReturnOption === 'OFFSET' && savingsIncludedInPayable;
+                const netPayoffAmount = Math.max(0, totalBalance - discountVal - (isOffset ? savingsRefund : 0));
 
                 return (
                   <div className="bg-[#163322] p-3.5 rounded-xl border border-emerald-800/60 text-center shadow-xs">
                     <p className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
-                      Total Early Settlement Payoff Amount
+                      Total Pre Close Payoff Amount
                     </p>
                     <p className="text-2xl font-black text-amber-400 mt-0.5 font-mono">
                       ₹{netPayoffAmount.toLocaleString('en-IN')}
                     </p>
-                    {deductSavings && savingsRefund > 0 ? (
+                    {!savingsIncludedInPayable ? (
+                      <p className="text-[10px] text-amber-200/80 mt-1">
+                        (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount)
+                      </p>
+                    ) : isOffset && savingsRefund > 0 ? (
                       <p className="text-[10px] text-amber-200/80 mt-1">
                         (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount - ₹{savingsRefund.toLocaleString('en-IN')} Savings Offset)
                       </p>
+                    ) : savingsReturnOption === 'HOLD' ? (
+                      <p className="text-[10px] text-amber-200/80 mt-1">
+                        (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount • ₹{savingsRefund.toLocaleString('en-IN')} savings held for later return)
+                      </p>
                     ) : (
                       <p className="text-[10px] text-amber-200/80 mt-1">
-                        (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount • Plus ₹{(loan?.savingsAmount ?? quote?.savingsAmount ?? 0).toLocaleString('en-IN')} savings handed back)
+                        (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount • Plus ₹{savingsRefund.toLocaleString('en-IN')} savings handed back now)
                       </p>
                     )}
                   </div>
@@ -868,6 +1074,25 @@ export const LoanDetail: React.FC = () => {
                   <option value="UPI">UPI (Google Pay / PhonePe)</option>
                   <option value="BANK_TRANSFER">BANK TRANSFER (Current Account)</option>
                 </select>
+                {settleMethod === 'BANK_TRANSFER' && (() => {
+                  const loanBranchId = String(loan?.branchId?._id || loan?.branchId || selectedBranchId || '');
+                  const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
+                  const cas = branchObj?.currentAccounts || [];
+                  if (cas.length === 0) return null;
+                  return (
+                    <select
+                      value={settleCaId || String(cas[0]._id || cas[0].accountNumber || '')}
+                      onChange={(e) => setSettleCaId(e.target.value)}
+                      className="mt-2 w-full px-3 py-2 bg-blue-50/70 border border-blue-300 rounded-xl font-bold text-xs text-blue-950 focus:outline-none"
+                    >
+                      {cas.map((ca: any, idx: number) => (
+                        <option key={ca._id || idx} value={String(ca._id || ca.accountNumber)}>
+                          {ca.label || `CA #${idx + 1}`} — ****{String(ca.accountNumber || '').slice(-4)} (₹{Number(ca.balance || 0).toLocaleString('en-IN')})
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Settlement / Closing Date</label>
@@ -902,20 +1127,27 @@ export const LoanDetail: React.FC = () => {
               >
                 Cancel
               </button>
-              {canDelete ? (
+              {canEditLoan ? (
                 <button
                   onClick={() => {
                     const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
                     const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
                     const savingsRefund = savingsIncludedInPayable ? (loan?.savingsAmount ?? quote?.savingsAmount ?? 0) : 0;
                     const discountVal = Math.min(totalBalance, Math.max(0, manualDiscount || 0));
-                    const netPayoffAmount = Math.max(0, totalBalance - discountVal - (deductSavings ? savingsRefund : 0));
+                    const isOffset = savingsReturnOption === 'OFFSET' && savingsIncludedInPayable;
+                    const netPayoffAmount = Math.max(0, totalBalance - discountVal - (isOffset ? savingsRefund : 0));
+                    const loanBranchId = String(loan?.branchId?._id || loan?.branchId || selectedBranchId || '');
+                    const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
+                    const firstCa = branchObj?.currentAccounts?.[0];
+                    const chosenCaId = settleMethod === 'BANK_TRANSFER' ? (settleCaId || firstCa?._id || '') : '';
 
                     settleMutation.mutate({
                       paymentMethod: settleMethod,
+                      currentAccountId: chosenCaId || undefined,
                       remarks: settleRemarks,
                       discountAmount: discountVal,
-                      deductSavings: deductSavings && savingsIncludedInPayable,
+                      deductSavings: isOffset,
+                      returnSavings: savingsReturnOption !== 'HOLD',
                       settlementAmount: netPayoffAmount,
                       settlementDate: settleDate
                     });
@@ -923,11 +1155,11 @@ export const LoanDetail: React.FC = () => {
                   disabled={settleMutation.isPending}
                   className="px-5 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 cursor-pointer disabled:opacity-50"
                 >
-                  {settleMutation.isPending ? 'Closing Loan...' : 'Confirm Early Settlement & Close Loan'}
+                  {settleMutation.isPending ? 'Closing Loan...' : 'Confirm Pre Close & Close Loan'}
                 </button>
               ) : (
                 <div className="px-3 py-1.5 bg-amber-50 border border-amber-300 rounded-xl font-bold text-amber-800 text-xs">
-                  🔒 Read-Only Inspection: Settlement execution is locked outside your assigned branch.
+                  🔒 Read-Only Inspection: Pre Close execution requires Edit access for this branch.
                 </div>
               )}
             </div>
@@ -937,7 +1169,7 @@ export const LoanDetail: React.FC = () => {
 
       {/* Assign / Transfer Staff Modal */}
       {isAssignModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-3 sm:p-4 overflow-y-auto">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] my-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <h3 className="text-base font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
@@ -1001,7 +1233,7 @@ export const LoanDetail: React.FC = () => {
       )}
       {/* Edit Loan Modal (Manager & Admin - All Fields) */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>

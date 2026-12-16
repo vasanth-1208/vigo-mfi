@@ -16,6 +16,14 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
     return realPayments;
   }
 
+  // On closed/settled loans where real Payment docs already cover loan.totalPaid (e.g. closed without savings),
+  // never fabricate synthetic cash receipts for the adjusted/uncollected installment gap.
+  const isClosedOrSettled = ['CLOSED', 'SETTLED'].includes(String(loan?.status || '').toUpperCase());
+  const loanTotalPaid = Number(loan?.totalPaid);
+  if (isClosedOrSettled && Number.isFinite(loanTotalPaid) && realTotal >= loanTotalPaid - 0.01) {
+    return realPayments;
+  }
+
   // If unallocated real payments already cover all paid installments (e.g. legacy imported Payment rows), keep them as-is.
   const hasAnyAllocations = realPayments.some((p) => Array.isArray(p.allocations) && p.allocations.length > 0);
   if (!hasAnyAllocations && realTotal >= instPaidTotal) {

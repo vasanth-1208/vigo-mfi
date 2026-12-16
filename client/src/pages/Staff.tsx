@@ -29,6 +29,7 @@ import {
   getPageCapabilities
 } from '../utils/permissions';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { MemoFreeze } from '../components/MemoFreeze';
 
 const extractId = (val: any): string => {
   if (!val) return '';
@@ -242,17 +243,19 @@ export const Staff: React.FC = () => {
   };
 
   const setPagePermissionLevel = (branchId: string, pageKey: string, level: PermissionLevel) => {
+    const safeLevel = !isAdmin && level === 'DELETE' ? 'EDIT' : level;
     setBranchPermsMap((prev) => ({
       ...prev,
       [branchId]: {
         ...(prev[branchId] || {}),
-        [pageKey]: level
+        [pageKey]: safeLevel
       }
     }));
   };
 
   const setAllForBranchTab = (branchId: string, level: PermissionLevel) => {
     if (!permissionsUser || !branchId) return;
+    const safeLevel = !isAdmin && level === 'DELETE' ? 'EDIT' : level;
     setBranchPermsMap((prev) => {
       const nextMap: Record<string, PermissionLevel> = {};
       for (const p of ALL_PAGE_PERMISSIONS) {
@@ -261,7 +264,7 @@ export const Staff: React.FC = () => {
         } else if (permissionsUser.role === 'MAIN_ADMIN' && (p.key === 'staff' || p.key === 'branches')) {
           nextMap[p.key] = 'DELETE';
         } else {
-          nextMap[p.key] = level;
+          nextMap[p.key] = safeLevel;
         }
       }
       return { ...prev, [branchId]: nextMap };
@@ -478,6 +481,10 @@ export const Staff: React.FC = () => {
       </div>
 
       {/* Users Table */}
+      <MemoFreeze
+        frozen={Boolean(isCreateOpen || editingUser || permissionsUser)}
+        version={`${users.length}|${roleFilter}|${search}|${sortCol}|${sortDir}`}
+      >
       <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -690,10 +697,11 @@ export const Staff: React.FC = () => {
           </table>
         </div>
       </div>
+      </MemoFreeze>
 
       {/* CREATE USER MODAL */}
       {isCreateOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
@@ -834,7 +842,7 @@ export const Staff: React.FC = () => {
 
       {/* EDIT USER & RESET PASSWORD MODAL */}
       {editingUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <h3 className="text-lg font-black text-slate-900 dark:text-stone-100 flex items-center gap-2">
@@ -1023,7 +1031,7 @@ export const Staff: React.FC = () => {
         ];
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/65 dark:bg-black/80 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/65 dark:bg-black/80 p-3 sm:p-4 overflow-y-auto">
             <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] text-xs max-h-[94vh] flex flex-col">
               {/* Header */}
               <div className="flex items-start justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3 shrink-0">
@@ -1033,7 +1041,7 @@ export const Staff: React.FC = () => {
                     <span>Branch & Action Permissions: {permissionsUser.name}</span>
                   </h3>
                   <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-1">
-                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Create &amp; edit records, <strong>Full / Del</strong> = Full access including delete &amp; approvals.
+                    Configure per-branch page access separately for each branch: <strong>View</strong> = Read-Only, <strong>Edit</strong> = Create, edit &amp; approvals (no delete), <strong>Full / Del</strong> = Delete, reverse &amp; resets (Main Admin assigned).
                   </p>
                   <div className="flex flex-wrap items-center gap-2 mt-2">
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700/60">
@@ -1134,13 +1142,15 @@ export const Staff: React.FC = () => {
                       >
                         All Edit
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setAllForBranchTab(activePermBranchId, 'DELETE')}
-                        className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-950 font-bold rounded-lg border border-emerald-300 cursor-pointer text-[11px]"
-                      >
-                        All Full/Del
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setAllForBranchTab(activePermBranchId, 'DELETE')}
+                          className="px-2 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-950 font-bold rounded-lg border border-emerald-300 cursor-pointer text-[11px]"
+                        >
+                          All Full/Del
+                        </button>
+                      )}
                     </>
                   )}
                   <button
@@ -1222,7 +1232,8 @@ export const Staff: React.FC = () => {
                                     !isCurrentTabOwnBranch &&
                                     permissionsUser.role !== 'MAIN_ADMIN' &&
                                     (opt.value === 'EDIT' || opt.value === 'DELETE');
-                                  if (isOtherBranchRestricted) return null;
+                                  const isFullDelRestricted = !isAdmin && opt.value === 'DELETE';
+                                  if (isOtherBranchRestricted || isFullDelRestricted) return null;
 
                                   const isSelected = currentLvl === opt.value;
                                   return (

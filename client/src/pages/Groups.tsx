@@ -473,7 +473,7 @@ export const Groups: React.FC = () => {
             </div>
           ))
         ) : (
-          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/70 dark:bg-[#112419]/70 backdrop-blur-xs rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
+          <div className="col-span-full py-12 text-center text-xs text-stone-400 font-medium bg-white/95 dark:bg-[#112419] rounded-2xl border border-[#cde0d3]/80 dark:border-emerald-900/40 shadow-xs">
             {isStaff
               ? 'No active groups currently assigned to you matching this filter.'
               : 'No groups found matching filter.'}
@@ -483,7 +483,7 @@ export const Groups: React.FC = () => {
 
       {/* New Group Modal - Requires DELETE permission (create) */}
       {isModalOpen && canCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
@@ -637,7 +637,7 @@ export const Groups: React.FC = () => {
       )}
       {/* Edit Group Modal (Manager & Admin - All Fields) */}
       {editingGroup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>

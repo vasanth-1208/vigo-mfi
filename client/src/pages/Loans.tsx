@@ -53,6 +53,7 @@ import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLab
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { MemoFreeze } from '../components/MemoFreeze';
 import { useScopedState } from '../hooks/useScopedState';
 
 const EMPTY_STRING_ARRAY: string[] = [];
@@ -63,6 +64,56 @@ const getDayOrdinal = (d: number) => {
   if (n % 10 === 2 && n !== 12) return `${n}nd`;
   if (n % 10 === 3 && n !== 13) return `${n}rd`;
   return `${n}th`;
+};
+
+const WEEKDAY_INDEX_MAP: Record<string, number> = {
+  SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6
+};
+
+const computeFirstInstallmentDateStr = (params: {
+  loanDate: string;
+  frequency: 'WEEKLY' | 'MONTHLY' | string;
+  collectionDay: string;
+  monthlyScheduleType?: 'DATE_OF_MONTH' | 'DAY_OF_WEEK_PATTERN';
+  monthlyDayOfMonth?: number;
+  monthlyWeekOrdinal?: number;
+  monthlyWeekday?: string;
+}): string => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(params.loanDate || ''))) return '';
+  const base = new Date(`${params.loanDate}T12:00:00Z`);
+  if (isNaN(base.getTime())) return '';
+
+  const effectiveFreq = params.collectionDay === 'MONTHLY' ? 'MONTHLY' : (params.frequency || 'WEEKLY');
+  if (effectiveFreq === 'WEEKLY') {
+    const targetIdx = WEEKDAY_INDEX_MAP[String(params.collectionDay || 'MONDAY').toUpperCase().trim()];
+    let daysToAdd = 7;
+    if (targetIdx !== undefined) {
+      daysToAdd = (targetIdx - base.getUTCDay() + 7) % 7;
+      if (daysToAdd === 0) daysToAdd = 7;
+    }
+    const d = new Date(base);
+    d.setUTCDate(d.getUTCDate() + daysToAdd);
+    return d.toISOString().split('T')[0];
+  }
+
+  const nextMonthIdx = base.getUTCMonth() + 1;
+  const targetYear = base.getUTCFullYear() + Math.floor(nextMonthIdx / 12);
+  const targetMonth = ((nextMonthIdx % 12) + 12) % 12;
+
+  if (params.monthlyScheduleType === 'DAY_OF_WEEK_PATTERN') {
+    const dayIdx = WEEKDAY_INDEX_MAP[String(params.monthlyWeekday || 'FRIDAY').toUpperCase().trim()] ?? 5;
+    const firstOfMonth = new Date(Date.UTC(targetYear, targetMonth, 1, 12, 0, 0));
+    let offset = dayIdx - firstOfMonth.getUTCDay();
+    if (offset < 0) offset += 7;
+    let targetDay = 1 + offset + (((params.monthlyWeekOrdinal || 2) - 1) * 7);
+    const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+    if (targetDay > daysInMonth) targetDay -= 7;
+    return new Date(Date.UTC(targetYear, targetMonth, targetDay, 12, 0, 0)).toISOString().split('T')[0];
+  }
+
+  const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(daysInMonth, Math.max(1, Number(params.monthlyDayOfMonth) || 5));
+  return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0)).toISOString().split('T')[0];
 };
 
 function expandSlabsToSchedule(slabs: AmortizationSlab[]): WeekAmortization[] {
@@ -96,7 +147,7 @@ const GlassLoanTableSkeleton: React.FC<{ columnsCount: number; hasLeadingCheckbo
 
 export const Loans: React.FC = () => {
   const { user, isAdmin: isMainAdmin, isBranchAdmin, isManager } = useAuth();
-  const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
+  const { selectedBranchId, selectedBranch, branches, isReadOnlyBranch } = useBranch();
   const { canCreate, canEdit } = usePagePermission('loans');
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -141,6 +192,12 @@ export const Loans: React.FC = () => {
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [showClosed, setShowClosed] = useState(false);
+  const [showSavingsPending, setShowSavingsPending] = useState(false);
+  const [returnSavingsLoan, setReturnSavingsLoan] = useState<any | null>(null);
+  const [returnMethod, setReturnMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [returnCaId, setReturnCaId] = useState('');
+  const [returnDate, setReturnDate] = useState<string>(() => getIstDateString());
+  const [returnRemarks, setReturnRemarks] = useState('');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(() =>
@@ -254,6 +311,7 @@ export const Loans: React.FC = () => {
       year: new Date().getFullYear(),
       month: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }),
       loanDate: getIstDateString(),
+      firstInstallmentDate: '',
       selectedPresetCode: '',
       loanAmount: amount ? parseFloat(amount) || 0 : 0,
       interest: 0,
@@ -275,9 +333,10 @@ export const Loans: React.FC = () => {
     reason: string;
     byName: string;
   } | null>(null);
+  const [isFirstDueDateManual, setIsFirstDueDateManual] = useState(false);
 
   // Queries
-  const { data: loansData, isLoading } = useQuery({
+  const { data: loansData, isLoading, dataUpdatedAt: loansDataUpdatedAt } = useQuery({
     queryKey: ['loans', selectedBranchId, statusFilter, staffFilter, debouncedSearch, user?.role, user?._id],
     queryFn: () => api.getLoans({
       branchId: selectedBranchId,
@@ -480,6 +539,39 @@ export const Loans: React.FC = () => {
       }
     });
   }, [rawLoans, selectedDayFilter, sortBy, showClosed, statusFilter, dateFilter]);
+
+  const returnSavingsMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => api.returnSavings(id, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      setReturnSavingsLoan(null);
+      setReturnRemarks('');
+    },
+    onError: (err: any) => {
+      alert(err?.message || 'Failed to return savings');
+    }
+  });
+
+  const allSavingsPendingLoans = React.useMemo(() => {
+    return (loansData?.loans || []).filter(
+      (l: any) => (l.status === 'CLOSED' || l.status === 'SETTLED') && l.savingsReturned === false && Number(l.savingsAmount || 0) > 0
+    );
+  }, [loansData?.loans]);
+
+  const filteredSavingsPendingLoans = React.useMemo(() => {
+    let list = [...allSavingsPendingLoans];
+    if (selectedDayFilter !== 'ALL') {
+      list = list.filter((l: any) => {
+        const d = (l.groupId?.collectionDay || l.collectionDay || '').toUpperCase();
+        if (selectedDayFilter === 'MONTHLY') return d === 'MONTHLY' || l.repaymentFrequency === 'MONTHLY';
+        return d === selectedDayFilter;
+      });
+    }
+    return list;
+  }, [allSavingsPendingLoans, selectedDayFilter]);
 
   const handleToggleSort = (ascKey: string, descKey: string) => {
     setSortBy(prev => prev === ascKey ? descKey : ascKey);
@@ -698,6 +790,23 @@ export const Loans: React.FC = () => {
     ? managerLoanForm.groupName
     : (managerLoanForm.groupName || `GROUP - ${nextGroupNo}`);
 
+  const autoFirstInstallmentDate = React.useMemo(
+    () => computeFirstInstallmentDateStr(managerLoanForm),
+    [
+      managerLoanForm.loanDate,
+      managerLoanForm.frequency,
+      managerLoanForm.collectionDay,
+      managerLoanForm.monthlyScheduleType,
+      managerLoanForm.monthlyDayOfMonth,
+      managerLoanForm.monthlyWeekOrdinal,
+      managerLoanForm.monthlyWeekday
+    ]
+  );
+  const effectiveFirstInstallmentDate =
+    isFirstDueDateManual && managerLoanForm.firstInstallmentDate
+      ? managerLoanForm.firstInstallmentDate
+      : autoFirstInstallmentDate;
+
   // Keep preset unselected by default until user picks a loan tier or Custom
 
   const handleCustomerSelect = (customerOrId: any) => {
@@ -760,6 +869,7 @@ export const Loans: React.FC = () => {
     setCustomerPriorLoansCount(null);
     setKycDuplicateWarning(null);
     setSelectedNoReloanWarning(null);
+    setIsFirstDueDateManual(false);
     const todayIst = getIstDateString();
     const todayDateObj = new Date(`${todayIst}T12:00:00Z`);
     setManagerLoanForm(prev => ({
@@ -792,6 +902,7 @@ export const Loans: React.FC = () => {
       year: todayDateObj.getUTCFullYear(),
       month: todayDateObj.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }),
       loanDate: todayIst,
+      firstInstallmentDate: '',
       loanAmount: 0,
       interest: 0,
       documentCharge: 0,
@@ -834,21 +945,27 @@ export const Loans: React.FC = () => {
   };
 
   const handleFrequencyChange = (newFreq: 'WEEKLY' | 'MONTHLY') => {
-    if (newFreq === 'MONTHLY') {
-      const monthlyPreset = presets.find(p => p.frequency === 'MONTHLY') || presets.find(p => p.code.startsWith('MONTHLY'));
-      if (monthlyPreset) {
-        handleSelectPreset(monthlyPreset.code);
-      } else {
-        setManagerLoanForm(prev => ({ ...prev, frequency: 'MONTHLY', collectionDay: 'MONTHLY' }));
-      }
-    } else {
-      const weeklyPreset = presets.find(p => p.frequency === 'WEEKLY') || presets[0];
-      if (weeklyPreset) {
-        handleSelectPreset(weeklyPreset.code);
-      } else {
-        setManagerLoanForm(prev => ({ ...prev, frequency: 'WEEKLY', collectionDay: prev.collectionDay === 'MONTHLY' ? 'MONDAY' : prev.collectionDay }));
-      }
+    const currentPresetFreq = presets.find((p) => p.code === managerLoanForm.selectedPresetCode)?.frequency;
+    const shouldResetPreset =
+      Boolean(managerLoanForm.selectedPresetCode && managerLoanForm.selectedPresetCode !== 'CUSTOM' && currentPresetFreq !== newFreq) ||
+      (managerLoanForm.frequency !== newFreq && managerLoanForm.selectedPresetCode !== 'CUSTOM');
+    if (shouldResetPreset) {
+      setSlabs([]);
     }
+    setManagerLoanForm(prev => ({
+      ...prev,
+      frequency: newFreq,
+      collectionDay: newFreq === 'MONTHLY' ? 'MONTHLY' : (prev.collectionDay === 'MONTHLY' ? 'MONDAY' : prev.collectionDay),
+      ...(shouldResetPreset ? {
+        selectedPresetCode: '',
+        loanAmount: 0,
+        interest: 0,
+        documentCharge: 0,
+        savingsAmount: 0,
+        noOfWeeks: 0,
+        weeksAmountSplit: []
+      } : {})
+    }));
   };
 
   const checkDuplicateKYC = (field: string, val: string) => {
@@ -1123,6 +1240,7 @@ export const Loans: React.FC = () => {
     if (!String(effectiveGroupNo || '').trim()) missing.push('Group No');
     if (!String(effectiveGroupName || '').trim()) missing.push('Group Name');
     if (!String(managerLoanForm.loanDate || '').trim()) missing.push('Loan Date');
+    if (!String(effectiveFirstInstallmentDate || '').trim()) missing.push('First Installment Date');
     if (!(Number(managerLoanForm.loanAmount) > 0)) missing.push('Loan Amount');
     if (!(Number(managerLoanForm.noOfWeeks) > 0)) missing.push('No of Weeks / Months');
     if (!(Number(managerLoanForm.cycle) >= 1)) missing.push('Loan Cycle (≥ 1)');
@@ -1130,6 +1248,10 @@ export const Loans: React.FC = () => {
 
     if (missing.length > 0) {
       alert(`Please fill all mandatory fields:\n• ${missing.join('\n• ')}`);
+      return;
+    }
+    if (effectiveFirstInstallmentDate < managerLoanForm.loanDate) {
+      alert('First Installment Date cannot be earlier than Loan Date.');
       return;
     }
     const invalidSlab = slabs.find((s) => s.fromWeek < 1 || s.toWeek < s.fromWeek || s.principal < 0 || s.interest < 0 || s.savings < 0);
@@ -1153,6 +1275,7 @@ export const Loans: React.FC = () => {
     }
     createManagerLoanMutation.mutate({
       ...managerLoanForm,
+      firstInstallmentDate: effectiveFirstInstallmentDate,
       customCustomerId: effectiveCustomCustomerId,
       groupNo: effectiveGroupNo,
       groupName: effectiveGroupName,
@@ -1282,8 +1405,8 @@ export const Loans: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-2xl font-black text-stone-900 tracking-tight">
             {isStaff ? 'My Assigned Loans & Field Verifications' : 'Loan Portfolio & Applications'}
           </h2>
@@ -1294,13 +1417,38 @@ export const Loans: React.FC = () => {
           </p>
         </div>
 
-        {/* Action Buttons: Closed Loans Toggle + New Loan Application */}
-        <div className="flex items-center gap-2">
+        {/* Action Buttons: Savings Pending Return + Closed Loans Toggle + New Loan Application */}
+        <div className="flex items-center gap-2 flex-nowrap overflow-x-auto shrink-0 pb-0.5 lg:pb-0">
           {!isStaff && (
             <button
               type="button"
-              onClick={() => setShowClosed(prev => !prev)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border shrink-0 ${
+              onClick={() => setShowSavingsPending(prev => !prev)}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs border shrink-0 whitespace-nowrap ${
+                showSavingsPending
+                  ? 'bg-[#1f6337] text-white border-emerald-700'
+                  : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#edf5ef]'
+              }`}
+              title="View closed/settled loans where customer savings have not yet been returned"
+            >
+              <HandCoins className={`w-3.5 h-3.5 ${showSavingsPending ? 'text-amber-300' : 'text-emerald-700'}`} />
+              <span>Savings Pending Return</span>
+              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
+                showSavingsPending
+                  ? 'bg-amber-400 text-stone-950'
+                  : allSavingsPendingLoans.length > 0
+                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                    : 'bg-[#dcebe0] text-stone-700'
+              }`}>
+                {allSavingsPendingLoans.length}
+              </span>
+            </button>
+          )}
+
+          {!isStaff && (
+            <button
+              type="button"
+              onClick={() => { setShowSavingsPending(false); setShowClosed(prev => !prev); }}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs border shrink-0 whitespace-nowrap ${
                 showClosed
                   ? 'bg-[#1f6337] text-white border-emerald-800/60'
                   : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#edf5ef]'
@@ -1321,7 +1469,7 @@ export const Loans: React.FC = () => {
           {canCreate && (
             <button
               onClick={handleOpenNewLoanModal}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span>New Loan Application</span>
@@ -1384,34 +1532,30 @@ export const Loans: React.FC = () => {
           </div>
         </div>
 
-        {/* Day-Wise Route Filters & Controls (2-Line Balanced Layout) */}
+        {/* Day-Wise Route Filters & Controls */}
         <div className="bg-[#edf5ef] dark:bg-[#112419] p-2.5 rounded-2xl border border-[#cde0d3] dark:border-emerald-900/40 space-y-2">
-          {/* Line 1: Route Day (Mon-Fri) on Left | Customer-Wise / Group-Wise on Right */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
-              <span className="text-[10px] font-black uppercase text-[#164b29] dark:text-amber-200 px-1 shrink-0 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
-                <span>Route Day:</span>
-              </span>
-              {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'].map((df) => (
-                <button
-                  key={df}
-                  type="button"
-                  onClick={() => setSelectedDayFilter(df)}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                    selectedDayFilter === df
-                      ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-emerald-900/40 text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
-                  }`}
-                >
-                  {df === 'ALL' ? 'All Days' : `${df} Route`}
-                </button>
-              ))}
-            </div>
+          {/* Line 1: All Route Day Buttons in Same Div */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((df) => (
+              <button
+                key={df}
+                type="button"
+                onClick={() => setSelectedDayFilter(df)}
+                className={`px-2.5 py-1 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  selectedDayFilter === df
+                    ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
+                    : 'bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-emerald-900/40 text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
+                }`}
+              >
+                {df === 'ALL' ? 'All Days' : df}
+              </button>
+            ))}
+          </div>
 
-            {/* Mode Switcher on Right of Line 1 */}
+          {/* Line 2: Customer-Wise / Group-Wise + Show Controls (Assigned Staff & Status) in Same Div */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#cde0d3]/60 dark:border-emerald-900/30">
             {isManagerOrAdmin && (
-              <div className="flex items-center bg-[#dcebe0] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-emerald-900/40 shadow-xs shrink-0 self-end md:self-auto">
+              <div className="flex items-center bg-[#dcebe0] dark:bg-[#173122] p-1 rounded-xl border border-[#cde0d3] dark:border-emerald-900/40 shadow-xs shrink-0">
                 <button
                   type="button"
                   onClick={() => setSelectionMode('CUSTOMER')}
@@ -1440,29 +1584,6 @@ export const Loans: React.FC = () => {
                 </button>
               </div>
             )}
-          </div>
-
-          {/* Line 2: Weekend & Monthly Days on Left | Show Controls (Assigned Staff & Status) on Right */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pt-1 border-t border-[#cde0d3]/60 dark:border-emerald-900/30">
-            <div className="flex items-center gap-1.5 overflow-x-auto flex-1">
-              <span className="text-[10px] font-bold text-stone-500 dark:text-stone-400 px-1 shrink-0">
-                Weekend / Monthly:
-              </span>
-              {['SATURDAY', 'SUNDAY', 'MONTHLY'].map((df) => (
-                <button
-                  key={df}
-                  type="button"
-                  onClick={() => setSelectedDayFilter(df)}
-                  className={`px-2.5 py-1 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                    selectedDayFilter === df
-                      ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
-                      : 'bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-emerald-900/40 text-stone-700 dark:text-stone-300 hover:bg-[#edf5ef]'
-                  }`}
-                >
-                  {`${df} Route`}
-                </button>
-              ))}
-            </div>
 
             <ShowFilterBar
               staffList={staffUsersData?.users || []}
@@ -1517,8 +1638,116 @@ export const Loans: React.FC = () => {
         </div>
       )}
 
+      {/* Savings Not Returned View (#18) */}
+      {showSavingsPending && (
+        <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
+          <div className="px-4 py-3 bg-[#edf5ef] border-b border-[#cde0d3] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-black text-stone-900 flex items-center gap-2">
+                <HandCoins className="w-4 h-4 text-[#1f6337]" />
+                <span>Savings Not Returned — Closed &amp; Settled Loans ({filteredSavingsPendingLoans.length})</span>
+              </h3>
+              <p className="text-[11px] text-stone-600 mt-0.5">
+                Total Savings Held: <strong className="text-rose-800">₹{filteredSavingsPendingLoans.reduce((s: number, l: any) => s + Number(l.savingsAmount || 0), 0).toLocaleString('en-IN')}</strong>
+                {' '}• Click Return Savings once cash/bank refund is handed to customer.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSavingsPending(false)}
+              className="px-3 py-1.5 rounded-xl bg-white border border-[#cde0d3] text-xs font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+            >
+              Back to Loans List
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                <tr>
+                  <th className="px-3 py-2.5">Loan #</th>
+                  <th className="px-3 py-2.5">Customer &amp; Phone</th>
+                  <th className="px-3 py-2.5">Group / Route</th>
+                  <th className="px-3 py-2.5">Closed Date</th>
+                  <th className="px-3 py-2.5 text-right">Principal / Paid</th>
+                  <th className="px-3 py-2.5 text-right">Savings Held (₹)</th>
+                  <th className="px-3 py-2.5">Assigned Staff</th>
+                  <th className="px-3 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#dcebe0]">
+                {filteredSavingsPendingLoans.length > 0 ? filteredSavingsPendingLoans.map((l: any) => (
+                  <tr key={l._id} className="hover:bg-[#edf5ef] transition font-medium">
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <Link to={`/loans/${l._id}`} className="font-mono font-bold text-[#164b29] hover:underline block">
+                        {formatShortLoanNumber(l.loanNumber)}
+                      </Link>
+                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-stone-100 text-stone-700 border border-stone-200 uppercase">
+                        {l.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="font-bold text-stone-900 block">{l.customerId?.name || l.customerName}</span>
+                      <span className="font-mono text-[11px] text-stone-600">{l.customerId?.phone || l.customerPhone || '-'}</span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="font-semibold text-stone-900 block">{l.groupId?.name || l.groupName}</span>
+                      <span className="text-[10px] font-bold uppercase text-amber-800">{l.groupId?.collectionDay || l.collectionDay}</span>
+                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap font-mono text-stone-700">
+                      {l.closedDate ? new Date(l.closedDate).toLocaleDateString('en-IN') : '-'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap font-mono">
+                      <span className="block text-stone-800 font-bold">₹{Number(l.principal || 0).toLocaleString('en-IN')}</span>
+                      <span className="text-[10px] text-emerald-700">Paid: ₹{Number(l.totalPaid || 0).toLocaleString('en-IN')}</span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      <span className="font-mono font-black text-sm text-rose-800 bg-rose-50 px-2 py-0.5 rounded-lg border border-rose-200">
+                        ₹{Number(l.savingsAmount || 0).toLocaleString('en-IN')}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-stone-700 font-semibold">
+                      {l.assignedStaffName || l.groupId?.staffName || 'Staff'}
+                    </td>
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      {canMutate ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReturnSavingsLoan(l);
+                            setReturnMethod('CASH');
+                            setReturnCaId('');
+                            setReturnDate(getIstDateString());
+                            setReturnRemarks('');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs cursor-pointer transition"
+                        >
+                          <HandCoins className="w-3.5 h-3.5" />
+                          <span>Return Savings</span>
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-stone-400 font-semibold">Pending Return</span>
+                      )}
+                    </td>
+                  </tr>
+                )) : (
+                  <tr>
+                    <td colSpan={8} className="text-center py-10 text-stone-400 font-medium">
+                      No closed loans currently have unreturned customer savings.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Customer-Wise Loans Table */}
-      {selectionMode === 'CUSTOMER' && (
+      <MemoFreeze
+        frozen={Boolean(isApplyModalOpen || editingLoan || verifyingLoan || reviewLoan || isTransferModalOpen || viewingLoanCollectionsId || returnSavingsLoan)}
+        version={loansDataUpdatedAt || 0}
+      >
+      {!showSavingsPending && selectionMode === 'CUSTOMER' && (
       <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -1975,7 +2204,7 @@ export const Loans: React.FC = () => {
       )}
 
       {/* Group-Wise Selection Table (Manager & Admin) */}
-      {selectionMode === 'GROUP' && (
+      {!showSavingsPending && selectionMode === 'GROUP' && (
         <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -2301,10 +2530,11 @@ export const Loans: React.FC = () => {
           </div>
         </div>
       )}
+      </MemoFreeze>
 
       {/* Field Verification Modal (Collection Staff / Manager) */}
       {verifyingLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 max-h-[95vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
@@ -2447,7 +2677,7 @@ export const Loans: React.FC = () => {
 
       {/* Manager Review / Decision Modal */}
       {reviewLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 max-h-[95vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
@@ -2542,6 +2772,12 @@ export const Loans: React.FC = () => {
               />
             </div>
 
+            {reviewLoan.status !== 'VERIFIED' && (
+              <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-xs font-bold text-amber-800">
+                Field KYC verification must be completed before approving this application (you can still Reject it).
+              </div>
+            )}
+
             <div className="flex items-center justify-between pt-3 border-t border-[#cde0d3]">
               <button
                 type="button"
@@ -2562,9 +2798,10 @@ export const Loans: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  disabled={approveLoanMutation.isPending}
+                  disabled={approveLoanMutation.isPending || reviewLoan.status !== 'VERIFIED'}
+                  title={reviewLoan.status !== 'VERIFIED' ? 'Complete Field KYC Verification first' : 'Approve & Authorize Loan'}
                   onClick={() => approveLoanMutation.mutate({ id: reviewLoan._id, remarks: approvalRemarks })}
-                  className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-900/20 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-900/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
                   <Check className="w-4 h-4" />
                   <span>Approve & Authorize</span>
@@ -2611,9 +2848,134 @@ export const Loans: React.FC = () => {
         </div>
       )}
 
+      {/* Return Held Savings Confirmation Modal (#18) */}
+      {returnSavingsLoan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
+          <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+              <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                <HandCoins className="w-5 h-5 text-emerald-700" />
+                <span>Confirm Customer Savings Return</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReturnSavingsLoan(null)}
+                className="text-stone-400 hover:text-stone-700 text-xl font-bold p-1 cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#f2f8f4] border border-[#cde0d3] space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span className="text-stone-500 font-semibold">Customer:</span>
+                <span className="font-black text-stone-900">{returnSavingsLoan.customerId?.name || returnSavingsLoan.customerName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500 font-semibold">Loan Account:</span>
+                <span className="font-mono font-bold text-stone-800">{formatShortLoanNumber(returnSavingsLoan.loanNumber)}</span>
+              </div>
+              <div className="flex justify-between pt-1.5 border-t border-[#dcebe0]">
+                <span className="text-stone-700 font-bold">Savings Amount to Return:</span>
+                <span className="font-mono font-black text-base text-rose-800">
+                  ₹{Number(returnSavingsLoan.savingsAmount || 0).toLocaleString('en-IN')}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Refund Payment Method</label>
+                <select
+                  value={returnMethod}
+                  onChange={(e) => setReturnMethod(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                >
+                  <option value="CASH">CASH (Vault)</option>
+                  <option value="UPI">UPI / Bank Savings</option>
+                  <option value="BANK_TRANSFER">BANK TRANSFER (Current Account)</option>
+                </select>
+                {returnMethod === 'BANK_TRANSFER' && (() => {
+                  const loanBranchId = String(returnSavingsLoan?.branchId?._id || returnSavingsLoan?.branchId || selectedBranchId || '');
+                  const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
+                  const cas = branchObj?.currentAccounts || [];
+                  if (cas.length === 0) return null;
+                  return (
+                    <select
+                      value={returnCaId || String(cas[0]._id || cas[0].accountNumber || '')}
+                      onChange={(e) => setReturnCaId(e.target.value)}
+                      className="mt-2 w-full px-3 py-2 bg-blue-50/70 border border-blue-300 rounded-xl font-bold text-xs text-blue-950 focus:outline-none"
+                    >
+                      {cas.map((ca: any, idx: number) => (
+                        <option key={ca._id || idx} value={String(ca._id || ca.accountNumber)}>
+                          {ca.label || `CA #${idx + 1}`} — ****{String(ca.accountNumber || '').slice(-4)} (₹{Number(ca.balance || 0).toLocaleString('en-IN')})
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Return Date</label>
+                <input
+                  type="date"
+                  value={returnDate}
+                  onChange={(e) => setReturnDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Remarks (Optional)</label>
+                <input
+                  type="text"
+                  value={returnRemarks}
+                  onChange={(e) => setReturnRemarks(e.target.value)}
+                  placeholder="e.g. Handed over in cash to customer"
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] text-xs">
+              <button
+                type="button"
+                onClick={() => setReturnSavingsLoan(null)}
+                className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={returnSavingsMutation.isPending}
+                onClick={() => {
+                  const loanBranchId = String(returnSavingsLoan?.branchId?._id || returnSavingsLoan?.branchId || selectedBranchId || '');
+                  const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
+                  const firstCa = branchObj?.currentAccounts?.[0];
+                  const chosenCaId = returnMethod === 'BANK_TRANSFER' ? (returnCaId || firstCa?._id || '') : '';
+                  returnSavingsMutation.mutate({
+                    id: returnSavingsLoan._id,
+                    data: {
+                      paymentMethod: returnMethod,
+                      currentAccountId: chosenCaId || undefined,
+                      returnDate,
+                      remarks: returnRemarks
+                    }
+                  });
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {returnSavingsMutation.isPending ? 'Returning...' : 'Confirm Return Savings'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Loan Transfer Modal (Single & Multiple Loans, Until Changed vs One-Time) */}
       {isTransferModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
@@ -2744,7 +3106,7 @@ export const Loans: React.FC = () => {
 
       {/* Manager Formal Loan Creation Modal */}
       {isApplyModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
           <div className="formal-loan-modal bg-[#0d1d14] rounded-2xl max-w-4xl w-full p-6 space-y-5 shadow-2xl border border-emerald-800/60 max-h-[92vh] overflow-y-auto text-amber-50">
             {/* Header */}
             <div className="flex items-center justify-between border-b border-emerald-950/80 pb-3">
@@ -2769,16 +3131,21 @@ export const Loans: React.FC = () => {
             <form onSubmit={handleManagerLoanSubmit} className="space-y-5 text-xs">
               {/* SECTION 1: Customer & Nominee Information */}
               <div className="space-y-3 p-4 bg-[#09150e] rounded-xl border border-emerald-950/60">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-950/40 pb-2">
+                <div className="border-b border-emerald-950/40 pb-2">
                   <span className="font-bold text-amber-300 text-xs flex items-center gap-1.5">
                     <User className="w-4 h-4 text-amber-400" />
-                    <span>Customer & Nominee Information</span>
+                    <span>Customer &amp; Nominee Information</span>
                   </span>
+                </div>
 
-                  {/* Search Bar for Existing Customers */}
-                  <div className="relative w-full sm:w-80">
+                {/* Search Existing / Old Customer */}
+                <div>
+                  <div className="relative">
+                    <label className="block text-[10px] font-bold text-amber-400 uppercase tracking-wider mb-1">
+                      Old Customer (or enter new customer below)
+                    </label>
                     <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-4 h-4 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         placeholder="Search existing customer (name, phone, area, cus id)..."
@@ -2788,7 +3155,7 @@ export const Loans: React.FC = () => {
                           setIsCustomerSearchOpen(true);
                         }}
                         onFocus={() => setIsCustomerSearchOpen(true)}
-                        className="w-full bg-[#173122] border border-emerald-950/80 rounded-lg pl-8 pr-7 py-1 text-[11px] text-amber-200 placeholder-stone-500 focus:outline-none focus:border-emerald-500"
+                        className="w-full bg-[#173122] border border-emerald-700/60 rounded-xl px-3 py-2 pl-9 pr-8 text-xs text-amber-100 placeholder-stone-500 focus:outline-none focus:border-emerald-400 shadow-inner font-semibold"
                       />
                       {customerSearchTerm && (
                         <button
@@ -2797,7 +3164,7 @@ export const Loans: React.FC = () => {
                             setCustomerSearchTerm('');
                             setIsCustomerSearchOpen(false);
                           }}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-500 hover:text-amber-200 text-xs cursor-pointer"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-500 hover:text-amber-200 text-xs cursor-pointer"
                         >
                           &times;
                         </button>
@@ -3037,7 +3404,6 @@ export const Loans: React.FC = () => {
                         value={managerLoanForm.voterIdNumber}
                         onChange={(e) => {
                           setManagerLoanForm({ ...managerLoanForm, voterIdNumber: e.target.value.toUpperCase() });
-                          checkDuplicateKYC('voterIdNumber', e.target.value);
                         }}
                         className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold uppercase"
                       />
@@ -3054,7 +3420,6 @@ export const Loans: React.FC = () => {
                         value={managerLoanForm.panNumber}
                         onChange={(e) => {
                           setManagerLoanForm({ ...managerLoanForm, panNumber: e.target.value.toUpperCase() });
-                          checkDuplicateKYC('panNumber', e.target.value);
                         }}
                         className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold uppercase"
                       />
@@ -3386,6 +3751,42 @@ export const Loans: React.FC = () => {
                       }}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
                     />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      First Installment Date <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={effectiveFirstInstallmentDate}
+                      onChange={(e) => {
+                        setIsFirstDueDateManual(true);
+                        setManagerLoanForm(prev => ({
+                          ...prev,
+                          firstInstallmentDate: e.target.value
+                        }));
+                      }}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500 font-bold"
+                    />
+                    <div className="flex items-center justify-between mt-1 text-[10px]">
+                      <span className={isFirstDueDateManual ? 'text-amber-300 font-semibold' : 'text-stone-400'}>
+                        {isFirstDueDateManual ? 'Custom first due date' : 'Auto from Loan Date & Schedule'}
+                      </span>
+                      {isFirstDueDateManual && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsFirstDueDateManual(false);
+                            setManagerLoanForm(prev => ({ ...prev, firstInstallmentDate: '' }));
+                          }}
+                          className="text-amber-400 hover:text-amber-200 underline font-bold cursor-pointer"
+                        >
+                          Reset Auto
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -3820,7 +4221,7 @@ export const Loans: React.FC = () => {
       )}
       {/* Edit Loan Modal (Manager & Admin - All Fields) */}
       {editingLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 overflow-y-auto">
           <div className="bg-[#ffffff] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>
@@ -4226,7 +4627,7 @@ export const Loans: React.FC = () => {
 
       {/* Repayment Collections Quick Modal */}
       {viewingLoanCollectionsId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
           <div className="bg-[#ffffff] rounded-2xl max-w-3xl w-full p-6 space-y-4 shadow-2xl border border-emerald-900/30 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
               <div>

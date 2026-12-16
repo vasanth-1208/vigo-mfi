@@ -164,7 +164,7 @@ export const Sidebar: React.FC = () => {
                   {!isCollapsed && <span>Loans & Applications</span>}
                 </NavLink>
               )}
-              {(canSeePage('loans') || canSeePage('enquiries')) && (
+              {canSeePage('reloans') && (
                 <NavLink to="/reloans" onClick={handleNavClick} className={navItemClass} title="Reloan Eligible">
                   <Repeat className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>Reloan Eligible</span>}
@@ -182,7 +182,7 @@ export const Sidebar: React.FC = () => {
                   {!isCollapsed && <span>Collections</span>}
                 </NavLink>
               )}
-              {(canSeePage('collections') || canSeePage('cashbook') || canSeePage('expenses')) && (
+              {canSeePage('km-tracker') && (
                 <NavLink to="/km-tracker" onClick={handleNavClick} className={navItemClass} title="KM & Fuel Log">
                   <Gauge className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span>KM &amp; Fuel Log</span>}

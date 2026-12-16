@@ -3,6 +3,7 @@ import { createTenantModel } from '../config/tenantContext';
 
 export interface IStaffDenomination {
   staffName: string;
+  sessionNumber?: number;
   notes500: number;
   notes200: number;
   notes100: number;
@@ -43,6 +44,9 @@ export interface IDenomination extends Document {
   systemBalance: number;
   variance: number;
   isTallied: boolean;
+  postCloseVaultNet?: number;
+  vaultClosedAt?: Date;
+  vaultClosedByName?: string;
   notes?: string;
   createdById?: mongoose.Types.ObjectId;
   createdAt: Date;
@@ -51,6 +55,7 @@ export interface IDenomination extends Document {
 
 const StaffDenominationSchema = new Schema<IStaffDenomination>({
   staffName: { type: String, required: true },
+  sessionNumber: { type: Number, enum: [1, 2], default: 1 },
   notes500: { type: Number, default: 0 },
   notes200: { type: Number, default: 0 },
   notes100: { type: Number, default: 0 },
@@ -92,6 +97,9 @@ const DenominationSchema = new Schema<IDenomination>(
     systemBalance: { type: Number, default: 0 },
     variance: { type: Number, default: 0 },
     isTallied: { type: Boolean, default: true },
+    postCloseVaultNet: { type: Number, default: 0 },
+    vaultClosedAt: { type: Date },
+    vaultClosedByName: { type: String, default: '' },
     notes: { type: String },
     createdById: { type: Schema.Types.ObjectId, ref: 'User' }
   },

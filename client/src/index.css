@@ -728,6 +728,12 @@ html, body {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Isolate modal layout & style recalculation from background tables/cards */
+.fixed.inset-0,
+.fixed.inset-0 > div {
+  contain: layout style;
+}
+
 /* Responsive modal scaling on small mobile viewports */
 @media (max-width: 640px) {
   .modal-dialog-responsive {

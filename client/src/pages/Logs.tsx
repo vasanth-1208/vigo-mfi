@@ -152,7 +152,13 @@ export const Logs: React.FC = () => {
     if (isReadOnlyBranch) return false;
     const myBranchId = extractBranchId(user?.branchId) || extractBranchId((user as any)?.branch);
     const reqBranchId = extractBranchId(reqItem.branchId);
-    return Boolean(myBranchId && reqBranchId && myBranchId === reqBranchId);
+    if (!myBranchId || !reqBranchId || myBranchId !== reqBranchId) return false;
+    const colCaps = getPageCapabilities(user, 'collections', reqBranchId);
+    return (
+      (user?.role === 'BRANCH_MANAGER' && colCaps.canEdit) ||
+      logsCaps.canEdit ||
+      colCaps.canDelete
+    );
   };
 
   return (
@@ -505,7 +511,7 @@ export const Logs: React.FC = () => {
 
       {/* Approve / Reject Confirmation Modal */}
       {reviewingReq && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <h3 className="text-base font-black text-stone-900 dark:text-amber-100">
               {reviewingReq.action === 'APPROVE'

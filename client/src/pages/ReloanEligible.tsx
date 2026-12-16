@@ -27,6 +27,7 @@ import {
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { useScopedState } from '../hooks/useScopedState';
+import { usePagePermission } from '../hooks/usePagePermission';
 import { hasPageAccess } from '../utils/permissions';
 import { useDebounce } from '../hooks/useDebounce';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
@@ -34,6 +35,7 @@ import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { formatShortLoanNumber } from '../utils/loanNumber';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 
@@ -89,9 +91,10 @@ export const ReloanEligible: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { user } = useAuth();
-  const { selectedBranchId } = useBranch();
+  const { selectedBranchId, isReadOnlyBranch } = useBranch();
 
-  const canManageNoReloan = MANAGER_ROLES.has(user?.role || '');
+  const { canEdit: canEditReloans } = usePagePermission('reloans');
+  const canManageNoReloan = MANAGER_ROLES.has(user?.role || '') && !isReadOnlyBranch && canEditReloans;
   const canCreateLoan = hasPageAccess(user, 'loans', selectedBranchId);
   const canCreateEnquiry = hasPageAccess(user, 'enquiries', selectedBranchId);
 
@@ -622,7 +625,8 @@ export const ReloanEligible: React.FC = () => {
                     return (
                       <tr
                         key={grpRow.groupKey}
-                        className="hover:bg-emerald-50/50 dark:hover:bg-[#173122]/80 transition"
+                        onClick={() => handleOpenGroup(grpRow.groupKey)}
+                        className="hover:bg-emerald-50/50 dark:hover:bg-[#173122]/80 transition cursor-pointer"
                       >
                         <td className="pl-3 pr-2 py-3">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -832,12 +836,18 @@ export const ReloanEligible: React.FC = () => {
                               <span>Prin: ₹{Number(loan.principal || 0).toLocaleString('en-IN')}</span>
                               <span
                                 className={`px-1 py-0 rounded text-[9px] font-bold ${
-                                  loan.status === 'CLOSED'
+                                  loan.status === 'CLOSED' || loan.status === 'SETTLED'
                                     ? 'bg-emerald-100 text-emerald-800'
+                                    : loan.status === 'CLOSED_OD' || loan.status === 'OVERDUE'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : loan.status === 'LIVE_OD'
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : loan.status === 'BAD_DEBT'
+                                    ? 'bg-purple-100 text-purple-900'
                                     : 'bg-sky-100 text-sky-800'
                                 }`}
                               >
-                                {loan.status} (C{loan.cycle})
+                                {formatLoanStatusLabel(loan.status)} (C{loan.cycle})
                               </span>
                             </div>
                           )}
@@ -903,7 +913,7 @@ export const ReloanEligible: React.FC = () => {
                                 {!canCreateLoan && canCreateEnquiry && (
                                   <button
                                     type="button"
-                                    onClick={() => navigate(`/enquiries`)}
+                                    onClick={() => navigate(`/enquiries?customerId=${cust._id}`)}
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer shadow-xs"
                                     title="Start Reloan Enquiry"
                                   >
@@ -1019,7 +1029,7 @@ export const ReloanEligible: React.FC = () => {
 
       {/* Mark No Reloan / Unhide Modal */}
       {targetRow && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] shadow-2xl overflow-hidden">
             <div className={`px-5 py-3.5 flex items-center justify-between border-b ${
               modalAction === 'HIDE'

@@ -52,6 +52,14 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF']
   },
   {
+    key: 'reloans',
+    label: 'Reloan Eligible',
+    description: 'Closed & finishing-soon reloan pipeline and No-Reloan flags',
+    path: '/reloans',
+    category: 'OPERATIONS',
+    defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF']
+  },
+  {
     key: 'loans',
     label: 'Loans & Applications',
     description: 'Formal loan creation, approvals, slab amortization & schedule',
@@ -72,6 +80,14 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
     label: 'Daily Collections',
     description: 'Daily and weekly collection sheet, mark paid & partial repayments',
     path: '/collections',
+    category: 'OPERATIONS',
+    defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF']
+  },
+  {
+    key: 'km-tracker',
+    label: 'KM & Fuel Log',
+    description: 'Daily field travel KM entries, manager approvals & fuel payout ledger',
+    path: '/km-tracker',
     category: 'OPERATIONS',
     defaultRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER', 'COLLECTION_STAFF']
   },
@@ -189,6 +205,50 @@ export function hasMinPermission(level: PermissionLevel, required: PermissionLev
   return PERMISSION_RANK[level] >= PERMISSION_RANK[required];
 }
 
+function maxPermissionLevel(...levels: PermissionLevel[]): PermissionLevel {
+  let best: PermissionLevel = 'NONE';
+  for (const lvl of levels) {
+    if (PERMISSION_RANK[lvl] > PERMISSION_RANK[best]) best = lvl;
+  }
+  return best;
+}
+
+function resolveMissingNewPageKey(
+  role: UserRole,
+  bpSection: Record<string, any> | null,
+  normalizedKey: string,
+  isOwnBranch: boolean
+): PermissionLevel {
+  if (normalizedKey === 'logs') {
+    return getDefaultPagePermissionForRole(role, 'logs', isOwnBranch);
+  }
+  if (normalizedKey === 'reloans') {
+    if (bpSection && (bpSection['loans'] !== undefined || bpSection['enquiries'] !== undefined)) {
+      return maxPermissionLevel(
+        normalizePermissionLevel(bpSection['loans']),
+        normalizePermissionLevel(bpSection['enquiries'])
+      );
+    }
+    return getDefaultPagePermissionForRole(role, 'reloans', isOwnBranch);
+  }
+  if (normalizedKey === 'km-tracker') {
+    if (
+      bpSection &&
+      (bpSection['collections'] !== undefined ||
+        bpSection['cashbook'] !== undefined ||
+        bpSection['expenses'] !== undefined)
+    ) {
+      return maxPermissionLevel(
+        normalizePermissionLevel(bpSection['collections']),
+        normalizePermissionLevel(bpSection['cashbook']),
+        normalizePermissionLevel(bpSection['expenses'])
+      );
+    }
+    return getDefaultPagePermissionForRole(role, 'km-tracker', isOwnBranch);
+  }
+  return 'NONE';
+}
+
 export function getDefaultPagePermissionForRole(
   role: UserRole,
   pageKey: string,
@@ -202,12 +262,14 @@ export function getDefaultPagePermissionForRole(
   }
   if (role === 'BRANCH_MANAGER') {
     if (pageKey === 'logs') return isOwnBranch ? 'VIEW' : 'NONE';
-    return isOwnBranch ? 'DELETE' : 'NONE';
+    return isOwnBranch ? 'EDIT' : 'NONE';
   }
   if (role === 'COLLECTION_STAFF') {
     if (!isOwnBranch) return 'NONE';
-    if (pageKey === 'enquiries') return 'DELETE';
+    if (pageKey === 'enquiries') return 'EDIT';
     if (pageKey === 'collections') return 'EDIT';
+    if (pageKey === 'km-tracker') return 'EDIT';
+    if (pageKey === 'reloans') return 'VIEW';
     if (pageKey === 'groups') return 'VIEW';
     return 'NONE';
   }
@@ -256,7 +318,7 @@ export function getPagePermissionLevel(
     const isOwnTarget = Boolean(userBranchId && effectiveTarget === userBranchId);
     const lvl = rawVal
       ? normalizePermissionLevel(rawVal)
-      : (normalizedKey === 'logs' ? getDefaultPagePermissionForRole(user.role, 'logs', isOwnTarget) : 'NONE');
+      : resolveMissingNewPageKey(user.role, bp[effectiveTarget], normalizedKey, isOwnTarget);
     if (normalizedKey === 'logs' && user.role !== 'MAIN_ADMIN' && user.role !== 'BRANCH_ADMIN') {
       return lvl === 'NONE' ? 'NONE' : 'VIEW';
     }
@@ -331,7 +393,7 @@ export function getPagePermissionLevel(
     }
     const defOwn = getDefaultPagePermissionForRole(user.role, normalizedKey, true);
     if (defOwn !== 'NONE') return defOwn;
-    return user.role === 'COLLECTION_STAFF' ? 'EDIT' : 'DELETE';
+    return user.role === 'MAIN_ADMIN' || user.role === 'BRANCH_ADMIN' ? 'DELETE' : 'EDIT';
   }
 
   return getDefaultPagePermissionForRole(user.role, normalizedKey, isOwnBranch);
@@ -414,10 +476,11 @@ export function getRoutePageKey(pathname: string): string {
   if (path.startsWith('/customers')) return 'customers';
   if (path.startsWith('/groups')) return 'groups';
   if (path.startsWith('/enquiries')) return 'enquiries';
-  if (path.startsWith('/reloans')) return 'enquiries';
+  if (path.startsWith('/reloans')) return 'reloans';
   if (path.startsWith('/loans')) return 'loans';
   if (path.startsWith('/loan-tiers')) return 'loan-tiers';
   if (path.startsWith('/collections')) return 'collections';
+  if (path.startsWith('/km-tracker')) return 'km-tracker';
   if (path.startsWith('/pending')) return 'pending';
   if (path.startsWith('/overdue')) return 'overdue';
   if (path.startsWith('/bad-debts')) return 'bad-debts';
