@@ -804,12 +804,12 @@ html, body {
 }
 
 /* Isolate modal layout & ensure every dialog is viewport-scrollable on laptop & mobile */
-.fixed.inset-0,
-.fixed.inset-0 > div {
+.fixed.inset-0:not(.print-layout-shell),
+.fixed.inset-0:not(.print-layout-shell) > div {
   contain: layout style;
 }
 
-.fixed.inset-0 > div:not([aria-hidden="true"]):not(.no-modal-scroll) {
+.fixed.inset-0:not(.print-layout-shell) > div:not([aria-hidden="true"]):not(.no-modal-scroll) {
   max-height: calc(100dvh - 2rem);
   overflow-y: auto;
 }

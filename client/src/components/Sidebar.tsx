@@ -75,7 +75,7 @@ export const Sidebar: React.FC = () => {
       {isMobileOpen && (
         <div
           onClick={closeMobile}
-          className="fixed inset-0 bg-black/70 z-40 md:hidden"
+          className="fixed inset-0 bg-black/70 z-40 md:hidden no-print"
           aria-hidden="true"
         />
       )}
