@@ -13,48 +13,66 @@ import {
   Save,
   ChevronRight,
   ChevronLeft,
+  ChevronDown,
   X,
   HandCoins,
   Layers,
   Loader2,
-  Gauge
+  ClipboardList
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
-import { useBranch } from '../context/appContexts';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
-import { KmFuelLedgerPanel } from '../components/KmFuelLedgerPanel';
+import { TakeToCoverPanel } from '../components/TakeToCoverPanel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 
-type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'KM_LEDGER';
+type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER';
 
 const pathToTab: Record<string, CashbookTab> = {
   'ledger': 'DAILY_LEDGER',
   'daily-ledger': 'DAILY_LEDGER',
   'tally': 'DENOMINATIONS',
   'denominations': 'DENOMINATIONS',
-  'km-ledger': 'KM_LEDGER',
-  'km': 'KM_LEDGER'
+  'take-to-cover': 'TAKE_TO_COVER',
+  'km-ledger': 'TAKE_TO_COVER',
+  'km': 'TAKE_TO_COVER'
 };
 
 const tabToPath: Record<CashbookTab, string> = {
   'DAILY_LEDGER': '/cashbook/ledger',
   'DENOMINATIONS': '/cashbook/tally',
-  'KM_LEDGER': '/cashbook/km-ledger'
+  'TAKE_TO_COVER': '/cashbook/take-to-cover'
+};
+
+const formatCollectedTimestamp = (dt?: any): string => {
+  if (!dt) return '';
+  const parsed = new Date(dt);
+  if (isNaN(parsed.getTime())) return '';
+  return parsed.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 };
 
 export const Cashbook: React.FC = () => {
   const { subtab } = useParams<{ subtab?: string }>();
   const navigate = useNavigate();
   const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
+  const { isAdmin, isBranchAdmin, isManager } = useAuth();
   const isConsolidated = !selectedBranchId || selectedBranchId === 'ALL' || isReadOnlyBranch;
   const { canCreate, canEdit } = usePagePermission('cashbook');
+  const { canEdit: canEditCollections } = usePagePermission('collections');
+  const canReviewStaffDenom = (isAdmin || isBranchAdmin || isManager) && !isConsolidated && (canEdit || canEditCollections);
   const queryClient = useQueryClient();
 
   const [ledgerSorts, setLedgerSorts] = useState<Record<string, SortState | null>>({});
@@ -86,8 +104,10 @@ export const Cashbook: React.FC = () => {
   const [detailSearch, setDetailSearch] = useState('');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState('ALL');
-  const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'ALL'>('AUTO');
+  const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'CARRIED_IN' | 'DIRECT_OFFICE_CA' | 'ALL'>('AUTO');
   const [denomBreakdownStaff, setDenomBreakdownStaff] = useState<string>('ALL');
+  const [collectionBreakdownOpen, setCollectionBreakdownOpen] = useState(false);
+  const [pendingScrollBreakdown, setPendingScrollBreakdown] = useState(false);
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [partnerFormData, setPartnerFormData] = useState({
@@ -151,6 +171,16 @@ export const Cashbook: React.FC = () => {
     queryFn: () => api.getDenominations({ branchId: selectedBranchId, date: selectedDate }),
     enabled: activeTab === 'DENOMINATIONS'
   });
+
+  useEffect(() => {
+    if (activeTab === 'DENOMINATIONS' && pendingScrollBreakdown && denomData) {
+      const timer = setTimeout(() => {
+        document.getElementById('denom-collection-breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        setPendingScrollBreakdown(false);
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab, pendingScrollBreakdown, denomData]);
 
   const emptyDenomForm = useMemo(() => ({
     notes500: 0,
@@ -216,6 +246,9 @@ export const Cashbook: React.FC = () => {
     onSuccess: (_res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       alert(vars.action === 'APPROVE' ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.` : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`);
     },
     onError: (err: any) => {
@@ -237,10 +270,6 @@ export const Cashbook: React.FC = () => {
   const currentSystemCash = denomData?.currentSystemBalance !== undefined
     ? Number(denomData.currentSystemBalance)
     : (!isLedgerPlaceholder ? (ledgerData?.closingBalance ?? 0) : 0);
-  const fullLedgerClosingCash = Number(
-    denomData?.fullLedgerClosingBalance ??
-    (!isLedgerPlaceholder ? (ledgerData?.closingBalance ?? currentSystemCash) : currentSystemCash)
-  );
   const postCloseVaultNet = Number(denomData?.postCloseVaultNet || 0);
   const variance = totalVaultCounted - currentSystemCash;
   const isTallied = Math.abs(variance) < 1;
@@ -255,11 +284,50 @@ export const Cashbook: React.FC = () => {
       return;
     }
     if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
+
+    const savedStaffList: any[] = denomData?.denomination?.staffDenominations || [];
+    const expectedMap = denomData?.staffExpectedCollections || {};
+    const unapprovedSessions: Array<{ label: string; amount: number; status: string }> = [];
+
+    for (const [normKey, info] of Object.entries<any>(expectedMap)) {
+      ([1, 2] as const).forEach((sessNum) => {
+        const sessInfo = sessNum === 2 ? info?.session2 : info?.session1;
+        const sessAmt = Number(sessInfo?.total || 0);
+        if (sessAmt <= 0) return;
+        const saved = savedStaffList.find(
+          (s: any) =>
+            String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey &&
+            (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
+        );
+        if (saved?.approvalStatus !== 'APPROVED') {
+          unapprovedSessions.push({
+            label: `${info.staffName} (S${sessNum})`,
+            amount: sessAmt,
+            status: saved?.approvalStatus || 'NOT SUBMITTED'
+          });
+        }
+      });
+    }
+
+    let certifyVault = false;
+    if (unapprovedSessions.length > 0 && !recloseVault) {
+      const totalUnapproved = unapprovedSessions.reduce((s, x) => s + x.amount, 0);
+      const summaryLines = unapprovedSessions
+        .map((x) => `• ${x.label}: ₹${x.amount.toLocaleString('en-IN')} (${x.status})`)
+        .join('\n');
+      const ok = window.confirm(
+        `Pending / Unsubmitted Staff Handovers Detected:\n\n${summaryLines}\n\nTotal unapproved amount: ₹${totalUnapproved.toLocaleString('en-IN')}\nThese unapproved collection(s) will be shown in tomorrow's Cashbook COLLECTION AMOUNT RECEIVED once Vault Denomination is saved & closed.\n\nProceed to save?`
+      );
+      if (!ok) return;
+      certifyVault = true;
+    }
+
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
       ...(recloseVault ? { recloseVault: true } : {}),
+      ...(certifyVault ? { certifyVault: true } : {}),
       ...denomForm
     });
   };
@@ -454,14 +522,14 @@ export const Cashbook: React.FC = () => {
           </button>
 
           <button
-            onClick={() => handleTabChange('KM_LEDGER')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'KM_LEDGER'
+            onClick={() => handleTabChange('TAKE_TO_COVER')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'TAKE_TO_COVER'
                 ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
                 : 'bg-white border border-[#cde0d3] text-stone-600 hover:bg-[#edf5ef]'
               }`}
           >
-            <Gauge className="w-4 h-4 text-amber-500" />
-            <span>Staff KM &amp; Fuel Ledger</span>
+            <ClipboardList className="w-4 h-4 text-amber-500" />
+            <span>Take to Cover Amount</span>
           </button>
         </div>
 
@@ -580,22 +648,129 @@ export const Cashbook: React.FC = () => {
                   {/* Individual Inflow Entries */}
                   {ledgerData?.credits?.length > 0 ? (
                     ledgerData.credits.map((cr: any, idx: number) => {
+                      const isRouteCollection = cr.category === 'ROUTE_COLLECTION' || cr.entityType === 'COLLECTION';
+                      const carriedAmt = Number(cr.carriedOverFromPrevDayAmount || 0);
+                      const carriedCnt = Number(cr.carriedOverFromPrevDayCount || 0);
+                      const directCaAmt = Number(cr.directOfficeCaAmount || 0);
+                      const directCaCnt = Number(cr.directOfficeCaCount || 0);
+                      const todayAmt = Number(cr.todayCollectionsAmount ?? (cr.amount || 0));
+                      const todayCnt = Number(cr.todayCollectionsCount ?? (ledgerData?.payments?.filter((p: any) => !p.isCarriedOverFromPrevDay).length || 0));
                       return (
-                        <div key={idx} className="group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
-                          <div className="flex-1 pr-3">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-stone-900 dark:text-stone-100 block uppercase">{cr.particulars}</span>
-                              {cr.vNo && (
-                                <span title={cr.vNo} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
-                                  #{formatLoanVoucherDisplay(cr.vNo)}
+                        <div key={idx} className="space-y-1.5">
+                          <div
+                            onClick={isRouteCollection ? () => setCollectionBreakdownOpen((o) => !o) : undefined}
+                            className={`group flex items-center justify-between p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#dcebe0] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition ${isRouteCollection ? 'cursor-pointer' : ''}`}
+                          >
+                            <div className="flex-1 pr-3">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-stone-900 dark:text-stone-100 uppercase flex items-center gap-1.5">
+                                  <span>{cr.particulars}</span>
+                                  {isRouteCollection && (
+                                    collectionBreakdownOpen
+                                      ? <ChevronDown className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                                      : <ChevronRight className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" />
+                                  )}
                                 </span>
+                                {cr.vNo && (
+                                  <span title={cr.vNo} className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold">
+                                    #{formatLoanVoucherDisplay(cr.vNo)}
+                                  </span>
+                                )}
+                                {isRouteCollection && carriedAmt > 0 && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-bold">
+                                    Incl. ₹{carriedAmt.toLocaleString('en-IN')} Yesterday Carryover
+                                  </span>
+                                )}
+                                {isRouteCollection && directCaAmt > 0 && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-700 font-bold">
+                                    Direct Office CA: ₹{directCaAmt.toLocaleString('en-IN')} ({directCaCnt})
+                                  </span>
+                                )}
+                              </div>
+                              <span title={cr.details || cr.category} className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">
+                                {formatLoanNumbersInText(cr.details) || cr.category}
+                                {isRouteCollection ? ' • Click to view Carryover vs Today split' : ''}
+                              </span>
+                            </div>
+                            <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
+                              ₹{cr.amount?.toLocaleString('en-IN')}
+                            </span>
+                          </div>
+
+                          {isRouteCollection && collectionBreakdownOpen && (
+                            <div className={`grid grid-cols-1 ${directCaCnt > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2 pl-3`}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDenomBreakdownFilter(carriedCnt > 0 ? 'CARRIED_IN' : 'AFTER_CLOSE');
+                                  setDenomBreakdownStaff('ALL');
+                                  setPendingScrollBreakdown(true);
+                                  handleTabChange('DENOMINATIONS');
+                                }}
+                                className="flex items-center justify-between p-2.5 rounded-xl bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-left transition cursor-pointer"
+                              >
+                                <div>
+                                  <div className="text-[11px] font-black text-amber-950 dark:text-amber-200">
+                                    Yesterday After-Close / Unsubmitted
+                                  </div>
+                                  <div className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold">
+                                    {carriedCnt} receipt{carriedCnt === 1 ? '' : 's'} • Open Denomination →
+                                  </div>
+                                </div>
+                                <span className="font-mono font-black text-xs text-amber-900 dark:text-amber-200">
+                                  ₹{carriedAmt.toLocaleString('en-IN')}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDenomBreakdownFilter('BEFORE_CLOSE');
+                                  setDenomBreakdownStaff('ALL');
+                                  setPendingScrollBreakdown(true);
+                                  handleTabChange('DENOMINATIONS');
+                                }}
+                                className="flex items-center justify-between p-2.5 rounded-xl bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-left transition cursor-pointer"
+                              >
+                                <div>
+                                  <div className="text-[11px] font-black text-emerald-950 dark:text-emerald-200">
+                                    Today Collections
+                                  </div>
+                                  <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">
+                                    {todayCnt} receipt{todayCnt === 1 ? '' : 's'} • Open Denomination →
+                                  </div>
+                                </div>
+                                <span className="font-mono font-black text-xs text-emerald-800 dark:text-emerald-300">
+                                  ₹{todayAmt.toLocaleString('en-IN')}
+                                </span>
+                              </button>
+
+                              {directCaCnt > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDenomBreakdownFilter('DIRECT_OFFICE_CA');
+                                    setDenomBreakdownStaff('ALL');
+                                    setPendingScrollBreakdown(true);
+                                    handleTabChange('DENOMINATIONS');
+                                  }}
+                                  className="flex items-center justify-between p-2.5 rounded-xl bg-indigo-50/90 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-800 text-left transition cursor-pointer"
+                                >
+                                  <div>
+                                    <div className="text-[11px] font-black text-indigo-950 dark:text-indigo-200">
+                                      Direct to Office CA
+                                    </div>
+                                    <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-semibold">
+                                      {directCaCnt} receipt{directCaCnt === 1 ? '' : 's'} (Excl. Staff Handover) →
+                                    </div>
+                                  </div>
+                                  <span className="font-mono font-black text-xs text-indigo-800 dark:text-indigo-200">
+                                    ₹{directCaAmt.toLocaleString('en-IN')}
+                                  </span>
+                                </button>
                               )}
                             </div>
-                            <span title={cr.details || cr.category} className="text-[10px] text-stone-500 dark:text-stone-400 font-medium">{formatLoanNumbersInText(cr.details) || cr.category}</span>
-                          </div>
-                          <span className="font-black text-emerald-700 dark:text-emerald-400 text-sm whitespace-nowrap">
-                            ₹{cr.amount?.toLocaleString('en-IN')}
-                          </span>
+                          )}
                         </div>
                       );
                     })
@@ -803,6 +978,7 @@ export const Cashbook: React.FC = () => {
                   { value: 'CASH', label: 'Mode: CASH' },
                   { value: 'UPI', label: 'Mode: UPI / DIGITAL' },
                   { value: 'BANK', label: 'Mode: BANK' },
+                  { value: 'DIRECT_CA', label: 'Mode: Direct Office CA' },
                   { value: 'ACTIVE', label: 'Loan: ACTIVE' },
                   { value: 'LIVE_OD', label: 'Loan: PENDING' },
                   { value: 'CLOSED_OD', label: 'Loan: OVERDUE' },
@@ -831,7 +1007,9 @@ export const Cashbook: React.FC = () => {
                 if (ledgerStatusFilter !== 'ALL') {
                   const method = (p.paymentMethod || '').toUpperCase();
                   const loanSt = (p.loanId?.status || '').toUpperCase();
-                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                  if (ledgerStatusFilter === 'DIRECT_CA') {
+                    if (!p.directToOfficeCa) return false;
+                  } else if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
                     if (ledgerStatusFilter === 'UPI') { if (method !== 'UPI' && method !== 'DIGITAL') return false; }
                     else if (!method.includes(ledgerStatusFilter)) return false;
                   } else if (loanSt !== ledgerStatusFilter) {
@@ -842,9 +1020,26 @@ export const Cashbook: React.FC = () => {
                 const rNo = (p.receiptNumber || '').toLowerCase();
                 const bName = (p.customerId?.name || '').toLowerCase();
                 const bPhone = (p.customerId?.phone || '').toLowerCase();
+                const bCid = (p.customerId?.customerId || '').toLowerCase();
                 const gName = (p.groupId?.name || '').toLowerCase();
+                const gCode = String(p.groupId?.groupCode || '').toLowerCase();
                 const staff = (p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || '').toLowerCase();
-                return rNo.includes(q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q) || staff.includes(q);
+                const rem = (p.remarks || '').toLowerCase();
+                const refNo = (p.referenceNo || '').toLowerCase();
+                const amtStr = String(p.amount ?? '');
+                return (
+                  rNo.includes(q) ||
+                  bName.includes(q) ||
+                  bPhone.includes(q) ||
+                  bCid.includes(q) ||
+                  gName.includes(q) ||
+                  gCode.includes(q) ||
+                  staff.includes(q) ||
+                  rem.includes(q) ||
+                  refNo.includes(q) ||
+                  amtStr.includes(q) ||
+                  matchesLoanNumberSearch(p.loanId?.loanNumber, q)
+                );
               });
               const colSort = ledgerSorts.collections || null;
               const sortedPayments = sortRowsByKey(payments, colSort, {
@@ -883,28 +1078,72 @@ export const Cashbook: React.FC = () => {
                         {(isLedgerLoading || isLedgerPlaceholder) ? (
                           <GlassTableSkeleton rows={4} columns={6} hasActionColumn={false} />
                         ) : sortedPayments.length > 0 ? (
-                          sortedPayments.map((p: any) => (
-                            <tr key={p._id} className="hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition">
-                              <td className="px-4 py-3 font-mono font-bold text-stone-800 dark:text-stone-200">{p.receiptNumber}</td>
+                          sortedPayments.map((p: any) => {
+                            const collectedTs = formatCollectedTimestamp(p.collectedAt || p.createdAt || p.paymentDate);
+                            const isCarried = Boolean(p.isCarriedOverFromPrevDay);
+                            const carryBadgeLabel =
+                              p.carryoverReason === 'UNAPPROVED_HANDOVER'
+                                ? 'Prev Day • Unapproved'
+                                : p.carryoverReason === 'AFTER_S2_CLOSE'
+                                ? 'Prev Day • After S2 Close'
+                                : 'Prev Day • After Close';
+                            return (
+                            <tr key={p._id} className={isCarried ? 'bg-amber-50/40 dark:bg-amber-950/15 hover:bg-amber-50/80 dark:hover:bg-amber-950/30 transition' : 'hover:bg-[#edf5ef] dark:hover:bg-[#163322] transition'}>
+                              <td className="px-4 py-3">
+                                <span className="font-mono font-bold text-stone-800 dark:text-stone-200 block">{p.receiptNumber}</span>
+                                {collectedTs && (
+                                  <span className={`inline-block mt-0.5 text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                                    isCarried
+                                      ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-black'
+                                      : 'text-stone-500 dark:text-stone-400 font-semibold'
+                                  }`}>
+                                    {collectedTs}
+                                  </span>
+                                )}
+                              </td>
                               <td className="px-4 py-3">
                                 <span className="font-bold text-stone-900 dark:text-white block">{p.customerId?.name}</span>
                                 <span className="font-mono text-[11px] text-stone-500 dark:text-stone-400">{p.customerId?.phone || '-'}</span>
                               </td>
                               <td className="px-4 py-3">
                                 <span className="font-semibold text-stone-800 dark:text-stone-200 block">{p.groupId?.name}</span>
-                                <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-400">{p.groupId?.collectionDay}</span>
+                                <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                  <span className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                    p.isOffRoute
+                                      ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
+                                      : 'text-amber-800 dark:text-amber-400'
+                                  }`}>
+                                    {p.groupId?.collectionDay}{p.isOffRoute ? ' • Off-Route' : ''}
+                                  </span>
+                                  {isCarried && (
+                                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                                      {carryBadgeLabel}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">{p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff'}</td>
                               <td className="px-4 py-3">
-                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#edf5ef] dark:bg-[#173122] text-stone-800 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733]">
-                                  {p.paymentMethod}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#edf5ef] dark:bg-[#173122] text-stone-800 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733]">
+                                    {p.paymentMethod}
+                                  </span>
+                                  {p.directToOfficeCa && (
+                                    <span className="px-2 py-0.5 rounded text-[10px] font-black bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700">
+                                      Direct Office CA
+                                    </span>
+                                  )}
+                                </div>
+                                {p.directToOfficeCa && p.referenceNo && (
+                                  <div className="text-[10px] text-indigo-700 dark:text-indigo-300 font-mono mt-0.5">{p.referenceNo}</div>
+                                )}
                               </td>
                               <td className="px-4 py-3 text-right font-black text-emerald-700 dark:text-emerald-400 text-sm">
                                 ₹{p.amount?.toLocaleString('en-IN')}
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         ) : (
                           <tr><td colSpan={6} className="text-center py-6 text-stone-400 font-medium">No collections found matching criteria.</td></tr>
                         )}
@@ -934,8 +1173,11 @@ export const Cashbook: React.FC = () => {
                 if (!q) return true;
                 const bName = (d.customerId?.name || '').toLowerCase();
                 const bPhone = (d.customerId?.phone || '').toLowerCase();
+                const bCid = (d.customerId?.customerId || '').toLowerCase();
                 const gName = (d.groupId?.name || '').toLowerCase();
-                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || gName.includes(q);
+                const gCode = String(d.groupId?.groupCode || '').toLowerCase();
+                const amtStr = String(d.principal ?? '');
+                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || bCid.includes(q) || gName.includes(q) || gCode.includes(q) || amtStr.includes(q);
               });
               const disbSort = ledgerSorts.disbursements || null;
               const sortedDisbursements = sortRowsByKey(disbursements, disbSort, {
@@ -1020,7 +1262,9 @@ export const Cashbook: React.FC = () => {
                 if (ledgerStatusFilter !== 'ALL') {
                   const method = (e.paymentMethod || '').toUpperCase();
                   const st = (e.status || 'APPROVED').toUpperCase();
-                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                  if (ledgerStatusFilter === 'DIRECT_CA') {
+                    return false;
+                  } else if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
                     if (ledgerStatusFilter === 'UPI') { if (method !== 'UPI' && method !== 'DIGITAL') return false; }
                     else if (!method.includes(ledgerStatusFilter)) return false;
                   } else if (st !== ledgerStatusFilter) {
@@ -1029,10 +1273,12 @@ export const Cashbook: React.FC = () => {
                 }
                 if (!q) return true;
                 const vNo = (e.voucherNumber || e.billRef || '').toLowerCase();
+                const billRef = (e.billRef || '').toLowerCase();
                 const cat = (e.category || '').toLowerCase();
                 const desc = (e.description || '').toLowerCase();
                 const staff = (e.staffName || '').toLowerCase();
-                return vNo.includes(q) || cat.includes(q) || desc.includes(q) || staff.includes(q);
+                const amtStr = String(e.amount ?? '');
+                return vNo.includes(q) || billRef.includes(q) || cat.includes(q) || desc.includes(q) || staff.includes(q) || amtStr.includes(q);
               });
               const expSort = ledgerSorts.expenses || null;
               const sortedExpenses = sortRowsByKey(expenses, expSort, {
@@ -1106,7 +1352,9 @@ export const Cashbook: React.FC = () => {
                 if (ledgerStatusFilter !== 'ALL') {
                   const st = (t.status || '').toUpperCase();
                   const acc = (t.accountType || '').toUpperCase();
-                  if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
+                  if (ledgerStatusFilter === 'DIRECT_CA') {
+                    return false;
+                  } else if (['CASH', 'UPI', 'BANK'].includes(ledgerStatusFilter)) {
                     if (!acc.includes(ledgerStatusFilter)) return false;
                   } else if (st !== ledgerStatusFilter) {
                     return false;
@@ -1118,7 +1366,8 @@ export const Cashbook: React.FC = () => {
                 const recv = (t.receivingBranch || '').toLowerCase();
                 const purp = (t.purpose || '').toLowerCase();
                 const rem = (t.remarks || '').toLowerCase();
-                return ref.includes(q) || send.includes(q) || recv.includes(q) || purp.includes(q) || rem.includes(q);
+                const amtStr = String(t.amount ?? '');
+                return ref.includes(q) || send.includes(q) || recv.includes(q) || purp.includes(q) || rem.includes(q) || amtStr.includes(q);
               });
               const trfSort = ledgerSorts.transfers || null;
               const sortedTransfers = sortRowsByKey(transfers, trfSort, {
@@ -1226,7 +1475,8 @@ export const Cashbook: React.FC = () => {
                 const cat = (p.category || '').toLowerCase();
                 const part = (p.particulars || '').toLowerCase();
                 const det = (p.details || '').toLowerCase();
-                return v.includes(q) || name.includes(q) || cat.includes(q) || part.includes(q) || det.includes(q);
+                const amtStr = String(p.amount ?? '');
+                return v.includes(q) || name.includes(q) || cat.includes(q) || part.includes(q) || det.includes(q) || amtStr.includes(q);
               });
               const partSort = ledgerSorts.partner || null;
               const sortedItems = sortRowsByKey(items, partSort, {
@@ -1547,14 +1797,39 @@ export const Cashbook: React.FC = () => {
                     {/* CA Acc */}
                     <tr className="hover:bg-[#edf5ef] transition">
                       <td className="px-4 py-3 font-bold text-blue-900">
-                        <div>CA Acc (Current Account Cash Balance)</div>
+                        <div>
+                          CA Acc (Current Account Cash Balance)
+                          {Number(denomData?.pendingStaffCaTotal || 0) > 0 && (
+                            <span className="ml-1.5 text-[11px] font-mono font-bold text-amber-800">
+                              (Pending Staff CA: ₹{Number(denomData.pendingStaffCaTotal).toLocaleString('en-IN')})
+                            </span>
+                          )}
+                        </div>
                         {denomData?.liveBranchCaBalance !== undefined && (
-                          <div className="text-[10px] font-semibold text-blue-700 mt-0.5 flex items-center gap-1.5">
+                          <div className="text-[10px] font-semibold text-blue-700 mt-0.5 flex flex-wrap items-center gap-1.5">
                             <span>Live Branch CA: ₹{Number(denomData.liveBranchCaBalance || 0).toLocaleString('en-IN')}</span>
                             {denomData?.caAutoSynced && (
                               <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 font-black">
                                 Auto-Synced
                               </span>
+                            )}
+                            {Number(denomData?.pendingStaffCaTotal || 0) > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 font-bold">
+                                Credits CA on S1/S2 Approve
+                              </span>
+                            )}
+                            {Number(denomData?.collectionBreakdown?.directOfficeCaCount || 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDenomBreakdownFilter('DIRECT_OFFICE_CA');
+                                  setDenomBreakdownStaff('ALL');
+                                  document.getElementById('denom-collection-breakdown')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-900 border border-indigo-300 font-black transition cursor-pointer"
+                              >
+                                Direct Office CA: ₹{Number(denomData.collectionBreakdown.directOfficeCaTotal || 0).toLocaleString('en-IN')} ({denomData.collectionBreakdown.directOfficeCaCount}) →
+                              </button>
                             )}
                           </div>
                         )}
@@ -1575,6 +1850,16 @@ export const Cashbook: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-right font-black text-blue-900">
                         ₹{denomForm.caAcc.toLocaleString('en-IN')}
+                      </td>
+                    </tr>
+
+                    {/* Total Counted Cash + SB + CA */}
+                    <tr className="bg-[#edf5ef] font-black text-[#164b29] border-t-2 border-[#cde0d3]">
+                      <td colSpan={2} className="px-4 py-3 uppercase tracking-wide">
+                        TOTAL COUNTED (Physical Cash + SB + CA)
+                      </td>
+                      <td className="px-4 py-3 text-right text-sm font-mono">
+                        ₹{totalVaultCounted.toLocaleString('en-IN')}
                       </td>
                     </tr>
                   </tbody>
@@ -1628,24 +1913,6 @@ export const Cashbook: React.FC = () => {
                       <strong className="font-black text-[#164b29] text-sm">₹{currentSystemCash.toLocaleString('en-IN')}</strong>
                     )}
                   </div>
-
-                  {denomData?.collectionBreakdown?.vaultClosedAt && postCloseVaultNet !== 0 && (
-                    <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-[11px] space-y-1">
-                      <div className="flex items-center justify-between font-bold">
-                        <span>After-Close Carried to Next Day</span>
-                        <span className="font-mono font-black">
-                          {postCloseVaultNet >= 0 ? '+' : '-'}₹{Math.abs(postCloseVaultNet).toLocaleString('en-IN')}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[10px] text-sky-800 font-mono">
-                        <span>Full Day Ledger (Incl. After-Close):</span>
-                        <span className="font-bold">₹{fullLedgerClosingCash.toLocaleString('en-IN')}</span>
-                      </div>
-                      <p className="text-[10px] text-sky-800 opacity-90">
-                        Collections/txns recorded after vault close are excluded from this closed tally and carried into tomorrow&apos;s opening balance &amp; handover.
-                      </p>
-                    </div>
-                  )}
 
                   {denomData?.collectionBreakdown?.vaultClosedAt && (
                     <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px]">
@@ -1790,6 +2057,8 @@ export const Cashbook: React.FC = () => {
                       );
                       const sessInfo = sessNum === 2 ? info.session2 : info.session1;
                       const sessExpectedTotal = Number(sessInfo?.total ?? (sessNum === 1 ? info.total : 0) ?? 0);
+                      const sessGrossTotal = Number(sessInfo?.grossTotal ?? sessExpectedTotal);
+                      const sessSavingsRefundDeduction = Number(sessInfo?.savingsRefundDeduction || 0);
                       const sessCaTotal = Number(sessInfo?.caTotal || 0);
                       const sessClosedAt = sessInfo?.closedAt || (sessNum === 1 ? info.s1ClosedAt : info.s2ClosedAt);
 
@@ -1813,10 +2082,15 @@ export const Cashbook: React.FC = () => {
                             <span>S{sessNum} Handover Due:</span>
                             <strong className="text-stone-950 dark:text-white">₹{sessExpectedTotal.toLocaleString('en-IN')}</strong>
                           </div>
+                          {sessSavingsRefundDeduction > 0 && (
+                            <div className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 font-mono text-[10px] font-semibold">
+                              Gross ₹{sessGrossTotal.toLocaleString('en-IN')} − Savings Refund ₹{sessSavingsRefundDeduction.toLocaleString('en-IN')} = Net ₹{sessExpectedTotal.toLocaleString('en-IN')}
+                            </div>
+                          )}
                           {sessCaTotal > 0 && (
                             <div className="flex justify-between font-mono text-[10px] text-blue-800 dark:text-blue-300">
-                              <span>Incl. CA (Bank) Collections:</span>
-                              <strong className="font-black">₹{sessCaTotal.toLocaleString('en-IN')}</strong>
+                              <span>CA Acc ({saved?.approvalStatus === 'APPROVED' ? 'Approved CA' : 'Pending CA'}: ₹{sessCaTotal.toLocaleString('en-IN')}):</span>
+                              <strong className="font-black">₹{Number(saved?.caAcc || 0).toLocaleString('en-IN')}</strong>
                             </div>
                           )}
                           <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
@@ -1828,12 +2102,22 @@ export const Cashbook: React.FC = () => {
                               Includes Prior Post-Close: +₹{Number(info.carriedForwardTotal).toLocaleString('en-IN')}
                             </div>
                           )}
+                          {saved?.submittedByName && (
+                            <div className="text-[10px] text-stone-600 dark:text-stone-300 font-semibold">
+                              Submitted by: <strong className="text-stone-900 dark:text-white">{saved.submittedByName}</strong>
+                            </div>
+                          )}
+                          {saved?.remarks && (
+                            <div className="text-[10px] text-stone-700 dark:text-stone-200 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded px-2 py-0.5 break-words">
+                              Remarks: <strong>{saved.remarks}</strong>
+                            </div>
+                          )}
                           {saved?.approvalStatus === 'APPROVED' && sessClosedAt && (
                             <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-mono font-semibold">
                               Closed at {new Date(saved.closedAt || sessClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
                             </div>
                           )}
-                          {canEdit && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
+                          {canReviewStaffDenom && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
                             <div className="flex items-center gap-1.5 pt-1">
                               <button
                                 type="button"
@@ -1895,19 +2179,25 @@ export const Cashbook: React.FC = () => {
           )}
 
           {/* Post-Close & Denomination Day Collection Register */}
-          {denomData?.collectionBreakdown && (denomData.collectionBreakdown.payments?.length > 0 || denomData.collectionBreakdown.vaultClosedAt) && (() => {
+          {denomData?.collectionBreakdown && (denomData.collectionBreakdown.payments?.length > 0 || (denomData.collectionBreakdown.carriedInPayments?.length || 0) > 0 || denomData.collectionBreakdown.vaultClosedAt) && (() => {
             const cb = denomData.collectionBreakdown;
             const allPays: any[] = cb.payments || [];
+            const carriedInPays: any[] = cb.carriedInPayments || [];
+            const directOfficeCaPays = allPays.filter(p => Boolean(p.directToOfficeCa));
             const afterPays = allPays.filter(p => p.isAfterAnyClose);
             const beforePays = allPays.filter(p => !p.isAfterAnyClose);
             const effectiveTab = denomBreakdownFilter === 'AUTO'
-              ? (afterPays.length > 0 ? 'AFTER_CLOSE' : 'ALL')
+              ? 'ALL'
               : denomBreakdownFilter;
 
             const baseList = effectiveTab === 'AFTER_CLOSE'
               ? afterPays
               : effectiveTab === 'BEFORE_CLOSE'
               ? beforePays
+              : effectiveTab === 'CARRIED_IN'
+              ? carriedInPays
+              : effectiveTab === 'DIRECT_OFFICE_CA'
+              ? directOfficeCaPays
               : allPays;
 
             const filteredPays = denomBreakdownStaff === 'ALL'
@@ -1916,7 +2206,7 @@ export const Cashbook: React.FC = () => {
 
             const filteredSum = filteredPays.reduce((s, p) => s + Number(p.amount || 0), 0);
             const staffOptionsMap = new Map<string, string>();
-            for (const p of allPays) {
+            for (const p of [...allPays, ...carriedInPays]) {
               if (p.staffKey && !staffOptionsMap.has(p.staffKey)) {
                 staffOptionsMap.set(p.staffKey, p.staffName);
               }
@@ -1949,17 +2239,19 @@ export const Cashbook: React.FC = () => {
 
                 {/* Filter Pills */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDenomBreakdownFilter('AFTER_CLOSE')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
-                      effectiveTab === 'AFTER_CLOSE'
-                        ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
-                        : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-                    }`}
-                  >
-                    After Close: ₹{Number(cb.afterAnyCloseTotal || 0).toLocaleString('en-IN')} ({afterPays.length})
-                  </button>
+                  {(carriedInPays.length > 0 || effectiveTab === 'CARRIED_IN') && (
+                    <button
+                      type="button"
+                      onClick={() => setDenomBreakdownFilter('CARRIED_IN')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                        effectiveTab === 'CARRIED_IN'
+                          ? 'bg-sky-700 text-white border-sky-800 shadow-xs'
+                          : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                      }`}
+                    >
+                      From Yesterday Carryover: ₹{Number(cb.carriedInTotal || 0).toLocaleString('en-IN')} ({carriedInPays.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setDenomBreakdownFilter('BEFORE_CLOSE')}
@@ -1971,6 +2263,19 @@ export const Cashbook: React.FC = () => {
                   >
                     Before Close / Settled: ₹{Number(cb.beforeCloseTotal || 0).toLocaleString('en-IN')} ({beforePays.length})
                   </button>
+                  {(directOfficeCaPays.length > 0 || effectiveTab === 'DIRECT_OFFICE_CA') && (
+                    <button
+                      type="button"
+                      onClick={() => setDenomBreakdownFilter('DIRECT_OFFICE_CA')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                        effectiveTab === 'DIRECT_OFFICE_CA'
+                          ? 'bg-indigo-700 text-white border-indigo-800 shadow-xs'
+                          : 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                      }`}
+                    >
+                      Direct Office CA: ₹{Number(cb.directOfficeCaTotal || 0).toLocaleString('en-IN')} ({directOfficeCaPays.length})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setDenomBreakdownFilter('ALL')}
@@ -2026,40 +2331,60 @@ export const Cashbook: React.FC = () => {
                             <td className="py-2 px-3 font-semibold text-stone-700 dark:text-stone-300">{p.groupName}</td>
                             <td className="py-2 px-3 text-stone-700 dark:text-stone-300 font-medium">{p.staffName}</td>
                             <td className="py-2 px-3">
-                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                                p.paymentMethod === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
-                              }`}>
-                                {p.paymentMethod}
-                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                  p.paymentMethod === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
+                                }`}>
+                                  {p.paymentMethod}
+                                </span>
+                                {p.directToOfficeCa && (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
+                                    Direct Office CA
+                                  </span>
+                                )}
+                              </div>
+                              {p.directToOfficeCa && p.referenceNo && (
+                                <div className="text-[10px] text-indigo-700 font-mono mt-0.5">{p.referenceNo}</div>
+                              )}
                             </td>
                             <td className="py-2 px-3">
                               <div className="flex flex-wrap gap-1">
-                                {p.sessionTag && (
+                                {p.sessionTag && p.sessionTag !== 'POST_CLOSE' && (
                                   <span className={`text-[10px] font-black px-1.5 py-0.5 rounded border ${
-                                    p.sessionTag === 'SESSION_2'
+                                    p.sessionTag === 'CARRIED_IN'
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : p.sessionTag === 'DIRECT_OFFICE_CA'
+                                      ? 'bg-indigo-50 text-indigo-900 border-indigo-300'
+                                      : p.sessionTag === 'SESSION_2'
                                       ? 'bg-sky-50 text-sky-900 border-sky-200'
-                                      : p.sessionTag === 'POST_CLOSE'
-                                      ? 'bg-amber-50 text-amber-900 border-amber-200'
                                       : 'bg-stone-100 text-stone-700 border-stone-200'
                                   }`}>
-                                    {p.sessionTag === 'SESSION_2' ? 'Session #2' : p.sessionTag === 'POST_CLOSE' ? 'After Close' : 'Session #1'}
+                                    {p.sessionTag === 'CARRIED_IN'
+                                      ? (p.carryoverReason === 'UNAPPROVED_HANDOVER' ? 'Prev Day • Unapproved' : 'Prev Day • After Close')
+                                      : p.sessionTag === 'DIRECT_OFFICE_CA'
+                                      ? 'Direct Office CA'
+                                      : p.sessionTag === 'SESSION_2'
+                                      ? 'Session #2'
+                                      : 'Session #1'}
                                   </span>
                                 )}
-                                {p.afterStaffClose && (
+                                {p.afterVaultClose ? (
                                   <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                                    After Staff Close ({p.staffClosedAt ? new Date(p.staffClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''})
+                                    After Vault Close • Moved to Tomorrow
                                   </span>
-                                )}
-                                {p.afterVaultClose && (
-                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
-                                    After Vault Close ({p.vaultClosedAt ? new Date(p.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''})
+                                ) : (p.sessionTag === 'POST_CLOSE' || (p.afterStaffClose && p.sessionTag !== 'SESSION_2')) ? (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                    After Close • Moved to Tomorrow
                                   </span>
-                                )}
-                                {!p.isAfterAnyClose && (
+                                ) : p.sessionTag === 'SESSION_2' && p.isAfterAnyClose ? (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200">
+                                    In S2 Handover
+                                  </span>
+                                ) : !p.isAfterAnyClose ? (
                                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
                                     In Denomination
                                   </span>
-                                )}
+                                ) : null}
                               </div>
                             </td>
                             <td className="py-2 px-3 text-right font-black font-mono text-stone-950 dark:text-white">
@@ -2077,8 +2402,8 @@ export const Cashbook: React.FC = () => {
         </div>
       )}
 
-      {activeTab === 'KM_LEDGER' && (
-        <KmFuelLedgerPanel embeddedInCashbook />
+      {activeTab === 'TAKE_TO_COVER' && (
+        <TakeToCoverPanel />
       )}
 
 

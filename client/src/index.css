@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: 'Tamil-Aiswarya';
+  src: url('/fonts/tamil_aishwarya.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
@@ -49,6 +57,22 @@
 
   a, button, input, select, textarea {
     touch-action: manipulation;
+  }
+
+  select:not([multiple]):not([size]) {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23164b29' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.55rem center;
+    background-size: 0.95rem 0.95rem;
+    padding-right: 1.9rem !important;
+    cursor: pointer;
+  }
+
+  html.dark select:not([multiple]):not([size]) {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23ecc26a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
   }
 }
 
@@ -705,9 +729,60 @@ html:not(.dark) .formal-loan-modal .text-stone-400 {
     box-shadow: none !important;
     border: none !important;
   }
+  .print-layout-shell,
+  .print-layout-content,
+  .print-layout-main {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+}
+
+/* Complete Light-Paper & Crisp-Ink Isolation for Printable Collection Card Passbook */
+.collection-card-sheet,
+html.dark .collection-card-sheet {
+  background-color: #ffffff !important;
+  color: #003399 !important;
+  color-scheme: light !important;
+}
+
+html.dark .collection-card-sheet :is(div, span, p, strong, b, label) {
+  color: inherit;
+}
+
+.collection-card-sheet :is(table, thead, thead tr, tbody, tbody tr),
+html.dark .collection-card-sheet :is(table, thead, thead tr, tbody, tbody tr) {
+  background-color: transparent !important;
+  color: #000000 !important;
+}
+
+.collection-card-sheet :is(th, td),
+html.dark .collection-card-sheet :is(th, td) {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  border: 1px solid #000000 !important;
+  border-top: 1px solid #000000 !important;
+  border-bottom: 1px solid #000000 !important;
+  border-left: 1px solid #000000 !important;
+  border-right: 1px solid #000000 !important;
 }
 
 /* Mobile Safe Area & PWA Display Enhancements */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+@supports (padding-top: env(safe-area-inset-top)) {
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, calc(0.35rem + env(safe-area-inset-bottom, 0px))) !important;
 }
@@ -728,10 +803,15 @@ html, body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Isolate modal layout & style recalculation from background tables/cards */
+/* Isolate modal layout & ensure every dialog is viewport-scrollable on laptop & mobile */
 .fixed.inset-0,
 .fixed.inset-0 > div {
   contain: layout style;
+}
+
+.fixed.inset-0 > div:not([aria-hidden="true"]):not(.no-modal-scroll) {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
 }
 
 /* Responsive modal scaling on small mobile viewports */

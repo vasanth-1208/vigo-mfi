@@ -92,7 +92,7 @@ router.post('/categories', requirePagePermission('expenses', 'EDIT'), async (req
   }
 });
 
-router.delete('/categories', requirePagePermission('expenses', 'DELETE'), async (req: Request, res: Response) => {
+router.delete('/categories', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const cleanName = String(req.body?.name || req.query?.name || '').trim().toUpperCase();
     if (!cleanName) {

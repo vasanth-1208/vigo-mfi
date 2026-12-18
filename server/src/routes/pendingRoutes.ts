@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import ExcelJS from 'exceljs';
 import { FollowUp } from '../models/FollowUp';
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
@@ -19,7 +20,8 @@ import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
 import { resolveOverdueLoanStatus } from '../utils/loanStatus';
-import { getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
+import { formatIstDateTime, formatIstDmy, getIstTodayDateKey, getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -110,6 +112,242 @@ router.get('/', async (req: Request, res: Response) => {
       followUps,
       summary
     });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Export filtered & sorted pending/overdue/bad-debt list to Excel (.xlsx)
+router.get('/export', async (req: Request, res: Response) => {
+  const pageKey = resolvePendingPageKey(req);
+  let permitted = false;
+  requirePagePermission(pageKey, 'EDIT')(req, res, () => {
+    permitted = true;
+  });
+  if (!permitted) return;
+
+  try {
+    const {
+      weekday,
+      branchId,
+      status = 'PENDING',
+      search,
+      staffId,
+      sortCol = 'customerName',
+      sortDir = 'asc'
+    } = req.query as Record<string, string | undefined>;
+
+    const results = await mapAcrossUserBranches(req, branchId, pageKey, async (b) =>
+      getPendingOverdueRegister({
+        branchId: b._id,
+        weekday,
+        status: status || 'PENDING',
+        search,
+        staffId
+      })
+    );
+
+    const followUps = results.flatMap((r) => r.followUps || []);
+    const dirFactor = String(sortDir).toLowerCase() === 'desc' ? -1 : 1;
+    const sorted = [...followUps].sort((a: any, b: any) => {
+      switch (sortCol) {
+        case 'customerName':
+          return String(a.customerName || '').localeCompare(String(b.customerName || '')) * dirFactor;
+        case 'groupName':
+          return String(a.groupName || '').localeCompare(String(b.groupName || '')) * dirFactor;
+        case 'status':
+          return String(a.status || '').localeCompare(String(b.status || '')) * dirFactor;
+        case 'overdueWeeks':
+          return ((Number(a.overdueWeeks) || 0) - (Number(b.overdueWeeks) || 0)) * dirFactor;
+        case 'principal':
+          return ((Number(a.principal) || 0) - (Number(b.principal) || 0)) * dirFactor;
+        case 'actualPending':
+          return ((Number(a.actualPending) || 0) - (Number(b.actualPending) || 0)) * dirFactor;
+        case 'totalSavings':
+          return ((Number(a.totalSavings) || 0) - (Number(b.totalSavings) || 0)) * dirFactor;
+        case 'balancePending':
+          return ((Number(a.balancePending) || 0) - (Number(b.balancePending) || 0)) * dirFactor;
+        case 'staffName':
+          return String(a.staffName || '').localeCompare(String(b.staffName || '')) * dirFactor;
+        case 'customerPhone':
+          return String(a.customerPhone || '').localeCompare(String(b.customerPhone || ''), undefined, { numeric: true }) * dirFactor;
+        case 'nomineePhone':
+          return String(a.nomineePhone || '').localeCompare(String(b.nomineePhone || ''), undefined, { numeric: true }) * dirFactor;
+        case 'remarks':
+          return String(a.remarks || '').localeCompare(String(b.remarks || '')) * dirFactor;
+        default:
+          return 0;
+      }
+    });
+
+    const isLiveOd = pageKey === 'pending';
+    const pageTitle = pageKey === 'bad-debts' ? 'Bad Debts' : pageKey === 'overdue' ? 'Overdue' : 'Pending';
+    const branchScopeLabel = branchId && branchId !== 'ALL'
+      ? (sorted[0]?.branchId?.name || branchId)
+      : 'All Branches';
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(pageTitle, { views: [{ state: 'frozen', ySplit: 4 }] });
+
+    ws.addRow([`${pageTitle} Register Export`]).font = { bold: true, size: 13 };
+    ws.addRow([
+      `Branch: ${branchScopeLabel} | Route: ${weekday && weekday !== 'ALL' ? weekday : 'All Weekdays'} | Staff: ${staffId && staffId !== 'ALL' ? (sorted[0]?.staffName || staffId) : 'All Staff'}${search ? ` | Search: "${search}"` : ''} | Count: ${sorted.length} | Exported: ${formatIstDateTime(new Date())}`
+    ]).font = { italic: true, size: 10 };
+    ws.addRow([]);
+
+    const borderThin: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+    };
+
+    const headers = [
+      'S.No',
+      'Branch',
+      'Customer Name',
+      'Loan Account',
+      'Group',
+      'Route Day',
+      'Customer Phone',
+      'Nominee Name',
+      'Nominee Phone',
+      'Status',
+      'Period Overdue',
+      'Principal (₹)',
+      'Actual Pending (₹)',
+      ...(!isLiveOd ? ['Total Savings (₹)', 'Balance Pending (₹)', 'Cover Status'] : []),
+      'Customer Known Due (₹)',
+      'Last Due Date (IST)',
+      'Assigned Staff',
+      'Next Follow-Up (IST)',
+      'Last Updated (IST)',
+      'Remarks'
+    ];
+    const headerRow = ws.addRow(headers);
+    headerRow.height = 24;
+    headerRow.eachCell((c) => {
+      c.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF164B29' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      c.border = borderThin;
+    });
+
+    let totalPrincipal = 0;
+    let totalActualPending = 0;
+    let totalSavings = 0;
+    let totalBalancePending = 0;
+    let totalCustomerKnown = 0;
+
+    sorted.forEach((f: any, idx: number) => {
+      const freq = String(f.repaymentFrequency || '').toUpperCase();
+      const day = String(f.collectionDay || '').toUpperCase();
+      const unit = freq === 'MONTHLY' || day === 'MONTHLY' ? 'M' : 'W';
+      const statusLabel =
+        f.status === 'BAD_DEBT' ? 'BAD DEBTS'
+        : f.status === 'CLOSED_OD' ? 'OVERDUE'
+        : f.status === 'PARTIAL' ? 'PARTIAL'
+        : 'PENDING';
+      const rn = String(f.nomineeName || f.customerId?.nomineeName || '').trim();
+      const nomName = rn && rn !== '-' ? rn : '';
+      const nextFollow = f.nextFollowUpDate ? formatIstDmy(f.nextFollowUpDate) : '';
+      const lastDueStr = f.lastDueDate ? formatIstDmy(f.lastDueDate) : '';
+      const latestHistDate = Array.isArray(f.history) && f.history.length > 0 ? f.history[f.history.length - 1]?.date : null;
+      const lastUpdated = (f.updatedAt || latestHistDate) ? formatIstDateTime(f.updatedAt || latestHistDate) : '';
+      const prin = Number(f.principal || 0);
+      const actPend = Number(f.actualPending || 0);
+      const sav = Number(f.totalSavings || 0);
+      const balPend = Number(f.balancePending || 0);
+      const custKnown = Number(f.customerKnown ?? actPend);
+
+      totalPrincipal += prin;
+      totalActualPending += actPend;
+      totalSavings += sav;
+      totalBalancePending += balPend;
+      totalCustomerKnown += custKnown;
+
+      const row = ws.addRow([
+        idx + 1,
+        f.branchId?.name || '',
+        f.customerName || '',
+        f.loanNumber ? formatShortLoanNumber(f.loanNumber) : '',
+        f.groupName || '',
+        f.collectionDay || '',
+        f.customerPhone && f.customerPhone !== '-' ? f.customerPhone : 'No phone',
+        nomName,
+        f.nomineePhone && f.nomineePhone !== '-' ? f.nomineePhone : '',
+        statusLabel,
+        `${f.overdueWeeks || 0} ${unit}`,
+        prin,
+        actPend,
+        ...(!isLiveOd ? [sav, balPend, balPend <= 0 ? '₹0 (Covered)' : 'Pending Due'] : []),
+        custKnown,
+        lastDueStr,
+        f.staffName || 'Staff',
+        nextFollow,
+        lastUpdated,
+        f.remarks && f.remarks !== 'No notes' ? f.remarks : ''
+      ]);
+      row.eachCell((cell, colNum) => {
+        cell.border = borderThin;
+        const hText = headers[colNum - 1] || '';
+        if (hText.includes('(₹)')) {
+          cell.numFmt = '₹#,##0';
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        } else if (colNum === 1 || hText === 'Status' || hText === 'Period Overdue') {
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        } else {
+          cell.alignment = { vertical: 'middle' };
+        }
+      });
+    });
+
+    const totalRow = ws.addRow([
+      '',
+      '',
+      `TOTAL (${sorted.length} Accounts)`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      totalPrincipal,
+      totalActualPending,
+      ...(!isLiveOd ? [totalSavings, totalBalancePending, ''] : []),
+      totalCustomerKnown,
+      '',
+      '',
+      '',
+      '',
+      ''
+    ]);
+    totalRow.font = { bold: true };
+    totalRow.eachCell((cell, colNum) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+      cell.border = borderThin;
+      const hText = headers[colNum - 1] || '';
+      if (hText.includes('(₹)')) {
+        cell.numFmt = '₹#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    });
+
+    ws.columns.forEach((col, i) => {
+      const widths = [
+        6, 16, 22, 16, 24, 12, 14, 18, 14, 12, 13, 14, 16,
+        ...(!isLiveOd ? [15, 16, 14] : []),
+        16, 14, 16, 15, 20, 30
+      ];
+      col.width = widths[i] || 15;
+    });
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const todayKey = getIstTodayDateKey();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=${pageKey}_export_${todayKey}.xlsx`);
+    res.send(Buffer.from(buffer));
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

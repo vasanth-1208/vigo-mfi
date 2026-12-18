@@ -66,6 +66,7 @@ export interface ILoan extends Document {
   area?: string;
   groupName?: string;
   customerName?: string;
+  guardianRelation?: 'W/O' | 'D/O' | 'S/O' | 'C/O' | '';
   spouseName?: string;
   nomineeName?: string;
   nomineeRelationship?: string;
@@ -160,6 +161,7 @@ const LoanSchema: Schema = new Schema(
     area: { type: String, default: '', trim: true },
     groupName: { type: String, default: '', trim: true },
     customerName: { type: String, default: '', trim: true },
+    guardianRelation: { type: String, enum: ['', 'W/O', 'D/O', 'S/O', 'C/O'], default: '' },
     spouseName: { type: String, default: '', trim: true },
     nomineeName: { type: String, default: '', trim: true },
     nomineeRelationship: { type: String, default: '', trim: true },
@@ -197,13 +199,11 @@ const LoanSchema: Schema = new Schema(
   { timestamps: true }
 );
 
-LoanSchema.index({ branchId: 1, status: 1 });
 LoanSchema.index({ status: 1, branchId: 1 });
 LoanSchema.index({ branchId: 1, disbursedDate: 1 });
 LoanSchema.index({ branchId: 1, status: 1, disbursedDate: 1 });
 LoanSchema.index({ customerId: 1, status: 1 });
 LoanSchema.index({ customerId: 1, cycle: 1 });
-LoanSchema.index({ groupId: 1 });
 LoanSchema.index({ groupId: 1, status: 1, disbursedDate: 1 });
 
 export const Loan = createTenantModel('Loan', mongoose.model<ILoan>('Loan', LoanSchema));

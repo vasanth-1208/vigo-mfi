@@ -1,4 +1,4 @@
-import XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
@@ -15,9 +15,10 @@ import { getCachedActiveBranches } from '../utils/branchScope';
 import { getRouteDateForWeekday } from '../routes/collectionRoutes';
 import { getFullDailyLedger, isTakeToCoverEntry, onLedgerCacheInvalidate } from '../routes/cashbookRoutes';
 import { getPendingOverdueRegister } from './pendingService';
-import { doesMonthlyScheduleMatchDate, getUtcDayBounds, getUtcMonthBounds } from '../utils/dateUtils';
+import { doesMonthlyScheduleMatchDate, formatIstDateTime, formatIstDmy, formatIstTime, getIstTodayDateKey, getUtcDayBounds, getUtcMonthBounds } from '../utils/dateUtils';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { DISBURSED_LOAN_STATUSES as CANONICAL_DISBURSED_STATUSES, isActivePortfolioStatus, isOverdueLoanStatus } from '../utils/loanStatus';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const DISBURSED_LOAN_STATUSES = [...CANONICAL_DISBURSED_STATUSES];
 const NON_DIGITAL_PAYMENT_METHODS = new Set(['CASH', 'DISCOUNT', 'SETTLEMENT', 'WAIVED']);
@@ -379,8 +380,9 @@ function computeRangeInstallmentMetrics(
       for (const inst of lInsts) {
         const dueMs = inst.dueDate ? new Date(inst.dueDate).getTime() : 0;
         if (dueMs < startTs || dueMs > endTs) continue;
-        const instExp = Math.max(0, Number(inst.expectedAmount) || 0);
         const curPaid = Math.max(0, Number(inst.paidAmount) || 0);
+        const rawExp = Math.max(0, Number(inst.expectedAmount) || 0);
+        const instExp = (inst.status === 'WAIVED' || inst.status === 'DISCOUNT') ? Math.min(rawExp, curPaid) : rawExp;
         const allocs = allocsByInstId?.get(String(inst._id));
         let paidDuringRange = 0;
         if (allocs && allocs.length > 0) {
@@ -418,8 +420,9 @@ function computeRangeInstallmentMetrics(
       for (const inst of lInsts) {
         const dueMs = inst.dueDate ? new Date(inst.dueDate).getTime() : 0;
         if (dueMs < startTs || dueMs > endTs) continue;
-        const instExp = Math.max(0, Number(inst.expectedAmount) || 0);
         const curPaid = Math.max(0, Number(inst.paidAmount) || 0);
+        const rawExp = Math.max(0, Number(inst.expectedAmount) || 0);
+        const instExp = (inst.status === 'WAIVED' || inst.status === 'DISCOUNT') ? Math.min(rawExp, curPaid) : rawExp;
         const allocs = allocsByInstId?.get(String(inst._id));
         let paidAsOfEnd = 0;
         if (allocs && allocs.length > 0) {
@@ -549,59 +552,470 @@ async function fetchAndComputeRangeInstallmentMetrics(params: {
   );
 }
 
-function buildPaymentExportRows(payments: any[]) {
-  return payments.map((p: any, idx: number) => ({
-    'S.No': idx + 1,
-    'Date': formatUtcDmy(p.paymentDate),
-    'Receipt #': p.receiptNumber,
-    'Branch': p.branchId?.name || '',
-    'Group': p.groupId ? `Group #${p.groupId.groupCode || ''} - ${p.groupId.name || ''}` : '',
-    'Day': p.groupId?.collectionDay || '',
-    'Borrower': p.customerId?.name || '',
-    'Phone': p.customerId?.phone || '',
-    'Amount Collected (₹)': p.amount || 0,
-    'Payment Mode': p.paymentMethod || 'CASH',
-    'Collector': p.collectorId?.name || 'Staff',
-    'Remarks': p.remarks || ''
-  }));
+async function resolveReportBranchLabel(branchId?: string): Promise<string> {
+  if (!branchId || branchId === 'ALL') return 'All Branches (Consolidated)';
+  const b = await withTenant('PP', () =>
+    Branch.findById(branchId).select('name code').lean()
+  ).catch(() => null);
+  return b ? `${(b as any).name}${(b as any).code ? ` (${(b as any).code})` : ''}` : String(branchId);
 }
 
-function buildDisbursementExportRows(disbursements: any[]) {
-  return disbursements.map((d: any, idx: number) => {
-    const isMon =
-      String(d.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
-      String(d.collectionDay || d.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
-    const tenureNum = d.tenureWeeks || 0;
+function buildPaymentExportRows(payments: any[]) {
+  const rows: Array<Record<string, any>> = payments.map((p: any, idx: number) => {
+    const groupDay = String(p.groupId?.collectionDay || '').toUpperCase();
+    const payDay = p.paymentDate ? DAY_NAMES_UTC[new Date(p.paymentDate).getUTCDay()] : '';
+    const isOffRoute =
+      typeof p.isOffRoute === 'boolean'
+        ? p.isOffRoute
+        : Boolean(groupDay && groupDay !== 'MONTHLY' && payDay && groupDay !== payDay);
+
+    const directTag = (p.directToOfficeCa || p.isDirectOfficeCa)
+      ? `Direct Office CA${p.referenceNo ? ` (${p.referenceNo})` : ''}`
+      : (p.referenceNo ? `Ref: ${p.referenceNo}` : '');
+
+    const tags = [
+      directTag,
+      isOffRoute ? 'Off-Route' : '',
+      (p.isCarriedOverFromPrevDay || p.isCarriedOver || p.carriedFromPrevDay) ? 'Prev Day Carryover' : ''
+    ]
+      .filter(Boolean)
+      .join(' • ');
     return {
       'S.No': idx + 1,
-      'Date': formatUtcDmy(d.disbursedDate),
-      'Loan Account #': d.loanNumber,
-      'Branch': d.branchId?.name || '',
-      'Borrower': d.customerId?.name || '',
-      'Phone': d.customerId?.phone || '',
-      'Group': d.groupId?.name || '',
-      'Principal Disbursed (₹)': d.principal || 0,
-      'Interest (₹)': d.interestAmount || 0,
-      'Doc Charges (₹)': d.docCharges || 0,
-      'Total Payable (₹)': d.totalPayable || 0,
-      'Tenure': `${tenureNum} ${isMon ? (tenureNum === 1 ? 'Month' : 'Months') : (tenureNum === 1 ? 'Week' : 'Weeks')}`,
-      'Status': d.status
+      'Date': formatIstDmy(p.paymentDate) !== '-' ? formatIstDmy(p.paymentDate) : formatUtcDmy(p.paymentDate),
+      'Collected Time (IST)': formatIstTime(p.createdAt || p.paymentDate),
+      'Receipt #': p.receiptNumber || '',
+      'Loan Account': formatShortLoanNumber(p.loanNumber || p.loanId?.loanNumber || '') || '-',
+      'Branch': p.branchId?.name || '',
+      'Group': p.groupId ? (p.groupId.name || '') : '',
+      'Day': p.groupId?.collectionDay || '',
+      'Borrower': p.customerId?.name || '',
+      'Phone': p.customerId?.phone || '',
+      'Amount Collected (₹)': p.amount || 0,
+      'Payment Mode': p.paymentMethod || 'CASH',
+      'Collector': p.collectorId?.name || p.collectorName || 'Staff',
+      'Tags / Direct CA': tags || '-',
+      'Remarks': p.remarks || ''
     };
   });
+
+  if (rows.length > 0) {
+    const totAmt = payments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const cashAmt = payments
+      .filter((p) => String(p.paymentMethod || 'CASH').toUpperCase() === 'CASH')
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const digAmt = totAmt - cashAmt;
+    rows.push({
+      'S.No': '',
+      'Date': 'TOTAL',
+      'Collected Time (IST)': '',
+      'Receipt #': `${payments.length} Receipts`,
+      'Loan Account': '',
+      'Branch': '',
+      'Group': '',
+      'Day': '',
+      'Borrower': '',
+      'Phone': '',
+      'Amount Collected (₹)': totAmt,
+      'Payment Mode': `Cash: ₹${cashAmt.toLocaleString('en-IN')} | Digital: ₹${digAmt.toLocaleString('en-IN')}`,
+      'Collector': '',
+      'Tags / Direct CA': '',
+      'Remarks': ''
+    });
+  }
+  return rows;
+}
+
+function buildPendingCollectionsExportRows(pendingItems: any[]) {
+  const rows: Array<Record<string, any>> = pendingItems.map((item: any, idx: number) => ({
+    'S.No': idx + 1,
+    'Branch': item.branchId?.name || '',
+    'Group': item.groupId?.name || '',
+    'Route Day': item.groupId?.collectionDay || '',
+    'Loan Account': formatShortLoanNumber(item.loanNumber || '') || '-',
+    'Borrower': item.customerId?.name || '',
+    'Phone': item.customerId?.phone || '',
+    'Installment #': item.installmentNumber ? `W${item.installmentNumber}` : '-',
+    'Due Date': formatUtcDmy(item.dueDate),
+    'Expected (₹)': Number(item.expectedAmount || 0),
+    'Paid Today (₹)': Number(item.paidAmount || 0),
+    'Pending Due (₹)': Number(item.pendingAmount || 0),
+    'Overdue Weeks': Number(item.overdueWeeks || 0),
+    'Status': item.overdueType === 'CLOSED_OD' ? 'CLOSED OD' : (item.overdueType === 'LIVE_OD' ? 'LIVE OD' : 'PENDING'),
+    'Collector': item.collectorName || item.groupId?.staffName || 'Staff'
+  }));
+
+  if (rows.length > 0) {
+    rows.push({
+      'S.No': '',
+      'Branch': 'TOTAL',
+      'Group': `${pendingItems.length} Borrowers`,
+      'Route Day': '',
+      'Loan Account': '',
+      'Borrower': '',
+      'Phone': '',
+      'Installment #': '',
+      'Due Date': '',
+      'Expected (₹)': pendingItems.reduce((s, i) => s + Number(i.expectedAmount || 0), 0),
+      'Paid Today (₹)': pendingItems.reduce((s, i) => s + Number(i.paidAmount || 0), 0),
+      'Pending Due (₹)': pendingItems.reduce((s, i) => s + Number(i.pendingAmount || 0), 0),
+      'Overdue Weeks': '',
+      'Status': '',
+      'Collector': ''
+    });
+  }
+  return rows;
+}
+
+function formatExportLoanStatus(status?: string | null): string {
+  const s = String(status || '').trim().toUpperCase();
+  if (s === 'LIVE_OD') return 'PENDING';
+  if (s === 'CLOSED_OD') return 'OVERDUE';
+  if (s === 'BAD_DEBT') return 'BAD DEBTS';
+  if (s === 'PENDING_VERIFICATION') return 'PENDING VERIFICATION';
+  return s || 'ACTIVE';
+}
+
+function appendSimpleExcelSheet(
+  wb: ExcelJS.Workbook,
+  sheetName: string,
+  rows: Array<Record<string, any>>,
+  currencyKeys?: Set<string>
+) {
+  const ws = wb.addWorksheet(sheetName, { views: [{ showGridLines: true }] });
+  if (!rows || rows.length === 0) return;
+
+  const keys = Object.keys(rows[0]);
+  const headerRow = ws.addRow(keys);
+  headerRow.height = 24;
+  headerRow.eachCell((cell) => {
+    cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+    };
+  });
+
+  const colMaxLen = keys.map((k) => k.length);
+  rows.forEach((rowObj, rIdx) => {
+    const vals = keys.map((k) => rowObj[k] ?? '');
+    const r = ws.addRow(vals);
+    const labelStr = String(vals[0] ?? '').toUpperCase();
+    const isTotalRow =
+      rIdx === rows.length - 1 &&
+      (labelStr.startsWith('TOTAL') || String(vals[1] ?? '').toUpperCase().startsWith('TOTAL'));
+
+    vals.forEach((v, cIdx) => {
+      const k = keys[cIdx];
+      const cell = r.getCell(cIdx + 1);
+      const strLen = String(v ?? '').length;
+      if (strLen > colMaxLen[cIdx]) colMaxLen[cIdx] = Math.min(48, strLen);
+
+      const isCurrencyCol =
+        currencyKeys?.has(k) ||
+        k.includes('(₹)') ||
+        (keys.length === 2 &&
+          typeof v === 'number' &&
+          !/Count|Receipts|Loans Given|Groups|Borrowers/i.test(String(vals[0] || '')));
+
+      if (typeof v === 'number' && isCurrencyCol) {
+        cell.numFmt = '₹#,##0';
+      }
+      cell.font = { bold: isTotalRow, size: 10, color: { argb: 'FF1C1917' } };
+      if (isTotalRow) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+      }
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+        bottom: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+        left: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+        right: { style: 'thin', color: { argb: 'FFE7E5E4' } }
+      };
+    });
+  });
+
+  ws.columns = colMaxLen.map((len) => ({ width: Math.max(12, Math.min(50, len + 4)) }));
+}
+
+function appendGroupedDisbursementsSheet(
+  wb: ExcelJS.Workbook,
+  disbursements: any[],
+  emptyText: string
+) {
+  const ws = wb.addWorksheet('Disbursements', {
+    views: [{ showGridLines: true }],
+    properties: { outlineLevelRow: 1 }
+  });
+
+  if (!disbursements || disbursements.length === 0) {
+    ws.addRow([emptyText]);
+    ws.getColumn(1).width = 40;
+    return;
+  }
+
+  const groupMap = new Map<
+    string,
+    {
+      groupName: string;
+      groupCode: string | number;
+      collectionDay: string;
+      staffName: string;
+      branchName: string;
+      firstDate: string;
+      lastDate: string;
+      minTs: number;
+      maxTs: number;
+      principal: number;
+      interest: number;
+      docCharges: number;
+      savings: number;
+      totalPayable: number;
+      members: any[];
+    }
+  >();
+
+  for (const d of disbursements) {
+    const bId = String(d.branchId?._id || d.branchId || 'BR');
+    const gId = d.groupId?._id ? String(d.groupId._id) : '';
+    const gName = d.groupId?.name || 'Ungrouped / Individual';
+    const key = `${bId}::${gId || gName}`;
+    const dTs = d.disbursedDate ? new Date(d.disbursedDate).getTime() : 0;
+    let grp = groupMap.get(key);
+    if (!grp) {
+      grp = {
+        groupName: gName,
+        groupCode: d.groupId?.groupCode ?? '',
+        collectionDay: d.groupId?.collectionDay || '',
+        staffName: d.groupId?.staffName || d.assignedStaffName || '-',
+        branchName: d.branchId?.name || '',
+        firstDate: formatUtcDmy(d.disbursedDate),
+        lastDate: formatUtcDmy(d.disbursedDate),
+        minTs: dTs || Number.MAX_SAFE_INTEGER,
+        maxTs: dTs || 0,
+        principal: 0,
+        interest: 0,
+        docCharges: 0,
+        savings: 0,
+        totalPayable: 0,
+        members: []
+      };
+      groupMap.set(key, grp);
+    }
+    grp.members.push(d);
+    grp.principal += Number(d.principal || 0);
+    grp.interest += Number(d.interestAmount || 0);
+    grp.docCharges += Number(d.docCharges || 0);
+    grp.savings += Number(d.savingsAmount || 0);
+    grp.totalPayable += Number(d.totalPayable || 0);
+    if (dTs > 0) {
+      if (dTs < grp.minTs) {
+        grp.minTs = dTs;
+        grp.firstDate = formatUtcDmy(d.disbursedDate);
+      }
+      if (dTs > grp.maxTs) {
+        grp.maxTs = dTs;
+        grp.lastDate = formatUtcDmy(d.disbursedDate);
+      }
+    }
+  }
+
+  const groups = Array.from(groupMap.values());
+  const grandPrin = groups.reduce((s, g) => s + g.principal, 0);
+  const grandInt = groups.reduce((s, g) => s + g.interest, 0);
+  const grandDoc = groups.reduce((s, g) => s + g.docCharges, 0);
+  const grandSav = groups.reduce((s, g) => s + g.savings, 0);
+  const grandPayable = groups.reduce((s, g) => s + g.totalPayable, 0);
+
+  const titleRow = ws.addRow([
+    `LOANS DISBURSED REGISTER — GROUP SUMMARY & MEMBER DETAILS (${groups.length} ${groups.length === 1 ? 'Group' : 'Groups'} • ${disbursements.length} ${disbursements.length === 1 ? 'Loan' : 'Loans'})`
+  ]);
+  ws.mergeCells(1, 1, 1, 12);
+  titleRow.height = 26;
+  const titleCell = ws.getCell(1, 1);
+  titleCell.font = { bold: true, size: 12, color: { argb: 'FFFBBF24' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+
+  const headers = [
+    'Grp / Loan Account',
+    'Date',
+    'Branch',
+    'Group / Member Name',
+    'Staff / Customer Phone',
+    'Members / Tenure',
+    'Principal (₹)',
+    'Interest (₹)',
+    'Doc Charges (₹)',
+    'Savings (₹)',
+    'Total Payable (₹)',
+    'Status'
+  ];
+  const hdrRow = ws.addRow(headers);
+  hdrRow.height = 24;
+  hdrRow.eachCell((cell) => {
+    cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF34271E' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+    };
+  });
+
+  const borderCell: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+  };
+
+  groups.forEach((g, gIdx) => {
+    g.members.sort((a: any, b: any) =>
+      String(a.customerId?.name || '').localeCompare(String(b.customerId?.name || ''))
+    );
+    const dateRangeStr = g.firstDate === g.lastDate ? g.firstDate : `${g.firstDate} – ${g.lastDate}`;
+    const groupLabel = `${g.groupName}${g.collectionDay ? ` • ${g.collectionDay}` : ''}`;
+
+    const grpRow = ws.addRow([
+      `GRP ${gIdx + 1}`,
+      dateRangeStr,
+      g.branchName,
+      groupLabel,
+      `Staff: ${g.staffName}`,
+      `${g.members.length} ${g.members.length === 1 ? 'Member' : 'Members'}`,
+      g.principal,
+      g.interest,
+      g.docCharges,
+      g.savings,
+      g.totalPayable,
+      'GROUP TOTAL'
+    ]);
+    grpRow.height = 22;
+    for (let c = 1; c <= 12; c++) {
+      const cell = grpRow.getCell(c);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+      cell.font = { bold: true, size: 10, color: { argb: 'FF78350F' } };
+      cell.border = borderCell;
+      if (c >= 7 && c <= 11) cell.numFmt = '₹#,##0';
+    }
+    grpRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+    grpRow.getCell(6).alignment = { horizontal: 'center', vertical: 'middle' };
+    grpRow.getCell(12).alignment = { horizontal: 'center', vertical: 'middle' };
+
+    g.members.forEach((d: any) => {
+      const isMon =
+        String(d.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
+        String(d.collectionDay || d.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+      const tenureNum = d.tenureWeeks || d.tenure || 0;
+      const tenureStr = `${tenureNum} ${isMon ? (tenureNum === 1 ? 'Month' : 'Months') : (tenureNum === 1 ? 'Week' : 'Weeks')}`;
+
+      const memRow = ws.addRow([
+        `   ↳ ${formatShortLoanNumber(d.loanNumber)}`,
+        formatUtcDmy(d.disbursedDate),
+        d.branchId?.name || g.branchName || '',
+        `   ${d.customerId?.name || '-'}`,
+        d.customerId?.phone || '-',
+        tenureStr,
+        Number(d.principal || 0),
+        Number(d.interestAmount || 0),
+        Number(d.docCharges || 0),
+        Number(d.savingsAmount || 0),
+        Number(d.totalPayable || 0),
+        formatExportLoanStatus(d.status)
+      ]);
+      memRow.outlineLevel = 1;
+      memRow.height = 19;
+      for (let c = 1; c <= 12; c++) {
+        const cell = memRow.getCell(c);
+        cell.font = { size: 9.5, color: { argb: 'FF292524' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFDF9' } };
+        cell.border = borderCell;
+        if (c >= 7 && c <= 11) cell.numFmt = '₹#,##0';
+      }
+      memRow.getCell(12).alignment = { horizontal: 'center', vertical: 'middle' };
+    });
+  });
+
+  const totRow = ws.addRow([
+    'TOTAL',
+    '',
+    '',
+    `${groups.length} ${groups.length === 1 ? 'Group' : 'Groups'}`,
+    '',
+    `${disbursements.length} ${disbursements.length === 1 ? 'Loan' : 'Loans'}`,
+    grandPrin,
+    grandInt,
+    grandDoc,
+    grandSav,
+    grandPayable,
+    ''
+  ]);
+  totRow.height = 24;
+  for (let c = 1; c <= 12; c++) {
+    const cell = totRow.getCell(c);
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE68A' } };
+    cell.font = { bold: true, size: 10.5, color: { argb: 'FF251B14' } };
+    cell.border = borderCell;
+    if (c >= 7 && c <= 11) cell.numFmt = '₹#,##0';
+  }
+  totRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+  totRow.getCell(6).alignment = { horizontal: 'center', vertical: 'middle' };
+
+  ws.columns = [
+    { width: 22 },
+    { width: 14 },
+    { width: 18 },
+    { width: 32 },
+    { width: 24 },
+    { width: 16 },
+    { width: 16 },
+    { width: 14 },
+    { width: 15 },
+    { width: 14 },
+    { width: 17 },
+    { width: 15 }
+  ];
 }
 
 function buildExpenseExportRows(expenses: any[]) {
-  return expenses.map((e: any, idx: number) => ({
+  const rows: Array<Record<string, any>> = expenses.map((e: any, idx: number) => ({
     'S.No': idx + 1,
     'Date': formatUtcDmy(e.expenseDate),
-    'Category': e.category,
+    'Voucher #': e.voucherNumber || '-',
+    'DR / CR': e.voucherType || 'DR',
+    'Category': e.category || '',
     'Branch': e.branchId?.name || '',
     'Amount (₹)': e.amount || 0,
     'Paid Via': e.paymentMethod || 'CASH',
     'Staff': e.staffName || '',
+    'Status': e.status || 'APPROVED',
     'Description': e.description || '',
     'Bill Ref': e.billRef || ''
   }));
+
+  if (rows.length > 0) {
+    rows.push({
+      'S.No': '',
+      'Date': 'TOTAL',
+      'Voucher #': `${expenses.length} Vouchers`,
+      'DR / CR': '',
+      'Category': '',
+      'Branch': '',
+      'Amount (₹)': expenses.reduce((s, e) => s + Number(e.amount || 0), 0),
+      'Paid Via': '',
+      'Staff': '',
+      'Status': '',
+      'Description': '',
+      'Bill Ref': ''
+    });
+  }
+  return rows;
 }
 
 export interface ReportFilter {
@@ -617,6 +1031,12 @@ export interface ReportFilter {
   staffId?: string;
   status?: string;
   mode?: 'LIVE' | 'OVERDUE' | 'ALL';
+  search?: string;
+  dayFilter?: string;
+  expenseCategory?: string;
+  expenseSearch?: string;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
 }
 
 async function getCollectorUserMap(): Promise<Map<string, { _id: any; name: string; role: string }>> {
@@ -740,6 +1160,187 @@ function categorizeExpenseBucket(category?: string, travelKM?: number): 'salarie
   return 'general';
 }
 
+function toExcelCol(colNum: number): string {
+  let n = colNum;
+  let col = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    col = String.fromCharCode(65 + rem) + col;
+    n = Math.floor((n - 1) / 26);
+  }
+  return col;
+}
+
+function filterAndSortPnlRows(rows: any[], filter: ReportFilter): any[] {
+  let res = [...(rows || [])];
+  const dayFilter = String(filter.dayFilter || '').trim().toUpperCase();
+  if (dayFilter && dayFilter !== 'ALL') {
+    res = res.filter((r) => String(r.collectionDay || '').toUpperCase() === dayFilter);
+  }
+  const searchQ = String(filter.search || '').trim().toLowerCase();
+  if (searchQ) {
+    res = res.filter((r) =>
+      [
+        r.customerName,
+        r.groupName,
+        r.staffName,
+        r.branchName,
+        r.loanNo,
+        formatShortLoanNumber(r.loanNo || ''),
+        r.groupCode !== undefined && r.groupCode !== null ? String(r.groupCode) : ''
+      ]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(searchQ))
+    );
+  }
+  if (filter.sortBy) {
+    const dir = filter.sortDir === 'desc' ? -1 : 1;
+    const key = filter.sortBy;
+    res.sort((a, b) => {
+      const av = a[key];
+      const bv = b[key];
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      if (key === 'loanDate') {
+        const parseD = (s: string) => {
+          const m = String(s || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+          return m ? Date.UTC(+m[3], +m[2] - 1, +m[1]) : 0;
+        };
+        return (parseD(av) - parseD(bv)) * dir;
+      }
+      return String(av ?? '').localeCompare(String(bv ?? '')) * dir;
+    });
+  }
+  return res;
+}
+
+function filterPnlExpenseRows(rows: any[], filter: ReportFilter): any[] {
+  let res = [...(rows || [])];
+  const catFilter = String(filter.expenseCategory || '').trim().toLowerCase();
+  if (catFilter && catFilter !== 'all') {
+    const buckets = new Set(['fuel', 'rent', 'salaries', 'general']);
+    res = res.filter((e) => {
+      const part = String(e.particulars || '').toLowerCase();
+      return buckets.has(catFilter)
+        ? String(e.bucket || '').toLowerCase() === catFilter || part.includes(catFilter)
+        : part === catFilter || part.includes(catFilter);
+    });
+  }
+  const q = String(filter.expenseSearch || '').trim().toLowerCase();
+  if (q) {
+    res = res.filter((e) =>
+      [e.particulars, e.remarks, e.staffName, e.voucherNumber, e.branchName, e.paymentMethod]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }
+  return res;
+}
+
+function appendPnlExpensesExcelSheet(
+  wb: ExcelJS.Workbook,
+  expenseRows: any[],
+  periodLabel: string,
+  branchName: string
+) {
+  const ws = wb.addWorksheet('Expenses', { views: [{ showGridLines: true }] });
+  const headers = [
+    'S.NO',
+    'DATE',
+    'VOUCHER #',
+    'DR / CR',
+    'BRANCH',
+    'PARTICULARS',
+    'STAFF / METHOD',
+    'STATUS',
+    'AMT (₹)',
+    'REMARKS'
+  ];
+
+  const titleRow = ws.addRow([
+    `EXPENSES ${periodLabel} - ${(branchName || 'ALL BRANCHES').toUpperCase()} (${expenseRows.length} ${expenseRows.length === 1 ? 'Voucher' : 'Vouchers'})`
+  ]);
+  ws.mergeCells(1, 1, 1, headers.length);
+  titleRow.height = 24;
+  const tc = ws.getCell(1, 1);
+  tc.font = { bold: true, size: 11, color: { argb: 'FFFBBF24' } };
+  tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
+  tc.alignment = { vertical: 'middle', horizontal: 'center' };
+
+  const hdrRow = ws.addRow(headers);
+  hdrRow.height = 22;
+  const thinBorder: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+  };
+  hdrRow.eachCell((cell) => {
+    cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF34271E' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = thinBorder;
+  });
+
+  let totExp = 0;
+  expenseRows.forEach((e: any, idx: number) => {
+    const staffMethod = [e.staffName, e.paymentMethod || 'CASH'].filter(Boolean).join(' • ');
+    const amt = Number(e.amount || 0);
+    totExp += amt;
+    const row = ws.addRow([
+      idx + 1,
+      e.date,
+      e.voucherNumber || '-',
+      e.voucherType || 'DR',
+      e.branchName || '',
+      e.particulars || '',
+      staffMethod || 'CASH',
+      e.status || 'APPROVED',
+      amt,
+      e.remarks || ''
+    ]);
+    row.height = 19;
+    row.eachCell({ includeEmpty: true }, (cell, cIdx) => {
+      cell.font = { size: 9.5, color: { argb: 'FF1C1917' } };
+      cell.border = thinBorder;
+      if (cIdx === 9) cell.numFmt = '₹#,##0';
+    });
+  });
+
+  const totRow = ws.addRow([
+    '',
+    'TOTAL',
+    `${expenseRows.length} Vouchers`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    expenseRows.length > 0 ? { formula: `SUM(I3:I${expenseRows.length + 2})`, result: totExp } : 0,
+    ''
+  ]);
+  totRow.height = 22;
+  for (let c = 1; c <= headers.length; c++) {
+    const cell = totRow.getCell(c);
+    cell.font = { bold: true, size: 10, color: { argb: 'FF251B14' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+    cell.border = thinBorder;
+    if (c === 9) cell.numFmt = '₹#,##0';
+  }
+
+  ws.columns = [
+    { width: 7 },
+    { width: 13 },
+    { width: 18 },
+    { width: 9 },
+    { width: 16 },
+    { width: 26 },
+    { width: 22 },
+    { width: 12 },
+    { width: 15 },
+    { width: 46 }
+  ];
+}
+
 function buildPnlExpenseRow(e: any, idx: number) {
   return {
     sNo: idx + 1,
@@ -752,7 +1353,10 @@ function buildPnlExpenseRow(e: any, idx: number) {
     remarks: e.description || '',
     staffName: e.staffName || '',
     paymentMethod: e.paymentMethod || 'CASH',
-    branchName: e.branchId?.name || ''
+    branchName: e.branchId?.name || '',
+    voucherNumber: e.voucherNumber || '',
+    voucherType: e.voucherType || 'DR',
+    status: e.status || 'APPROVED'
   };
 }
 
@@ -968,7 +1572,7 @@ async function augmentPaymentsWithLedgerReceipts(
   }
 
   const loanMetaQuery = Loan.find({ _id: { $in: uncoveredLoanIds } })
-    .select('_id branchId customerId groupId status totalPaid assignedStaffId assignedStaffName repaymentFrequency collectionDay loanDate createdAt');
+    .select('_id loanNumber branchId customerId groupId status totalPaid assignedStaffId assignedStaffName repaymentFrequency collectionDay loanDate createdAt');
   if (options.populateRefs) {
     loanMetaQuery
       .populate('customerId', 'name phone')
@@ -1011,9 +1615,11 @@ async function augmentPaymentsWithLedgerReceipts(
       const enrichedRow: any = {
         ...row,
         branchId: loan.branchId,
+        loanNumber: loan.loanNumber || '',
         loanId: options.populateRefs
           ? {
               _id: loan._id,
+              loanNumber: loan.loanNumber || '',
               status: loan.status,
               assignedStaffId: loan.assignedStaffId,
               assignedStaffName: loan.assignedStaffName,
@@ -1070,7 +1676,7 @@ export class ReportService {
           .populate('customerId', 'name phone')
           .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('collectorId', 'name')
-          .populate('loanId', 'status assignedStaffId assignedStaffName groupId')
+          .populate('loanId', 'loanNumber status assignedStaffId assignedStaffName groupId')
           .populate('branchId', 'name')
           .sort({ paymentDate: -1, createdAt: -1 })
           .lean(),
@@ -1080,7 +1686,7 @@ export class ReportService {
           disbursedDate: { $gte: startOfDay, $lte: endOfDay }
         })
           .populate('customerId', 'name phone')
-          .populate('groupId', 'name groupCode staffId staffName')
+          .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('branchId', 'name')
           .sort({ disbursedDate: -1, createdAt: -1 })
           .lean(),
@@ -1106,7 +1712,7 @@ export class ReportService {
         mergedDailyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
         collectorUserMap
       )
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }))
+        .map((p: any) => ({ ...p, loanNumber: p.loanId?.loanNumber || p.loanNumber || '', loanId: p.loanId?._id || p.loanId }))
         .filter(isInflowPayment);
       const disbursements = rawDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
       const expenses = statusFilter
@@ -1276,13 +1882,21 @@ export class ReportService {
   }
 
   public static async generateDailyReport(filter: ReportFilter): Promise<Buffer> {
-    const data = await this.compileDailyData(filter);
+    const [data, branchScope] = await Promise.all([
+      this.compileDailyData(filter),
+      resolveReportBranchLabel(filter.branchId)
+    ]);
     const s = data.summary;
+    const modeLabel = String(filter.mode || 'LIVE').toUpperCase();
 
     const summaryRows = [
+      { 'Metric': 'Branch Scope', 'Amount / Count': branchScope },
       { 'Metric': 'Reporting Period', 'Amount / Count': data.date },
+      { 'Metric': 'Report Mode', 'Amount / Count': modeLabel },
+      { 'Metric': 'Exported At (IST)', 'Amount / Count': formatIstDateTime(new Date()) },
       { 'Metric': 'Expected Due', 'Amount / Count': s.expectedDue },
       { 'Metric': 'Collected Amount (Repayments)', 'Amount / Count': s.collectedAmount },
+      { 'Metric': 'Receipts Count', 'Amount / Count': data.payments.length },
       { 'Metric': 'Route Collected (On Scheduled Day)', 'Amount / Count': s.routeCollected },
       { 'Metric': 'Off-Route / Late Recoveries', 'Amount / Count': s.offRouteCollected },
       { 'Metric': 'Route Shortfall', 'Amount / Count': s.shortfall },
@@ -1297,20 +1911,26 @@ export class ReportService {
       { 'Metric': 'Document Charges (Collected Upfront)', 'Amount / Count': s.docCharges },
       { 'Metric': 'Total Collected Inflows (Repayments + Doc Charges)', 'Amount / Count': s.totalCollected },
       { 'Metric': 'Approved Operational Expenses', 'Amount / Count': s.totalExpenses },
-      { 'Metric': 'Net Cashflow', 'Amount / Count': s.netCashflow }
+      { 'Metric': 'Approved Vouchers Count', 'Amount / Count': data.expenses.length },
+      { 'Metric': 'Net Cashflow', 'Amount / Count': s.netCashflow },
+      ...(!data.isDateRange ? [{ 'Metric': 'Pending Collections Count', 'Amount / Count': (data.pendingCollections || []).length }] : [])
     ];
 
     const paymentRows = buildPaymentExportRows(data.payments);
-    const disbRows = buildDisbursementExportRows(data.disbursements);
     const expRows = buildExpenseExportRows(data.expenses);
+    const pendingRows = !data.isDateRange ? buildPendingCollectionsExportRows(data.pendingCollections || []) : [];
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'KPI Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections in this period' }]), 'Collections');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(disbRows.length > 0 ? disbRows : [{ 'Info': 'No disbursements in this period' }]), 'Disbursements');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expRows.length > 0 ? expRows : [{ 'Info': 'No expenses in this period' }]), 'Expenses');
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'KPI Summary', summaryRows);
+    appendSimpleExcelSheet(wb, 'Collections', paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections in this period' }]);
+    if (!data.isDateRange) {
+      appendSimpleExcelSheet(wb, 'Pending Collections', pendingRows.length > 0 ? pendingRows : [{ 'Info': 'No pending route dues for this date' }]);
+    }
+    appendGroupedDisbursementsSheet(wb, data.disbursements, 'No disbursements in this period');
+    appendSimpleExcelSheet(wb, 'Expenses', expRows.length > 0 ? expRows : [{ 'Info': 'No expenses in this period' }]);
 
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 2. Weekly Report Compiler & Excel Export
@@ -1344,7 +1964,7 @@ export class ReportService {
           .populate('customerId', 'name phone')
           .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('collectorId', 'name')
-          .populate('loanId', 'status assignedStaffId assignedStaffName groupId')
+          .populate('loanId', 'loanNumber status assignedStaffId assignedStaffName groupId')
           .populate('branchId', 'name')
           .sort({ paymentDate: -1, createdAt: -1 })
           .lean(),
@@ -1354,7 +1974,7 @@ export class ReportService {
           disbursedDate: { $gte: minStartOfDay, $lte: maxEndOfDay }
         })
           .populate('customerId', 'name phone')
-          .populate('groupId', 'name groupCode staffId staffName')
+          .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('branchId', 'name')
           .sort({ disbursedDate: -1, createdAt: -1 })
           .lean(),
@@ -1380,7 +2000,7 @@ export class ReportService {
         mergedWeeklyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
         collectorUserMap
       )
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }))
+        .map((p: any) => ({ ...p, loanNumber: p.loanId?.loanNumber || p.loanNumber || '', loanId: p.loanId?._id || p.loanId }))
         .filter(isInflowPayment);
       const allDisbursements = rawAllDisbursements.filter((d: any) => matchesLoanCriteria(d, staffCriteria, statusFilter));
       const allExpenses = statusFilter
@@ -1663,13 +2283,23 @@ export class ReportService {
   }
 
   public static async generateWeeklyReport(filter: ReportFilter): Promise<Buffer> {
-    const data = await this.compileWeeklyData(filter);
+    const [data, branchScope] = await Promise.all([
+      this.compileWeeklyData(filter),
+      resolveReportBranchLabel(filter.branchId)
+    ]);
     const s = data.summary;
+    const modeLabel = String(filter.mode || 'LIVE').toUpperCase();
 
     const weeklyKpiRows = [
+      { 'Metric': 'Branch Scope', 'Amount / Count': branchScope },
       { 'Metric': 'Week Period (Mon-Sun)', 'Amount / Count': `${data.weekStartDate} to ${data.weekEndDate}` },
+      { 'Metric': 'Report Mode', 'Amount / Count': modeLabel },
+      { 'Metric': 'Exported At (IST)', 'Amount / Count': formatIstDateTime(new Date()) },
+      { 'Metric': 'Total Scheduled Groups', 'Amount / Count': s.totalScheduledGroups },
+      { 'Metric': 'Total Active Borrowers', 'Amount / Count': s.totalActiveBorrowers },
       { 'Metric': 'Expected Due', 'Amount / Count': s.expectedDue },
       { 'Metric': 'Collected Amount (All Week Repayments)', 'Amount / Count': s.collectedAmount },
+      { 'Metric': 'Receipts Count', 'Amount / Count': data.payments.length },
       { 'Metric': 'On-Route Collected', 'Amount / Count': s.routeCollected },
       { 'Metric': 'Off-Route / Late Recoveries', 'Amount / Count': s.offRouteCollected },
       { 'Metric': 'Shortfall', 'Amount / Count': s.shortfall },
@@ -1684,6 +2314,7 @@ export class ReportService {
       { 'Metric': 'Document Charges (Collected Upfront)', 'Amount / Count': s.docCharges },
       { 'Metric': 'Total Collected Inflows (Repayments + Doc Charges)', 'Amount / Count': s.totalCollected },
       { 'Metric': 'Approved Operational Expenses', 'Amount / Count': s.totalExpenses },
+      { 'Metric': 'Approved Vouchers Count', 'Amount / Count': data.expenses.length },
       { 'Metric': 'Net Cashflow', 'Amount / Count': s.netCashflow },
       { 'Metric': 'Overall Route Efficiency', 'Amount / Count': `${s.routeEfficiency}%` }
     ];
@@ -1698,6 +2329,7 @@ export class ReportService {
       'Off-Route Recoveries (₹)': d.offRouteCollected,
       'Total Day Collected (₹)': d.collected,
       'Shortfall Balance (₹)': d.shortfall,
+      'Loans Given': d.disbursedCount || 0,
       'Disbursed (₹)': d.disbursedAmount,
       'Expenses (₹)': d.expensesAmount,
       'Route Efficiency %': `${d.routeEfficiency}%`
@@ -1712,6 +2344,7 @@ export class ReportService {
       'Off-Route Recoveries (₹)': s.offRouteCollected,
       'Total Day Collected (₹)': s.collectedAmount,
       'Shortfall Balance (₹)': s.shortfall,
+      'Loans Given': s.disbursementCount,
       'Disbursed (₹)': s.totalLoanGiven,
       'Expenses (₹)': s.totalExpenses,
       'Route Efficiency %': `${s.routeEfficiency}%`
@@ -1724,31 +2357,48 @@ export class ReportService {
           'Day': d.day,
           'Date': d.dateKey,
           'Branch': g.branchName || '',
-          'Group #': g.groupCode,
+          'Group No': g.groupCode,
           'Group Name': g.groupName,
           'Area': g.area || '',
           'Collector': g.collector || '',
           'Borrowers': g.borrowersCount,
           'Expected (₹)': g.expected,
-          'Collected (₹)': g.collected,
+          'On-Route Collected (₹)': g.collected,
           'Shortfall (₹)': g.shortfall,
           'Status': g.status
         });
       }
     }
+    if (groupRows.length > 0) {
+      groupRows.push({
+        'Day': 'TOTAL',
+        'Date': `${groupRows.length} Group Entries`,
+        'Branch': '',
+        'Group No': '',
+        'Group Name': '',
+        'Area': '',
+        'Collector': '',
+        'Borrowers': groupRows.reduce((acc, r) => acc + (Number(r['Borrowers']) || 0), 0),
+        'Expected (₹)': groupRows.reduce((acc, r) => acc + (Number(r['Expected (₹)']) || 0), 0),
+        'On-Route Collected (₹)': groupRows.reduce((acc, r) => acc + (Number(r['On-Route Collected (₹)']) || 0), 0),
+        'Shortfall (₹)': groupRows.reduce((acc, r) => acc + (Number(r['Shortfall (₹)']) || 0), 0),
+        'Status': ''
+      });
+    }
 
     const paymentRows = buildPaymentExportRows(data.payments);
-    const disbRows = buildDisbursementExportRows(data.disbursements);
     const expRows = buildExpenseExportRows(data.expenses);
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(weeklyKpiRows), 'Weekly KPI Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Weekly Route Breakdown');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(groupRows.length > 0 ? groupRows : [{ 'Info': 'No scheduled groups' }]), 'Route Groups Register');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections this week' }]), 'Collections');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(disbRows.length > 0 ? disbRows : [{ 'Info': 'No disbursements this week' }]), 'Disbursements');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expRows.length > 0 ? expRows : [{ 'Info': 'No expenses this week' }]), 'Expenses');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'Weekly KPI Summary', weeklyKpiRows);
+    appendSimpleExcelSheet(wb, 'Weekly Route Breakdown', summaryRows);
+    appendSimpleExcelSheet(wb, 'Route Groups Register', groupRows.length > 0 ? groupRows : [{ 'Info': 'No scheduled groups' }]);
+    appendSimpleExcelSheet(wb, 'Collections', paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections this week' }]);
+    appendGroupedDisbursementsSheet(wb, data.disbursements, 'No disbursements this week');
+    appendSimpleExcelSheet(wb, 'Expenses', expRows.length > 0 ? expRows : [{ 'Info': 'No expenses this week' }]);
+
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 3. Monthly Report Compiler & Excel Export
@@ -1784,7 +2434,7 @@ export class ReportService {
           disbursedDate: { $gte: startOfMonth, $lte: endOfMonth }
         })
           .populate('customerId', 'name phone')
-          .populate('groupId', 'name groupCode staffId staffName')
+          .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('branchId', 'name')
           .sort({ disbursedDate: -1, createdAt: -1 })
           .lean(),
@@ -1796,7 +2446,7 @@ export class ReportService {
           .populate('customerId', 'name phone')
           .populate('groupId', 'name collectionDay groupCode staffId staffName')
           .populate('collectorId', 'name')
-          .populate('loanId', 'status assignedStaffId assignedStaffName groupId')
+          .populate('loanId', 'loanNumber status assignedStaffId assignedStaffName groupId')
           .populate('branchId', 'name')
           .sort({ paymentDate: -1, createdAt: -1 })
           .lean(),
@@ -1829,7 +2479,7 @@ export class ReportService {
         mergedMonthlyPayments.filter((p: any) => matchesPaymentCriteria(p, staffCriteria, statusFilter)),
         collectorUserMap
       )
-        .map((p: any) => ({ ...p, loanId: p.loanId?._id || p.loanId }))
+        .map((p: any) => ({ ...p, loanNumber: p.loanId?.loanNumber || p.loanNumber || '', loanId: p.loanId?._id || p.loanId }))
         .filter(isInflowPayment);
       const expenses = statusFilter
         ? []
@@ -2009,13 +2659,21 @@ export class ReportService {
   }
 
   public static async generateMonthlyReport(filter: ReportFilter): Promise<Buffer> {
-    const data = await this.compileMonthlyData(filter);
+    const [data, branchScope] = await Promise.all([
+      this.compileMonthlyData(filter),
+      resolveReportBranchLabel(filter.branchId)
+    ]);
     const s = data.summary;
+    const modeLabel = String(filter.mode || 'LIVE').toUpperCase();
 
     const summary = [
+      { 'Metric': 'Branch Scope', 'Value': branchScope },
       { 'Metric': 'Reporting Month', 'Value': `${data.monthName} ${data.year}` },
+      { 'Metric': 'Report Mode', 'Value': modeLabel },
+      { 'Metric': 'Exported At (IST)', 'Value': formatIstDateTime(new Date()) },
       { 'Metric': 'Expected Due (Target to Collect)', 'Value': s.targetToCollect },
       { 'Metric': 'Collected Amount (Repayments)', 'Value': s.collectedAmount },
+      { 'Metric': 'Receipts Count', 'Value': data.payments.length },
       { 'Metric': 'Monthly Shortfall', 'Value': s.shortfall },
       { 'Metric': 'Cash Collections', 'Value': s.totalCash },
       { 'Metric': 'Digital / Bank Collections', 'Value': s.totalDigital },
@@ -2029,11 +2687,12 @@ export class ReportService {
       { 'Metric': 'Document Charges (Collected Upfront)', 'Value': s.docCharges },
       { 'Metric': 'Total Collected Inflows (Repayments + Doc Charges)', 'Value': s.totalCollected },
       { 'Metric': 'Approved Operational Expenses', 'Value': s.totalExpenses },
+      { 'Metric': 'Approved Vouchers Count', 'Value': data.expenses.length },
       { 'Metric': 'Recovery Efficiency', 'Value': `${s.recoveryPercentage}%` },
       { 'Metric': 'Net Monthly Operating Surplus', 'Value': s.netOperationalSurplus }
     ];
 
-    const dailyRows = data.dailyBreakdown.map((d: any) => ({
+    const dailyRows: Array<Record<string, any>> = data.dailyBreakdown.map((d: any) => ({
       'Date': d.dateKey,
       'Day': d.weekday,
       'Receipts': d.collectionCount,
@@ -2048,92 +2707,171 @@ export class ReportService {
       'Shortfall (₹)': d.shortfall,
       'Net Day Cashflow (₹)': d.netCashflow
     }));
+    if (dailyRows.length > 0) {
+      dailyRows.push({
+        'Date': 'TOTAL',
+        'Day': `${dailyRows.length} Days`,
+        'Receipts': dailyRows.reduce((acc, r) => acc + (Number(r['Receipts']) || 0), 0),
+        'Collections (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Collections (₹)']) || 0), 0),
+        'Cash (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Cash (₹)']) || 0), 0),
+        'Digital (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Digital (₹)']) || 0), 0),
+        'Loans Given': dailyRows.reduce((acc, r) => acc + (Number(r['Loans Given']) || 0), 0),
+        'Disbursed (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Disbursed (₹)']) || 0), 0),
+        'Doc Charges (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Doc Charges (₹)']) || 0), 0),
+        'Expenses (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Expenses (₹)']) || 0), 0),
+        'Scheduled Due (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Scheduled Due (₹)']) || 0), 0),
+        'Shortfall (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Shortfall (₹)']) || 0), 0),
+        'Net Day Cashflow (₹)': dailyRows.reduce((acc, r) => acc + (Number(r['Net Day Cashflow (₹)']) || 0), 0)
+      });
+    }
 
     const paymentRows = buildPaymentExportRows(data.payments);
-    const disbRows = buildDisbursementExportRows(data.loansDisbursed);
     const expRows = buildExpenseExportRows(data.expenses);
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary), 'Monthly Financial Summary');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dailyRows.length > 0 ? dailyRows : [{ 'Info': 'No activity in this month' }]), 'Day-Wise Breakdown');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections in this month' }]), 'Collections');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(disbRows.length > 0 ? disbRows : [{ 'Info': 'No loans disbursed in this month' }]), 'Disbursements');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expRows.length > 0 ? expRows : [{ 'Info': 'No expenses in this month' }]), 'Expenses');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'Monthly Financial Summary', summary);
+    appendSimpleExcelSheet(wb, 'Day-Wise Breakdown', dailyRows.length > 0 ? dailyRows : [{ 'Info': 'No activity in this month' }]);
+    appendSimpleExcelSheet(wb, 'Collections', paymentRows.length > 0 ? paymentRows : [{ 'Info': 'No collections in this month' }]);
+    appendGroupedDisbursementsSheet(wb, data.loansDisbursed, 'No loans disbursed in this month');
+    appendSimpleExcelSheet(wb, 'Expenses', expRows.length > 0 ? expRows : [{ 'Info': 'No expenses in this month' }]);
+
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 4. Pending EMI Report Excel Export (Strict Canonical Alignment with Pending Page)
   public static async generatePendingEmiReport(filter: ReportFilter): Promise<Buffer> {
     const baseOpts = {
-      weekday: filter.collectionDay !== 'ALL' ? filter.collectionDay : undefined,
+      weekday: filter.collectionDay && filter.collectionDay !== 'ALL' ? filter.collectionDay : undefined,
       staffId: filter.staffId && filter.staffId !== 'ALL' ? filter.staffId : undefined,
       status: filter.status && filter.status !== 'ALL' ? filter.status : undefined,
       startDate: filter.startDate,
       endDate: filter.endDate
     };
-    const result = await runScopedByTenant(
-      filter.branchId,
-      (scopedBranchId) => getPendingOverdueRegister({ ...baseOpts, branchId: scopedBranchId }),
-      (plRes, mdRes) => ({
-        followUps: [...plRes.followUps, ...mdRes.followUps],
-        summary: {
-          ...plRes.summary,
-          totalActualPending: (plRes.summary.totalActualPending || 0) + (mdRes.summary.totalActualPending || 0),
-          totalBalancePending: (plRes.summary.totalBalancePending || 0) + (mdRes.summary.totalBalancePending || 0),
-          totalCustomerKnown: (plRes.summary.totalCustomerKnown || 0) + (mdRes.summary.totalCustomerKnown || 0),
-          totalRecords: (plRes.summary.totalRecords || 0) + (mdRes.summary.totalRecords || 0),
-          totalOverdueCount: (plRes.summary.totalOverdueCount || 0) + (mdRes.summary.totalOverdueCount || 0),
-          totalLiveOdCount: (plRes.summary.totalLiveOdCount || 0) + (mdRes.summary.totalLiveOdCount || 0),
-          totalClosedOdCount: (plRes.summary.totalClosedOdCount || 0) + (mdRes.summary.totalClosedOdCount || 0),
-          totalBadDebtsCount: (plRes.summary.totalBadDebtsCount || 0) + (mdRes.summary.totalBadDebtsCount || 0),
-          totalBadDebtsAmount: (plRes.summary.totalBadDebtsAmount || 0) + (mdRes.summary.totalBadDebtsAmount || 0),
-          totalSavings: (plRes.summary.totalSavings || 0) + (mdRes.summary.totalSavings || 0)
-        }
-      }),
-      filter.allowedBranchIds
-    );
+    const [result, branchScope] = await Promise.all([
+      runScopedByTenant(
+        filter.branchId,
+        (scopedBranchId) => getPendingOverdueRegister({ ...baseOpts, branchId: scopedBranchId }),
+        (plRes, mdRes) => ({
+          followUps: [...plRes.followUps, ...mdRes.followUps],
+          summary: {
+            ...plRes.summary,
+            totalActualPending: (plRes.summary.totalActualPending || 0) + (mdRes.summary.totalActualPending || 0),
+            totalBalancePending: (plRes.summary.totalBalancePending || 0) + (mdRes.summary.totalBalancePending || 0),
+            totalCustomerKnown: (plRes.summary.totalCustomerKnown || 0) + (mdRes.summary.totalCustomerKnown || 0),
+            totalRecords: (plRes.summary.totalRecords || 0) + (mdRes.summary.totalRecords || 0),
+            totalOverdueCount: (plRes.summary.totalOverdueCount || 0) + (mdRes.summary.totalOverdueCount || 0),
+            totalLiveOdCount: (plRes.summary.totalLiveOdCount || 0) + (mdRes.summary.totalLiveOdCount || 0),
+            totalClosedOdCount: (plRes.summary.totalClosedOdCount || 0) + (mdRes.summary.totalClosedOdCount || 0),
+            totalBadDebtsCount: (plRes.summary.totalBadDebtsCount || 0) + (mdRes.summary.totalBadDebtsCount || 0),
+            totalBadDebtsAmount: (plRes.summary.totalBadDebtsAmount || 0) + (mdRes.summary.totalBadDebtsAmount || 0),
+            totalSavings: (plRes.summary.totalSavings || 0) + (mdRes.summary.totalSavings || 0)
+          }
+        }),
+        filter.allowedBranchIds
+      ),
+      resolveReportBranchLabel(filter.branchId)
+    ]);
 
-    const rows = result.followUps.map((f, idx) => {
+    const searchQ = String(filter.search || '').trim().toLowerCase();
+    const filteredFollowUps = searchQ
+      ? result.followUps.filter((f: any) =>
+          [
+            f.customerName,
+            f.customerPhone,
+            f.nomineeName,
+            f.nomineePhone,
+            f.groupName,
+            f.staffName,
+            f.loanNumber,
+            formatShortLoanNumber(f.loanNumber || ''),
+            f.remarks
+          ]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(searchQ))
+        )
+      : result.followUps;
+
+    const formatPendingEmiStatus = (rawSt?: string | null): string => {
+      const s = String(rawSt || '').trim().toUpperCase();
+      if (s === 'LIVE_OD') return 'LIVE OD';
+      if (s === 'CLOSED_OD') return 'CLOSED OD';
+      if (s === 'BAD_DEBT') return 'BAD DEBTS';
+      return formatExportLoanStatus(rawSt);
+    };
+
+    const kpiRows = [
+      { 'Metric': 'Branch Scope', 'Value': branchScope },
+      { 'Metric': 'Route Day Filter', 'Value': filter.collectionDay || 'ALL' },
+      { 'Metric': 'Status Filter', 'Value': filter.status || 'ALL' },
+      ...(searchQ ? [{ 'Metric': 'Search Filter', 'Value': String(filter.search).trim() }] : []),
+      { 'Metric': 'Exported At (IST)', 'Value': formatIstDateTime(new Date()) },
+      { 'Metric': 'Total Overdue Borrowers', 'Value': filteredFollowUps.length },
+      { 'Metric': 'LIVE OD Count', 'Value': filteredFollowUps.filter((f: any) => String(f.status || '').toUpperCase() === 'LIVE_OD').length },
+      { 'Metric': 'CLOSED OD Count', 'Value': filteredFollowUps.filter((f: any) => String(f.status || '').toUpperCase() === 'CLOSED_OD').length },
+      { 'Metric': 'BAD DEBTS Count', 'Value': filteredFollowUps.filter((f: any) => String(f.status || '').toUpperCase() === 'BAD_DEBT').length },
+      { 'Metric': 'Total Actual Pending (₹)', 'Value': filteredFollowUps.reduce((s: number, f: any) => s + Number(f.actualPending || 0), 0) },
+      { 'Metric': 'Total Balance Pending (₹)', 'Value': filteredFollowUps.reduce((s: number, f: any) => s + Number(f.balancePending || 0), 0) },
+      { 'Metric': 'Total Customer Known Due (₹)', 'Value': filteredFollowUps.reduce((s: number, f: any) => s + Number(f.customerKnown ?? f.actualPending ?? 0), 0) },
+      { 'Metric': 'Total Bad Debts Principal (₹)', 'Value': result.summary.totalBadDebtsAmount || 0 },
+      { 'Metric': 'Total Savings Accumulated (₹)', 'Value': filteredFollowUps.reduce((s: number, f: any) => s + Number(f.totalSavings || 0), 0) }
+    ];
+
+    const rows: Array<Record<string, any>> = filteredFollowUps.map((f: any, idx: number) => {
       const cnt = f.overdueWeeks || 1;
       const isMon = String(f.repaymentFrequency || '').toUpperCase() === 'MONTHLY' || String(f.collectionDay || '').toUpperCase() === 'MONTHLY';
       return {
         'S.No': idx + 1,
-        'Borrower Name': f.customerName,
-        'Group Name': f.groupName,
-        'Route Day': f.collectionDay,
-        'Primary Phone': f.customerPhone,
+        'Branch': f.branchName || '',
+        'Loan Account': formatShortLoanNumber(f.loanNumber || '') || '-',
+        'Borrower Name': f.customerName || '',
+        'Group Name': f.groupName || '',
+        'Route Day': f.collectionDay || '',
+        'Primary Phone': f.customerPhone || '',
+        'Nominee Name': f.nomineeName || '-',
         'Nominee Phone': f.nomineePhone || '-',
-        'Overdue Period': `${cnt} ${isMon ? (cnt === 1 ? 'Month' : 'Months') : (cnt === 1 ? 'Week' : 'Weeks')}`,
-        'Actual Pending Amount (₹)': f.actualPending,
-        'Customer Known Due (₹)': f.customerKnown || f.actualPending,
+        'Principal (₹)': Number(f.principal || 0),
+        'Total Savings (₹)': Number(f.totalSavings || 0),
+        'Overdue Period': `${cnt}${isMon ? 'M' : 'W'} (${cnt} ${isMon ? (cnt === 1 ? 'Month' : 'Months') : (cnt === 1 ? 'Week' : 'Weeks')})`,
+        'Actual Pending Amount (₹)': Number(f.actualPending || 0),
+        'Balance Pending (₹)': Number(f.balancePending || 0),
+        'Customer Known Due (₹)': Number(f.customerKnown ?? f.actualPending ?? 0),
+        'Next Follow-Up (IST)': f.nextFollowUpDate ? formatIstDmy(f.nextFollowUpDate) : '-',
         'Assigned Staff': f.staffName || 'Staff',
-        'Staff Remarks': f.remarks || '',
-        'Status': f.status
+        'Staff Remarks': f.remarks || 'Follow-up pending',
+        'Status': formatPendingEmiStatus(f.status)
       };
     });
 
     if (rows.length > 0) {
-      const totActual = rows.reduce((s, r) => s + (r['Actual Pending Amount (₹)'] || 0), 0);
-      const totKnown = rows.reduce((s, r) => s + (r['Customer Known Due (₹)'] || 0), 0);
       rows.push({
-        'S.No': '' as any,
+        'S.No': '',
+        'Branch': '',
+        'Loan Account': '',
         'Borrower Name': `TOTAL (${rows.length} Borrowers)`,
         'Group Name': '',
         'Route Day': '',
         'Primary Phone': '',
+        'Nominee Name': '',
         'Nominee Phone': '',
-        'Overdue Period': '' as any,
-        'Actual Pending Amount (₹)': totActual,
-        'Customer Known Due (₹)': totKnown,
+        'Principal (₹)': rows.reduce((s, r) => s + (Number(r['Principal (₹)']) || 0), 0),
+        'Total Savings (₹)': rows.reduce((s, r) => s + (Number(r['Total Savings (₹)']) || 0), 0),
+        'Overdue Period': '',
+        'Actual Pending Amount (₹)': rows.reduce((s, r) => s + (Number(r['Actual Pending Amount (₹)']) || 0), 0),
+        'Balance Pending (₹)': rows.reduce((s, r) => s + (Number(r['Balance Pending (₹)']) || 0), 0),
+        'Customer Known Due (₹)': rows.reduce((s, r) => s + (Number(r['Customer Known Due (₹)']) || 0), 0),
+        'Next Follow-Up (IST)': '',
         'Assigned Staff': '',
         'Staff Remarks': '',
         'Status': ''
       });
     }
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ 'Info': 'No pending EMI records found' }]), 'Pending EMI Follow-Up');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'KPI Summary', kpiRows);
+    appendSimpleExcelSheet(wb, 'Pending EMI Follow-Up', rows.length > 0 ? rows : [{ 'Info': 'No pending EMI records found' }]);
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 5. Profit & Loss Shared Data Compiler & Excel Generators
@@ -2188,6 +2926,18 @@ export class ReportService {
               netProfit: 0,
               netProfitAfterBadDebt: 0,
               profitMargin: 0
+            },
+            totals: {
+              totalPrinDisbursed: 0,
+              totalPortfolioPrincipal: 0,
+              disbursedInPeriodCount: 0,
+              totalExpected: 0,
+              totalPrincipalCollected: 0,
+              totalInterestCollected: 0,
+              totalSavingsCollected: 0,
+              totalRepaymentsCollected: 0,
+              totalDocCharges: 0,
+              totalLoansCount: 0
             },
             pnlRows: [],
             expenseRows: [],
@@ -2296,7 +3046,7 @@ export class ReportService {
 
     const loanSelect = '_id loanNumber branchId customerId groupId disbursedDate closedDate status principal interestAmount savingsAmount docCharges totalPayable totalPaid tenureWeeks groupNo assignedStaffId assignedStaffName';
     const paymentSelect = '_id loanId paymentDate amount paymentMethod allocations receiptNumber remarks collectorId';
-    const expenseSelect = '_id expenseDate category travelKM amount description staffId staffName paymentMethod branchId billRef';
+    const expenseSelect = '_id expenseDate category travelKM amount description staffId staffName paymentMethod branchId billRef voucherNumber voucherType status';
     const instSelect = 'loanId installmentNumber expectedAmount allocatedPrincipal allocatedInterest allocatedSavings';
     const statusFilter = filter.status && filter.status !== 'ALL' ? String(filter.status) : '';
     const staffCriteria = await resolveStaffCriteria(filter.staffId);
@@ -2839,17 +3589,26 @@ export class ReportService {
   // 5a. Profit & Loss Full Workbook Export (.xlsx)
   public static async generateProfitLossReport(filter: ReportFilter): Promise<Buffer> {
     const data = await this.compileProfitLossData(filter);
-    const wb = XLSX.utils.book_new();
-    const maxWeeks = data.maxWeeks;
+    const wb = new ExcelJS.Workbook();
+    const maxWeeks = data.maxWeeks || 0;
+    const filteredPnlRows = filterAndSortPnlRows(data.pnlRows || [], filter);
+    const filteredExpRows = filterPnlExpenseRows(data.expenseRows || [], filter);
+
+    const thinBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+      right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+    };
 
     // -------------------------------------------------------------------------
     // SHEET 1: LOAN P&L REGISTER
     // -------------------------------------------------------------------------
-    const wsData: any[][] = [];
+    const sheetName = `${(data.branchName || 'PUNJAI PULIYAMPATTI').slice(0, 20)} P&L`;
+    const wsPnl = wb.addWorksheet(sheetName, { views: [{ showGridLines: true }] });
 
-    // Row 1 & Row 2 Headers (includes GROUP # matching UI)
-    const r1: any[] = ['S.NO', 'GROUP #', 'NAME', 'GROUP NAME', 'LOAN DATE', 'COLL DAY'];
-    const r2: any[] = ['', '', '', '', '', ''];
+    const r1: any[] = ['S.NO', 'LOAN NO', 'BRANCH', 'GROUP NO', 'NAME', 'GROUP NAME', 'STAFF', 'LOAN DATE', 'COLL DAY'];
+    const r2: any[] = ['', '', '', '', '', '', '', '', ''];
 
     for (let w = 1; w <= maxWeeks; w++) {
       const wkLabel = (data as any).weekMode === 'CALENDAR_RANGE' && (data as any).weekRanges?.[w]
@@ -2859,128 +3618,72 @@ export class ReportService {
       r2.push('PRINCIPAL', 'INTEREST', 'SAVINGS', 'TOTAL');
     }
 
-    r1.push('PRINCIPAL AMT', 'TOTAL COLL AMT', 'TOTAL', '', '', '', 'DOCUMENT CHARGE');
-    r2.push('', '', 'PRINCIPAL', 'INTEREST', 'SAVINGS', 'TOTAL', '');
+    r1.push('PRINCIPAL AMT', 'TOTAL COLL AMT', 'TOTAL', '', '', '', 'DOCUMENT CHARGE', 'STATUS', 'COUNT');
+    r2.push('', '', 'PRINCIPAL', 'INTEREST', 'SAVINGS', 'TOTAL', '', '', '');
 
-    wsData.push(r1);
-    wsData.push(r2);
+    const hdrRow1 = wsPnl.addRow(r1);
+    const hdrRow2 = wsPnl.addRow(r2);
+    hdrRow1.height = 22;
+    hdrRow2.height = 20;
 
-    const merges: any[] = [
-      { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
-      { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
-      { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
-      { s: { r: 0, c: 3 }, e: { r: 1, c: 3 } },
-      { s: { r: 0, c: 4 }, e: { r: 1, c: 4 } },
-      { s: { r: 0, c: 5 }, e: { r: 1, c: 5 } },
-    ];
-
-    const FIXED_COLS = 6;
+    const FIXED_COLS = 9;
+    for (let c = 1; c <= FIXED_COLS; c++) {
+      wsPnl.mergeCells(1, c, 2, c);
+    }
     for (let w = 1; w <= maxWeeks; w++) {
-      const sc = FIXED_COLS + (w - 1) * 4;
-      merges.push({ s: { r: 0, c: sc }, e: { r: 0, c: sc + 3 } });
+      const sc1 = FIXED_COLS + 1 + (w - 1) * 4;
+      wsPnl.mergeCells(1, sc1, 1, sc1 + 3);
     }
 
-    const prinAmtCol = FIXED_COLS + maxWeeks * 4;
-    const totCollAmtCol = prinAmtCol + 1;
-    const totStartCol = prinAmtCol + 2;
-    const totIntCol = totStartCol + 1;
-    const totSavCol = totStartCol + 2;
-    const totRowCol = totStartCol + 3;
-    const docChgCol = prinAmtCol + 6;
-    const countCol = docChgCol + 1;
+    const baseCol = FIXED_COLS + 1 + maxWeeks * 4;
+    const prinAmtCol = baseCol;
+    const totCollAmtCol = baseCol + 1;
+    const totStartCol = baseCol + 2;
+    const totIntCol = baseCol + 3;
+    const totSavCol = baseCol + 4;
+    const totRowCol = baseCol + 5;
+    const docChgCol = baseCol + 6;
+    const statusCol = baseCol + 7;
+    const countCol = baseCol + 8;
 
-    merges.push({ s: { r: 0, c: prinAmtCol }, e: { r: 1, c: prinAmtCol } });
-    merges.push({ s: { r: 0, c: totCollAmtCol }, e: { r: 1, c: totCollAmtCol } });
-    merges.push({ s: { r: 0, c: totStartCol }, e: { r: 0, c: totStartCol + 3 } });
-    merges.push({ s: { r: 0, c: docChgCol }, e: { r: 1, c: docChgCol } });
+    wsPnl.mergeCells(1, prinAmtCol, 2, prinAmtCol);
+    wsPnl.mergeCells(1, totCollAmtCol, 2, totCollAmtCol);
+    wsPnl.mergeCells(1, totStartCol, 1, totRowCol);
+    wsPnl.mergeCells(1, docChgCol, 2, docChgCol);
+    wsPnl.mergeCells(1, statusCol, 2, statusCol);
+    wsPnl.mergeCells(1, countCol, 2, countCol);
 
-    // Loan Rows
-    data.pnlRows.forEach((row: any, idx: number) => {
-      const r: any[] = [
-        idx + 1,
-        row.groupCode ? `#${row.groupCode}` : '',
-        row.customerName,
-        row.groupName,
-        row.loanDate,
-        row.collectionDay
-      ];
-
-      for (let w = 1; w <= maxWeeks; w++) {
-        const wk = row.weeks[w];
-        if (wk && (wk.p || wk.i || wk.s || wk.tot)) {
-          r.push(wk.p || 0, wk.i || 0, wk.s || 0, wk.tot || 0);
-        } else {
-          r.push(null, null, null, null);
-        }
+    for (let c = 1; c <= countCol; c++) {
+      for (const hr of [hdrRow1, hdrRow2]) {
+        const cell = hr.getCell(c);
+        cell.font = { bold: true, size: 9.5, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        cell.border = thinBorder;
       }
-
-      r.push(
-        row.principalAmt,
-        row.totalCollAmt,
-        row.totalPrincipal,
-        row.totalInterest,
-        row.totalSavings,
-        row.totalCollected,
-        row.docCharge
-      );
-
-      wsData.push(r);
-    });
-
-    const lastLoanRowIdx = wsData.length - 1;
-    const lastLoanRowNum = lastLoanRowIdx + 1;
-    const totalRowIdx = wsData.length;
-    const totalRowNum = totalRowIdx + 1;
-
-    // Grand Totals Row
-    const totalRow: any[] = ['', '', 'TOTAL', '', '', ''];
-    for (let c = FIXED_COLS; c < FIXED_COLS + maxWeeks * 4 + 7; c++) {
-      let colSum = 0;
-      let hasVal = false;
-      for (let r = 2; r < totalRowIdx; r++) {
-        const val = wsData[r][c];
-        if (typeof val === 'number') {
-          colSum += val;
-          hasVal = true;
-        }
-      }
-      totalRow.push(hasVal ? colSum : '');
     }
-    totalRow.push(data.pnlRows.length);
-    wsData.push(totalRow);
 
-    // Spacer rows
-    wsData.push([]);
-    wsData.push([]);
+    let sumPrinAmt = 0;
+    let sumTotCollAmt = 0;
+    let sumRowP = 0;
+    let sumRowI = 0;
+    let sumRowS = 0;
+    let sumRowTot = 0;
+    let sumDocChg = 0;
 
-    // Revenue Summary Block
-    const docRowIdx = wsData.length;
-    const docRowNum = docRowIdx + 1;
-    const docR: any[] = [];
-    docR[totCollAmtCol] = 'DOCUMENT CHARGE';
-    docR[totSavCol] = data.summary.revenue.docCharges;
-    wsData.push(docR);
-
-    const intRowIdx = wsData.length;
-    const intRowNum = intRowIdx + 1;
-    const intR: any[] = [];
-    intR[totCollAmtCol] = 'INTEREST';
-    intR[totSavCol] = data.summary.revenue.interestEarned;
-    wsData.push(intR);
-
-    const netRevRowIdx = wsData.length;
-    const netRevRowNum = netRevRowIdx + 1;
-    const netRevR: any[] = [];
-    netRevR[totCollAmtCol] = 'INT & DOCUMENT CHARGE';
-    netRevR[totSavCol] = data.summary.revenue.totalRevenue;
-    wsData.push(netRevR);
-
-    const wsPnl = XLSX.utils.aoa_to_sheet(wsData);
-    wsPnl['!merges'] = merges;
-
-    // INJECT LIVE EXCEL FORMULAS INTO LOAN ROWS AND TOTALS!
-    data.pnlRows.forEach((row: any, idx: number) => {
+    filteredPnlRows.forEach((row: any, idx: number) => {
       const rowNum = idx + 3;
+      const vals: any[] = [
+        idx + 1,
+        formatShortLoanNumber(row.loanNo || '') || '-',
+        row.branchName || '',
+        row.groupCode || '',
+        row.customerName || '',
+        row.groupName || '',
+        row.staffName || '',
+        row.loanDate || '',
+        row.collectionDay || ''
+      ];
 
       const prinCols: string[] = [];
       const intCols: string[] = [];
@@ -2988,214 +3691,278 @@ export class ReportService {
       const totCols: string[] = [];
 
       for (let w = 1; w <= maxWeeks; w++) {
-        const sc = FIXED_COLS + (w - 1) * 4;
-        const pCol = XLSX.utils.encode_col(sc);
-        const iCol = XLSX.utils.encode_col(sc + 1);
-        const sCol = XLSX.utils.encode_col(sc + 2);
-        const tCol = XLSX.utils.encode_col(sc + 3);
+        const sc1 = FIXED_COLS + 1 + (w - 1) * 4;
+        const pL = toExcelCol(sc1);
+        const iL = toExcelCol(sc1 + 1);
+        const sL = toExcelCol(sc1 + 2);
+        const tL = toExcelCol(sc1 + 3);
+        prinCols.push(`${pL}${rowNum}`);
+        intCols.push(`${iL}${rowNum}`);
+        savCols.push(`${sL}${rowNum}`);
+        totCols.push(`${tL}${rowNum}`);
 
-        prinCols.push(`${pCol}${rowNum}`);
-        intCols.push(`${iCol}${rowNum}`);
-        savCols.push(`${sCol}${rowNum}`);
-        totCols.push(`${tCol}${rowNum}`);
-
-        const wk = row.weeks[w];
+        const wk = row.weeks?.[w];
         if (wk && (wk.p || wk.i || wk.s || wk.tot)) {
-          const totCell = `${tCol}${rowNum}`;
-          wsPnl[totCell] = {
-            t: 'n',
-            v: wk.tot || (wk.p + wk.i + wk.s),
-            f: `SUM(${pCol}${rowNum}:${sCol}${rowNum})`
-          };
+          const wkTot = wk.tot || (wk.p + wk.i + wk.s);
+          vals.push(wk.p || 0, wk.i || 0, wk.s || 0, { formula: `SUM(${pL}${rowNum}:${sL}${rowNum})`, result: wkTot });
+        } else {
+          vals.push(null, null, null, null);
         }
       }
 
-      const gzCell = `${XLSX.utils.encode_col(totStartCol)}${rowNum}`;
-      wsPnl[gzCell] = {
-        t: 'n',
-        v: row.totalPrincipal,
-        f: `SUM(${prinCols.join(',')})`
-      };
+      const rPrinAmt = Number(row.principalAmt || 0);
+      const rTotCollAmt = Number(row.totalCollAmt || 0);
+      const rP = Number(row.totalPrincipal || 0);
+      const rI = Number(row.totalInterest || 0);
+      const rS = Number(row.totalSavings || 0);
+      const rTot = Number(row.totalCollected || 0);
+      const rDoc = Number(row.docCharge || 0);
 
-      const haCell = `${XLSX.utils.encode_col(totIntCol)}${rowNum}`;
-      wsPnl[haCell] = {
-        t: 'n',
-        v: row.totalInterest,
-        f: `SUM(${intCols.join(',')})`
-      };
+      sumPrinAmt += rPrinAmt;
+      sumTotCollAmt += rTotCollAmt;
+      sumRowP += rP;
+      sumRowI += rI;
+      sumRowS += rS;
+      sumRowTot += rTot;
+      sumDocChg += rDoc;
 
-      const hbCell = `${XLSX.utils.encode_col(totSavCol)}${rowNum}`;
-      wsPnl[hbCell] = {
-        t: 'n',
-        v: row.totalSavings,
-        f: `SUM(${savCols.join(',')})`
-      };
+      vals.push(
+        rPrinAmt,
+        rTotCollAmt,
+        prinCols.length > 0 ? { formula: `SUM(${prinCols.join(',')})`, result: rP } : rP,
+        intCols.length > 0 ? { formula: `SUM(${intCols.join(',')})`, result: rI } : rI,
+        savCols.length > 0 ? { formula: `SUM(${savCols.join(',')})`, result: rS } : rS,
+        totCols.length > 0 ? { formula: `SUM(${totCols.join(',')})`, result: rTot } : rTot,
+        rDoc,
+        formatExportLoanStatus(row.status),
+        1
+      );
 
-      const hcCell = `${XLSX.utils.encode_col(totRowCol)}${rowNum}`;
-      wsPnl[hcCell] = {
-        t: 'n',
-        v: row.totalCollected,
-        f: `SUM(${totCols.join(',')})`
-      };
+      const exRow = wsPnl.addRow(vals);
+      exRow.height = 19;
+      for (let c = 1; c <= countCol; c++) {
+        const cell = exRow.getCell(c);
+        cell.font = { size: 9.5, color: { argb: 'FF1C1917' } };
+        cell.border = thinBorder;
+        if (c >= 10 && c <= docChgCol) cell.numFmt = '₹#,##0';
+      }
     });
 
-    // Grand Total Row Formulas:
-    if (data.pnlRows.length > 0) {
-      for (let c = FIXED_COLS; c <= docChgCol; c++) {
-        const colLetter = XLSX.utils.encode_col(c);
-        const cellRef = `${colLetter}${totalRowNum}`;
-        const existingVal = wsPnl[cellRef]?.v || 0;
-        wsPnl[cellRef] = {
-          t: 'n',
-          v: typeof existingVal === 'number' ? existingVal : 0,
-          f: `SUM(${colLetter}3:${colLetter}${lastLoanRowNum})`
-        };
+    const lastLoanRowNum = filteredPnlRows.length + 2;
+    const totalRowNum = lastLoanRowNum + 1;
+
+    const totalVals: any[] = ['', '', '', '', 'TOTAL', `${filteredPnlRows.length} Loans`, '', '', ''];
+    for (let w = 1; w <= maxWeeks; w++) {
+      const sc1 = FIXED_COLS + 1 + (w - 1) * 4;
+      for (let o = 0; o < 4; o++) {
+        const colL = toExcelCol(sc1 + o);
+        const wField = o === 0 ? 'p' : o === 1 ? 'i' : o === 2 ? 's' : 'tot';
+        const wSum = filteredPnlRows.reduce((acc, r) => acc + Number(r.weeks?.[w]?.[wField] || 0), 0);
+        totalVals.push(
+          filteredPnlRows.length > 0
+            ? { formula: `SUM(${colL}3:${colL}${lastLoanRowNum})`, result: wSum }
+            : 0
+        );
       }
-
-      const countCellRef = `${XLSX.utils.encode_col(countCol)}${totalRowNum}`;
-      wsPnl[countCellRef] = {
-        t: 'n',
-        v: data.pnlRows.length,
-        f: `COUNT(${XLSX.utils.encode_col(docChgCol)}3:${XLSX.utils.encode_col(docChgCol)}${lastLoanRowNum})`
-      };
-
-      const docSumCell = `${XLSX.utils.encode_col(totSavCol)}${docRowNum}`;
-      wsPnl[docSumCell] = {
-        t: 'n',
-        v: data.summary.revenue.docCharges,
-        f: `+${XLSX.utils.encode_col(docChgCol)}${totalRowNum}`
-      };
-
-      const intSumCell = `${XLSX.utils.encode_col(totSavCol)}${intRowNum}`;
-      wsPnl[intSumCell] = {
-        t: 'n',
-        v: data.summary.revenue.interestEarned,
-        f: `+${XLSX.utils.encode_col(totIntCol)}${totalRowNum}`
-      };
-
-      const netSumCell = `${XLSX.utils.encode_col(totSavCol)}${netRevRowNum}`;
-      wsPnl[netSumCell] = {
-        t: 'n',
-        v: data.summary.revenue.totalRevenue,
-        f: `SUM(${XLSX.utils.encode_col(totSavCol)}${docRowNum}:${XLSX.utils.encode_col(totSavCol)}${intRowNum})`
-      };
     }
 
-    // Set Column Widths for Sheet 1
-    const pnlColWidths: any[] = [
-      { wch: 6 },  // S.NO
-      { wch: 10 }, // GROUP #
-      { wch: 24 }, // NAME
-      { wch: 22 }, // GROUP NAME
-      { wch: 12 }, // LOAN DATE
-      { wch: 14 }  // COLL DAY
+    const pushTotalFormula = (col1Based: number, resVal: number) => {
+      const colL = toExcelCol(col1Based);
+      totalVals.push(
+        filteredPnlRows.length > 0
+          ? { formula: `SUM(${colL}3:${colL}${lastLoanRowNum})`, result: resVal }
+          : 0
+      );
+    };
+    pushTotalFormula(prinAmtCol, sumPrinAmt);
+    pushTotalFormula(totCollAmtCol, sumTotCollAmt);
+    pushTotalFormula(totStartCol, sumRowP);
+    pushTotalFormula(totIntCol, sumRowI);
+    pushTotalFormula(totSavCol, sumRowS);
+    pushTotalFormula(totRowCol, sumRowTot);
+    pushTotalFormula(docChgCol, sumDocChg);
+    totalVals.push('');
+    totalVals.push(
+      filteredPnlRows.length > 0
+        ? { formula: `COUNT(${toExcelCol(docChgCol)}3:${toExcelCol(docChgCol)}${lastLoanRowNum})`, result: filteredPnlRows.length }
+        : 0
+    );
+
+    const totExRow = wsPnl.addRow(totalVals);
+    totExRow.height = 23;
+    for (let c = 1; c <= countCol; c++) {
+      const cell = totExRow.getCell(c);
+      cell.font = { bold: true, size: 10, color: { argb: 'FF251B14' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE68A' } };
+      cell.border = thinBorder;
+      if (c >= 10 && c <= docChgCol) cell.numFmt = '₹#,##0';
+    }
+
+    wsPnl.addRow([]);
+    wsPnl.addRow([]);
+
+    const docRowNum = totalRowNum + 3;
+    const intRowNum = totalRowNum + 4;
+    const docRow = wsPnl.getRow(docRowNum);
+    docRow.getCell(totCollAmtCol).value = 'DOCUMENT CHARGE';
+    docRow.getCell(totCollAmtCol).font = { bold: true, size: 10 };
+    docRow.getCell(totSavCol).value =
+      filteredPnlRows.length > 0
+        ? { formula: `+${toExcelCol(docChgCol)}${totalRowNum}`, result: sumDocChg }
+        : 0;
+    docRow.getCell(totSavCol).numFmt = '₹#,##0';
+    docRow.getCell(totSavCol).font = { bold: true, size: 10 };
+
+    const intRow = wsPnl.getRow(intRowNum);
+    intRow.getCell(totCollAmtCol).value = 'INTEREST';
+    intRow.getCell(totCollAmtCol).font = { bold: true, size: 10 };
+    intRow.getCell(totSavCol).value =
+      filteredPnlRows.length > 0
+        ? { formula: `+${toExcelCol(totIntCol)}${totalRowNum}`, result: sumRowI }
+        : 0;
+    intRow.getCell(totSavCol).numFmt = '₹#,##0';
+    intRow.getCell(totSavCol).font = { bold: true, size: 10 };
+
+    const netRevRow = wsPnl.getRow(totalRowNum + 5);
+    netRevRow.getCell(totCollAmtCol).value = 'INT & DOCUMENT CHARGE';
+    netRevRow.getCell(totCollAmtCol).font = { bold: true, size: 10, color: { argb: 'FF14532D' } };
+    netRevRow.getCell(totSavCol).value = {
+      formula: `SUM(${toExcelCol(totSavCol)}${docRowNum}:${toExcelCol(totSavCol)}${intRowNum})`,
+      result: sumDocChg + sumRowI
+    };
+    netRevRow.getCell(totSavCol).numFmt = '₹#,##0';
+    netRevRow.getCell(totSavCol).font = { bold: true, size: 10.5, color: { argb: 'FF14532D' } };
+
+    const colWidths: Array<{ width: number }> = [
+      { width: 7 },
+      { width: 16 },
+      { width: 14 },
+      { width: 10 },
+      { width: 24 },
+      { width: 24 },
+      { width: 18 },
+      { width: 13 },
+      { width: 13 }
     ];
     for (let w = 1; w <= maxWeeks; w++) {
-      pnlColWidths.push({ wch: 10 }, { wch: 10 }, { wch: 9 }, { wch: 10 });
+      colWidths.push({ width: 11 }, { width: 11 }, { width: 10 }, { width: 11 });
     }
-    pnlColWidths.push(
-      { wch: 14 }, // PRINCIPAL AMT
-      { wch: 14 }, // TOTAL COLL AMT
-      { wch: 12 }, // PRINCIPAL
-      { wch: 12 }, // INTEREST
-      { wch: 10 }, // SAVINGS
-      { wch: 12 }, // TOTAL
-      { wch: 16 }, // DOCUMENT CHARGE
-      { wch: 8 }   // COUNT
+    colWidths.push(
+      { width: 15 },
+      { width: 15 },
+      { width: 13 },
+      { width: 13 },
+      { width: 12 },
+      { width: 13 },
+      { width: 16 },
+      { width: 14 },
+      { width: 9 }
     );
-    wsPnl['!cols'] = pnlColWidths;
-
-    const sheetName = `${(data.branchName || 'PUNJAI PULIYAMPATTI').slice(0, 20)} P&L`;
-    XLSX.utils.book_append_sheet(wb, wsPnl, sheetName);
+    wsPnl.columns = colWidths;
 
     // -------------------------------------------------------------------------
     // SHEET 2: EXPENSES REGISTER
     // -------------------------------------------------------------------------
-    const expData: any[][] = [];
-    expData.push([`EXPENSES ${data.periodLabel} - ${data.branchName.toUpperCase()}`]);
-    expData.push(['S.NO', 'DATE', 'PARTICULARS', 'AMT', 'REMARKS']);
-
-    let totExp = 0;
-    data.expenseRows.forEach((e: any, idx: number) => {
-      expData.push([idx + 1, e.date, e.particulars, e.amount, e.remarks]);
-      totExp += e.amount;
-    });
-
-    expData.push([]);
-    const expTotalRowIdx = expData.length;
-    const expTotalRowNum = expTotalRowIdx + 1;
-    expData.push(['', '', 'TOTAL', totExp]);
-
-    const wsExp = XLSX.utils.aoa_to_sheet(expData);
-    wsExp['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }];
-
-    if (data.expenseRows.length > 0) {
-      const expTotCell = `D${expTotalRowNum}`;
-      wsExp[expTotCell] = {
-        t: 'n',
-        v: totExp,
-        f: `SUM(D3:D${data.expenseRows.length + 2})`
-      };
-    }
-
-    wsExp['!cols'] = [
-      { wch: 6 },
-      { wch: 12 },
-      { wch: 30 },
-      { wch: 14 },
-      { wch: 55 }
-    ];
-    XLSX.utils.book_append_sheet(wb, wsExp, 'Expenses');
+    appendPnlExpensesExcelSheet(wb, filteredExpRows, data.periodLabel, data.branchName);
 
     // -------------------------------------------------------------------------
     // SHEET 3: EXECUTIVE P&L FINANCIAL STATEMENT
     // -------------------------------------------------------------------------
-    const stmtData = [
+    const wsStmt = wb.addWorksheet('P&L Statement', { views: [{ showGridLines: true }] });
+    const activeFilterNote = [
+      filter.dayFilter && filter.dayFilter !== 'ALL' ? `Day: ${filter.dayFilter}` : '',
+      filter.search ? `Loan Search: ${filter.search}` : '',
+      filter.expenseCategory && filter.expenseCategory !== 'ALL' ? `Exp Cat: ${filter.expenseCategory}` : '',
+      filter.expenseSearch ? `Exp Search: ${filter.expenseSearch}` : ''
+    ]
+      .filter(Boolean)
+      .join(' | ') || 'None';
+
+    const revDoc = Number(data.summary?.revenue?.docCharges || 0);
+    const revInt = Number(data.summary?.revenue?.interestEarned || 0);
+    const revTot = Number(data.summary?.revenue?.totalRevenue || 0);
+    const expFuel = Number(data.summary?.expenses?.fuel || 0);
+    const expRent = Number(data.summary?.expenses?.rent || 0);
+    const expSal = Number(data.summary?.expenses?.salaries || 0);
+    const expGen = Number(data.summary?.expenses?.general || 0);
+    const expTot = Number(data.summary?.expenses?.totalExpenses || 0);
+    const netProfit = Number(data.summary?.netProfit || 0);
+    const badDebtLoss = Number(data.summary?.badDebtLoss || 0);
+    const netAfterBd = Number(data.summary?.netProfitAfterBadDebt ?? netProfit);
+
+    const stmtRows: any[][] = [
       ['VIGO MFI - PROFIT & LOSS FINANCIAL STATEMENT'],
       ['Branch Scope:', data.branchName, 'Reporting Period:', data.periodLabel],
-      ['Loans Disbursed in Period:', data.totals.disbursedInPeriodCount, 'Principal Disbursed (₹):', data.totals.totalPrinDisbursed],
+      ['Loans Disbursed in Period:', data.totals?.disbursedInPeriodCount || 0, 'Principal Disbursed (₹):', data.totals?.totalPrinDisbursed || 0],
+      ['Exported At (IST):', formatIstDateTime(new Date()), 'Active Filters:', activeFilterNote],
       [],
       ['OPERATING INFLOWS & REVENUE', 'AMOUNT (₹)'],
-      ['Documentation & Processing Fees (Upfront)', data.summary.revenue.docCharges],
-      ['Repayment Interest Realized', data.summary.revenue.interestEarned],
-      ['TOTAL OPERATING REVENUE', data.summary.revenue.totalRevenue],
+      ['Documentation & Processing Fees (Upfront)', revDoc],
+      ['Repayment Interest Realized', revInt],
+      ['TOTAL OPERATING REVENUE', { formula: 'SUM(B7:B8)', result: revTot }],
       [],
       ['OPERATING OUTFLOWS & EXPENDITURE', 'AMOUNT (₹)'],
-      ['Route Travel & Fuel Reimbursements', data.summary.expenses.fuel],
-      ['Branch Rent & Electricity Utilities', data.summary.expenses.rent],
-      ['Staff Salaries, Allowances & Field Incentives', data.summary.expenses.salaries],
-      ['Printing, Stationery & General Admin', data.summary.expenses.general],
-      ['TOTAL OPERATING EXPENDITURES', data.summary.expenses.totalExpenses],
+      ['Route Travel & Fuel Reimbursements', expFuel],
+      ['Branch Rent & Electricity Utilities', expRent],
+      ['Staff Salaries, Allowances & Field Incentives', expSal],
+      ['Printing, Stationery & General Admin', expGen],
+      ['TOTAL OPERATING EXPENDITURES', { formula: 'SUM(B12:B15)', result: expTot }],
       [],
       ['NET FINANCIAL PERFORMANCE', 'AMOUNT (₹) / %'],
-      ['NET OPERATING PROFIT / SURPLUS', data.summary.netProfit],
-      ['OPERATING PROFIT MARGIN', `${data.summary.profitMargin}%`],
-      ['BAD DEBT AT-RISK PRINCIPAL (' + (data.summary.badDebtCount || 0) + ' Loans)', data.summary.badDebtLoss || 0],
-      ['NET PROFIT AFTER BAD DEBT EXPOSURE', data.summary.netProfitAfterBadDebt ?? data.summary.netProfit]
+      ['NET OPERATING PROFIT / SURPLUS', { formula: 'B9-B16', result: netProfit }],
+      ['OPERATING PROFIT MARGIN', `${data.summary?.profitMargin || 0}%`],
+      [`BAD DEBTS AT-RISK PRINCIPAL (${data.summary?.badDebtCount || 0} Loans)`, badDebtLoss],
+      ['NET PROFIT AFTER BAD DEBTS EXPOSURE', { formula: 'B19-B21', result: netAfterBd }]
     ];
 
-    const wsStmt = XLSX.utils.aoa_to_sheet(stmtData);
-    wsStmt['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 3 } }];
+    stmtRows.forEach((r, idx) => {
+      const row = wsStmt.addRow(r);
+      const r1Idx = idx + 1;
+      if (r1Idx === 1) {
+        wsStmt.mergeCells(1, 1, 1, 4);
+        row.height = 26;
+        const c = row.getCell(1);
+        c.font = { bold: true, size: 12, color: { argb: 'FFFBBF24' } };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
+        c.alignment = { vertical: 'middle', horizontal: 'center' };
+      } else if ([6, 11, 18].includes(r1Idx)) {
+        row.height = 22;
+        for (let c = 1; c <= 2; c++) {
+          const cell = row.getCell(c);
+          cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF34271E' } };
+          cell.border = thinBorder;
+        }
+      } else if ([9, 16, 19, 22].includes(r1Idx)) {
+        row.height = 21;
+        for (let c = 1; c <= 2; c++) {
+          const cell = row.getCell(c);
+          cell.font = { bold: true, size: 10, color: { argb: 'FF251B14' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+          cell.border = thinBorder;
+          if (c === 2) cell.numFmt = '₹#,##0';
+        }
+      } else if (r.length >= 2) {
+        row.height = 19;
+        for (let c = 1; c <= Math.max(2, r.length); c++) {
+          const cell = row.getCell(c);
+          cell.font = { size: 10, bold: r1Idx <= 4 && c % 2 === 1 };
+          cell.border = thinBorder;
+          if ((r1Idx === 3 && c === 4) || (r1Idx > 5 && c === 2 && r1Idx !== 20)) {
+            cell.numFmt = '₹#,##0';
+          }
+        }
+      }
+    });
+    wsStmt.columns = [{ width: 46 }, { width: 24 }, { width: 24 }, { width: 24 }];
 
-    wsStmt['B8'] = { t: 'n', v: data.summary.revenue.totalRevenue, f: 'SUM(B6:B7)' };
-    wsStmt['B15'] = { t: 'n', v: data.summary.expenses.totalExpenses, f: 'SUM(B11:B14)' };
-    wsStmt['B18'] = { t: 'n', v: data.summary.netProfit, f: 'B8-B15' };
-    wsStmt['B19'] = { t: 's', v: `${data.summary.profitMargin}%` };
-    wsStmt['B21'] = { t: 'n', v: data.summary.netProfitAfterBadDebt ?? data.summary.netProfit, f: 'B18-B20' };
-
-    wsStmt['!cols'] = [{ wch: 44 }, { wch: 18 }, { wch: 24 }, { wch: 18 }];
-    XLSX.utils.book_append_sheet(wb, wsStmt, 'P&L Statement');
-
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 5b. Standalone Expenses Excel Export (Lightweight — queries Expenses only)
   public static async generateExpensesReport(filter: ReportFilter): Promise<Buffer> {
-    let branchName = 'All Branches (Consolidated)';
-    if (filter.branchId) {
-      const b = await withTenant('PP', () => Branch.findById(filter.branchId).select('name').lean());
-      if (b) branchName = b.name;
-    }
+    const branchName = await resolveReportBranchLabel(filter.branchId);
 
     let startDateObj: Date | null = null;
     let endDateObj: Date | null = null;
@@ -3227,44 +3994,14 @@ export class ReportService {
       filter.allowedBranchIds
     );
 
-    const wb = XLSX.utils.book_new();
-    const expData: any[][] = [];
-    expData.push([`EXPENSES ${periodLabel} - ${branchName.toUpperCase()}`]);
-    expData.push(['S.NO', 'DATE', 'PARTICULARS', 'AMT', 'REMARKS']);
-
-    let totExp = 0;
-    expenseRows.forEach((e, idx) => {
-      expData.push([idx + 1, e.date, e.particulars, e.amount, e.remarks]);
-      totExp += e.amount;
+    const filteredExpenses = filterPnlExpenseRows(expenseRows, {
+      ...filter,
+      expenseSearch: filter.expenseSearch || filter.search
     });
-
-    expData.push([]);
-    const expTotalRowIdx = expData.length;
-    const expTotalRowNum = expTotalRowIdx + 1;
-    expData.push(['', '', 'TOTAL', totExp]);
-
-    const wsExp = XLSX.utils.aoa_to_sheet(expData);
-    wsExp['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }];
-
-    if (expenseRows.length > 0) {
-      const expTotCell = `D${expTotalRowNum}`;
-      wsExp[expTotCell] = {
-        t: 'n',
-        v: totExp,
-        f: `SUM(D3:D${expenseRows.length + 2})`
-      };
-    }
-
-    wsExp['!cols'] = [
-      { wch: 6 },
-      { wch: 12 },
-      { wch: 30 },
-      { wch: 14 },
-      { wch: 55 }
-    ];
-    XLSX.utils.book_append_sheet(wb, wsExp, 'Expenses');
-
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    appendPnlExpensesExcelSheet(wb, filteredExpenses, periodLabel, branchName);
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // 6. Branch Wise Report Shared Compiler & Excel Export
@@ -3278,13 +4015,13 @@ export class ReportService {
       return true;
     });
     const branchStats: any[] = [];
-    const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+    const todayDateKey = getIstTodayDateKey();
 
     for (const b of branches) {
       await withTenant(String(b._id), async () => {
         const [loans, payments, rawExpenses, groups, ledger] = await Promise.all([
           Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } })
-            .select('_id status principal totalPaid outstandingTotal')
+            .select('_id status principal totalPaid outstandingTotal docCharges')
             .lean(),
           Payment.find({ branchId: b._id, isReversed: false })
             .select('amount paymentMethod')
@@ -3299,6 +4036,7 @@ export class ReportService {
 
         const activeLoans = loans.filter((l: any) => isActivePortfolioStatus(l.status));
         const disbursed = loans.reduce((sum: number, l: any) => sum + (l.principal || 0), 0);
+        const docChargesTotal = loans.reduce((sum: number, l: any) => sum + (l.docCharges || 0), 0);
         const payCollected = payments
           .filter((p: any) => String(p.paymentMethod || '').toUpperCase() !== 'DISCOUNT')
           .reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
@@ -3309,6 +4047,10 @@ export class ReportService {
         const overdueAmt = overdueLoans.reduce((sum: number, l: any) => sum + (l.outstandingTotal || 0), 0);
         const totalExp = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
         const liveCashBalance = ledger ? (ledger.closingBalance || 0) : (b.cashBalance || 0);
+        const caTotal = Array.isArray((b as any).currentAccounts)
+          ? (b as any).currentAccounts.reduce((s: number, ca: any) => s + Number(ca?.balance || 0), 0)
+          : 0;
+        const totalBankBalance = Number(b.bankBalance || 0) + caTotal;
 
         branchStats.push({
           branchId: b._id,
@@ -3317,7 +4059,8 @@ export class ReportService {
           address: b.address,
           phone: b.phone,
           cashBalance: liveCashBalance,
-          bankBalance: b.bankBalance || 0,
+          bankBalance: totalBankBalance,
+          docChargesTotal,
           groupsCount: groups,
           borrowersCount: activeLoans.length,
           disbursedAmount: disbursed,
@@ -3326,7 +4069,7 @@ export class ReportService {
           overdueAmount: overdueAmt,
           overduePercent: outstanding > 0 ? Math.round((overdueAmt / outstanding) * 100) : 0,
           expensesAmount: totalExp,
-          netBalance: collected - (disbursed + totalExp)
+          netBalance: (collected + docChargesTotal) - (disbursed + totalExp)
         });
       });
     }
@@ -3336,6 +4079,7 @@ export class ReportService {
       totalGroups: branchStats.reduce((sum, b) => sum + b.groupsCount, 0),
       totalBorrowers: branchStats.reduce((sum, b) => sum + b.borrowersCount, 0),
       totalDisbursed: branchStats.reduce((sum, b) => sum + b.disbursedAmount, 0),
+      totalDocCharges: branchStats.reduce((sum, b) => sum + (b.docChargesTotal || 0), 0),
       totalCollected: branchStats.reduce((sum, b) => sum + b.collectedAmount, 0),
       totalOutstanding: branchStats.reduce((sum, b) => sum + b.outstandingAmount, 0),
       totalOverdue: branchStats.reduce((sum, b) => sum + b.overdueAmount, 0),
@@ -3353,11 +4097,14 @@ export class ReportService {
     const rows: any[] = branchStats.map((b: any) => ({
       'Branch Code': b.code,
       'Branch Name': b.name,
+      'Phone': b.phone || '-',
+      'Address': b.address || '-',
       'Cash In Hand (₹)': b.cashBalance,
       'Bank Balance (₹)': b.bankBalance,
       'Active Groups': b.groupsCount,
       'Active Borrowers': b.borrowersCount,
       'Total Disbursed (₹)': b.disbursedAmount,
+      'Doc Charges (₹)': b.docChargesTotal || 0,
       'Total Collected (₹)': b.collectedAmount,
       'Total Outstanding (₹)': b.outstandingAmount,
       'Overdue Amount (₹)': b.overdueAmount,
@@ -3367,24 +4114,28 @@ export class ReportService {
     }));
 
     rows.push({
-      'Branch Code': 'CONSOLIDATED',
+      'Branch Code': 'TOTAL',
       'Branch Name': 'ALL BRANCHES CONSOLIDATED',
+      'Phone': '',
+      'Address': '',
       'Cash In Hand (₹)': consolidated.totalCashBalance,
       'Bank Balance (₹)': consolidated.totalBankBalance,
       'Active Groups': consolidated.totalGroups,
       'Active Borrowers': consolidated.totalBorrowers,
       'Total Disbursed (₹)': consolidated.totalDisbursed,
+      'Doc Charges (₹)': consolidated.totalDocCharges,
       'Total Collected (₹)': consolidated.totalCollected,
       'Total Outstanding (₹)': consolidated.totalOutstanding,
       'Overdue Amount (₹)': consolidated.totalOverdue,
       'Overdue %': consolidated.totalOutstanding > 0 ? `${Math.round((consolidated.totalOverdue / consolidated.totalOutstanding) * 100)}%` : '0%',
       'Operating Expenses (₹)': consolidated.totalExpenses,
-      'Net Operational Balance (₹)': consolidated.totalCollected - (consolidated.totalDisbursed + consolidated.totalExpenses)
+      'Net Operational Balance (₹)': (consolidated.totalCollected + consolidated.totalDocCharges) - (consolidated.totalDisbursed + consolidated.totalExpenses)
     });
 
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Branch Wise Performance');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'Branch Wise Performance', rows);
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   // Legacy Excel Export Helpers (Preserved for compatibility)
@@ -3393,44 +4144,109 @@ export class ReportService {
   }
 
   public static async generateLoanPortfolioReport(filter: ReportFilter): Promise<Buffer> {
+    const statusFilter = filter.status && filter.status !== 'ALL' ? String(filter.status) : '';
+    const staffCriteria = await resolveStaffCriteria(filter.staffId);
     const loans = await runScopedByTenant(
       filter.branchId,
       async (scopedBranchId) => {
         const query: any = {};
         if (scopedBranchId) query.branchId = scopedBranchId;
-        return Loan.find(query)
-          .populate('customerId', 'name phone area')
+        const raw = await Loan.find(query)
+          .populate('customerId', 'customerId name phone area')
           .populate('groupId', 'name collectionDay staffName')
+          .populate('assignedStaffId', 'name')
           .populate('branchId', 'name')
           .sort({ createdAt: -1 })
           .lean();
+        return raw.filter((l: any) => {
+          if (!matchesLoanCriteria(l, staffCriteria, statusFilter)) return false;
+          if (filter.collectionDay && filter.collectionDay !== 'ALL') {
+            if (String(l.groupId?.collectionDay || '').toUpperCase() !== String(filter.collectionDay).toUpperCase()) return false;
+          }
+          if (filter.search) {
+            const q = String(filter.search).trim().toLowerCase();
+            const match = [
+              l.loanNumber,
+              formatShortLoanNumber(l.loanNumber || ''),
+              l.customerId?.customerId,
+              l.customerId?.name,
+              l.customerId?.phone,
+              l.groupId?.name
+            ].some((v) => String(v || '').toLowerCase().includes(q));
+            if (!match) return false;
+          }
+          return true;
+        });
       },
       (pl, md) => sortDescByDate([...pl, ...md], 'disbursedDate'),
       filter.allowedBranchIds
     );
 
-    const rows = loans.map((l: any, idx: number) => ({
-      'S.No': idx + 1,
-      'Loan Number': l.loanNumber,
-      'Disbursed Date': formatUtcDmy(l.disbursedDate),
-      'Branch': l.branchId?.name || '',
-      'Group': l.groupId?.name || '',
-      'Collection Day': l.groupId?.collectionDay || '',
-      'Customer': l.customerId?.name || '',
-      'Area': l.customerId?.area || '',
-      'Principal (₹)': l.principal,
-      'Interest (₹)': l.interestAmount,
-      'Doc Charges (₹)': l.docCharges,
-      'Total Payable (₹)': l.totalPayable,
-      'Total Paid (₹)': l.totalPaid,
-      'Balance (₹)': l.outstandingTotal,
-      'Status': l.status
-    }));
+    const rows: Array<Record<string, any>> = loans.map((l: any, idx: number) => {
+      const isMon = String(l.repaymentFrequency || '').toUpperCase() === 'MONTHLY' || String(l.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+      const tenureNum = l.tenureWeeks || 0;
+      const tenureLabel = `${tenureNum} ${isMon ? (tenureNum === 1 ? 'Month' : 'Months') : (tenureNum === 1 ? 'Week' : 'Weeks')}`;
+      return {
+        'S.No': idx + 1,
+        'Loan Account': formatShortLoanNumber(l.loanNumber),
+        'Customer ID': l.customerId?.customerId || '',
+        'Customer': l.customerId?.name || '',
+        'Phone': l.customerId?.phone || '-',
+        'Area': l.customerId?.area || '',
+        'Branch': l.branchId?.name || '',
+        'Group': l.groupId?.name || '',
+        'Collection Day': l.groupId?.collectionDay || '',
+        'Assigned Staff': l.assignedStaffId?.name || l.assignedStaffName || l.groupId?.staffName || 'Staff',
+        'Cycle': l.cycle || 1,
+        'Product Type': l.productType || '',
+        'Tenure': tenureLabel,
+        'Disbursed Date': formatUtcDmy(l.disbursedDate),
+        'Closed Date': l.closedDate ? formatUtcDmy(l.closedDate) : '-',
+        'Principal (₹)': l.principal || 0,
+        'Interest (₹)': l.interestAmount || 0,
+        'Doc Charges (₹)': l.docCharges || 0,
+        'Savings (₹)': l.savingsAmount || 0,
+        'Savings Returned': l.savingsReturned === true ? 'Returned' : (l.savingsReturned === false ? 'Held' : '-'),
+        'Total Payable (₹)': l.totalPayable || 0,
+        'Total Paid (₹)': l.totalPaid || 0,
+        'Balance (₹)': l.outstandingTotal || 0,
+        'Status': formatExportLoanStatus(l.status)
+      };
+    });
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ 'Info': 'No loans found' }]);
-    XLSX.utils.book_append_sheet(wb, ws, 'Loan Portfolio');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    if (rows.length > 0) {
+      rows.push({
+        'S.No': '',
+        'Loan Account': 'TOTAL',
+        'Customer ID': `${rows.length} Loans`,
+        'Customer': '',
+        'Phone': '',
+        'Area': '',
+        'Branch': '',
+        'Group': '',
+        'Collection Day': '',
+        'Assigned Staff': '',
+        'Cycle': '',
+        'Product Type': '',
+        'Tenure': '',
+        'Disbursed Date': '',
+        'Closed Date': '',
+        'Principal (₹)': rows.reduce((s, r) => s + Number(r['Principal (₹)'] || 0), 0),
+        'Interest (₹)': rows.reduce((s, r) => s + Number(r['Interest (₹)'] || 0), 0),
+        'Doc Charges (₹)': rows.reduce((s, r) => s + Number(r['Doc Charges (₹)'] || 0), 0),
+        'Savings (₹)': rows.reduce((s, r) => s + Number(r['Savings (₹)'] || 0), 0),
+        'Savings Returned': '',
+        'Total Payable (₹)': rows.reduce((s, r) => s + Number(r['Total Payable (₹)'] || 0), 0),
+        'Total Paid (₹)': rows.reduce((s, r) => s + Number(r['Total Paid (₹)'] || 0), 0),
+        'Balance (₹)': rows.reduce((s, r) => s + Number(r['Balance (₹)'] || 0), 0),
+        'Status': ''
+      });
+    }
+
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'Loan Portfolio', rows.length > 0 ? rows : [{ 'Info': 'No loans found' }]);
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 
   public static async generatePendingReport(filter: ReportFilter): Promise<Buffer> {
@@ -3438,8 +4254,12 @@ export class ReportService {
   }
 
   public static async generateCashbookReport(filter: ReportFilter): Promise<Buffer> {
-    const startBounds = filter.startDate ? getUtcDayBounds(filter.startDate) : null;
-    const endBounds = filter.endDate ? getUtcDayBounds(filter.endDate) : null;
+    const startBounds = filter.startDate
+      ? getUtcDayBounds(filter.startDate)
+      : (filter.date ? getUtcDayBounds(filter.date) : null);
+    const endBounds = filter.endDate
+      ? getUtcDayBounds(filter.endDate)
+      : (filter.date ? getUtcDayBounds(filter.date) : null);
 
     const txs = await runScopedByTenant(
       filter.branchId,
@@ -3460,22 +4280,41 @@ export class ReportService {
       filter.allowedBranchIds
     );
 
-    const rows = txs.map((t: any, idx: number) => ({
+    const rows: Array<Record<string, any>> = txs.map((t: any, idx: number) => ({
       'S.No': idx + 1,
-      'Date': formatUtcDmy(t.transactionDate),
+      'Date': formatIstDmy(t.transactionDate) !== '-' ? formatIstDmy(t.transactionDate) : formatUtcDmy(t.transactionDate),
+      'Time (IST)': formatIstTime(t.createdAt || t.transactionDate),
       'Branch': t.branchId?.name || '',
       'Account': t.accountType,
       'Particulars / Category': t.category,
       'V.No': t.vNo || '',
       'Credit (₹)': t.type === 'CREDIT' ? t.amount : 0,
       'Debit (₹)': t.type === 'DEBIT' ? t.amount : 0,
-      'Running Balance (₹)': t.runningBalance,
+      'Running Balance (₹)': t.runningBalance ?? 0,
       'Description': t.description || ''
     }));
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ 'Info': 'No cashbook transactions found' }]);
-    XLSX.utils.book_append_sheet(wb, ws, 'Cashbook Ledger');
-    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    if (rows.length > 0) {
+      const totCr = txs.filter((t: any) => t.type === 'CREDIT').reduce((s: number, t: any) => s + Number(t.amount || 0), 0);
+      const totDr = txs.filter((t: any) => t.type === 'DEBIT').reduce((s: number, t: any) => s + Number(t.amount || 0), 0);
+      rows.push({
+        'S.No': '',
+        'Date': 'TOTAL',
+        'Time (IST)': `${rows.length} Txns`,
+        'Branch': '',
+        'Account': '',
+        'Particulars / Category': '',
+        'V.No': '',
+        'Credit (₹)': totCr,
+        'Debit (₹)': totDr,
+        'Running Balance (₹)': '',
+        'Description': `Net Movement: ₹${(totCr - totDr).toLocaleString('en-IN')}`
+      });
+    }
+
+    const wb = new ExcelJS.Workbook();
+    appendSimpleExcelSheet(wb, 'Cashbook Ledger', rows.length > 0 ? rows : [{ 'Info': 'No cashbook transactions found' }]);
+    const buf = await wb.xlsx.writeBuffer();
+    return Buffer.from(buf);
   }
 }

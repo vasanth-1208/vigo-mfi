@@ -74,20 +74,25 @@ router.get('/daily/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const { startDate, endDate, date } = req.query as { startDate?: string; endDate?: string; date?: string };
+    if (!isValidOptionalDateParam(date) || !isValidOptionalDateParam(startDate) || !isValidOptionalDateParam(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid date query parameter format' });
+      return;
+    }
     const buffer = await ReportService.generateDailyReport({
       branchId,
       allowedBranchIds,
-      date: req.query.date as string,
-      startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string,
+      date,
+      startDate,
+      endDate,
       staffId: req.query.staffId as string,
       status: req.query.status as string,
       mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    const filename = req.query.startDate && req.query.endDate
-      ? `report_${req.query.startDate}_to_${req.query.endDate}.xlsx`
-      : `daily_report_${req.query.date || Date.now()}.xlsx`;
+    const filename = startDate && endDate
+      ? `report_${startDate}_to_${endDate}.xlsx`
+      : `daily_report_${date || Date.now()}.xlsx`;
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);
   } catch (error: any) {
@@ -298,6 +303,7 @@ router.get('/pending-emi/export', async (req: Request, res: Response) => {
       collectionDay: req.query.collectionDay as string,
       staffId: req.query.staffId as string,
       status: req.query.status as string,
+      search: req.query.search as string,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string
     });
@@ -363,18 +369,30 @@ router.get('/profit-loss/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const startDate = req.query.startDate as string;
+    const endDate = req.query.endDate as string;
+    if (!isValidOptionalDateParam(startDate) || !isValidOptionalDateParam(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid startDate or endDate query parameter' });
+      return;
+    }
     const buffer = await ReportService.generateProfitLossReport({
       branchId,
       allowedBranchIds,
-      startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string,
+      startDate,
+      endDate,
       staffId: req.query.staffId as string,
       status: req.query.status as string,
-      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL',
+      dayFilter: req.query.dayFilter as string,
+      search: req.query.search as string,
+      expenseCategory: req.query.expenseCategory as string,
+      expenseSearch: req.query.expenseSearch as string,
+      sortBy: req.query.sortBy as string,
+      sortDir: req.query.sortDir as 'asc' | 'desc' | undefined
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    const filename = req.query.startDate && req.query.endDate
-      ? `profit_loss_${req.query.startDate}_to_${req.query.endDate}.xlsx`
+    const filename = startDate && endDate
+      ? `profit_loss_${startDate}_to_${endDate}.xlsx`
       : `profit_loss_${Date.now()}.xlsx`;
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);
@@ -387,16 +405,25 @@ router.get('/expenses/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
+    const startDate = req.query.startDate as string;
+    const endDate = req.query.endDate as string;
+    if (!isValidOptionalDateParam(startDate) || !isValidOptionalDateParam(endDate)) {
+      res.status(400).json({ success: false, message: 'Invalid startDate or endDate query parameter' });
+      return;
+    }
     const buffer = await ReportService.generateExpensesReport({
       branchId,
       allowedBranchIds,
-      startDate: req.query.startDate as string,
-      endDate: req.query.endDate as string,
-      staffId: req.query.staffId as string
+      startDate,
+      endDate,
+      staffId: req.query.staffId as string,
+      expenseCategory: req.query.expenseCategory as string,
+      expenseSearch: req.query.expenseSearch as string,
+      search: req.query.search as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    const filename = req.query.startDate && req.query.endDate
-      ? `expenses_${req.query.startDate}_to_${req.query.endDate}.xlsx`
+    const filename = startDate && endDate
+      ? `expenses_${startDate}_to_${endDate}.xlsx`
       : `expenses_${Date.now()}.xlsx`;
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buffer);
@@ -443,8 +470,12 @@ router.get('/collections/export', async (req: Request, res: Response) => {
     const buffer = await ReportService.generateCollectionReport({
       branchId,
       allowedBranchIds,
+      date: req.query.date as string,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string,
+      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL',
       collectionDay: req.query.collectionDay as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -459,7 +490,14 @@ router.get('/portfolio/export', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
-    const buffer = await ReportService.generateLoanPortfolioReport({ branchId, allowedBranchIds });
+    const buffer = await ReportService.generateLoanPortfolioReport({
+      branchId,
+      allowedBranchIds,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string,
+      collectionDay: req.query.collectionDay as string,
+      search: req.query.search as string
+    });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=loan_portfolio_${Date.now()}.xlsx`);
     res.send(buffer);
@@ -475,7 +513,12 @@ router.get('/pending/export', async (req: Request, res: Response) => {
     const buffer = await ReportService.generatePendingReport({
       branchId,
       allowedBranchIds,
-      collectionDay: req.query.collectionDay as string
+      collectionDay: req.query.collectionDay as string,
+      staffId: req.query.staffId as string,
+      status: req.query.status as string,
+      search: req.query.search as string,
+      startDate: req.query.startDate as string,
+      endDate: req.query.endDate as string
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename=pending_report_${Date.now()}.xlsx`);
@@ -492,6 +535,7 @@ router.get('/cashbook/export', async (req: Request, res: Response) => {
     const buffer = await ReportService.generateCashbookReport({
       branchId,
       allowedBranchIds,
+      date: req.query.date as string,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string
     });

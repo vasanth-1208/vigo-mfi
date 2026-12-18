@@ -226,6 +226,78 @@ router.post('/', async (req: Request, res: Response) => {
   }
 });
 
+// Manager / Admin Approve ALL pending KM trips for a given staff member (skips pending deletion requests)
+router.post('/approve-staff', async (req: Request, res: Response) => {
+  try {
+    if (!isManagerOrAdminRole(req.user?.role)) {
+      res.status(403).json({ success: false, message: 'Only Branch Manager or Admin can approve KM trips' });
+      return;
+    }
+    const { branchId: reqBranchId, staffId, date } = req.body;
+    const branchId = (reqBranchId && reqBranchId !== 'ALL' ? String(reqBranchId) : '') || getRequestTargetBranchId(req) || '';
+    if (!branchId) {
+      res.status(400).json({ success: false, message: 'Select a specific branch before bulk-approving staff KM trips' });
+      return;
+    }
+    if (!staffId || !mongoose.Types.ObjectId.isValid(String(staffId))) {
+      res.status(400).json({ success: false, message: 'Valid staffId is required' });
+      return;
+    }
+    if (!assertBranchActionPermission(req, res, 'km-tracker', 'EDIT', branchId)) return;
+
+    const filter: any = { branchId, staffId, status: 'PENDING', deletionRequested: { $ne: true } };
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+      filter.dateKey = String(date);
+    }
+
+    const { approvedCount, skippedDeletionCount, totalKmApproved } = await withTenant(branchId, async () => {
+      const pendingDocs = await KmLog.find(filter);
+      const delFilter: any = { branchId, staffId, status: 'PENDING', deletionRequested: true };
+      if (filter.dateKey) delFilter.dateKey = filter.dateKey;
+      const skipped = await KmLog.countDocuments(delFilter);
+
+      let sumKm = 0;
+      const now = new Date();
+      for (const doc of pendingDocs) {
+        doc.status = 'APPROVED';
+        doc.approvedById = req.user?.id && mongoose.Types.ObjectId.isValid(req.user.id)
+          ? new mongoose.Types.ObjectId(req.user.id)
+          : undefined;
+        doc.approvedByName = req.user?.name || 'Manager';
+        doc.approvedAt = now;
+        doc.rejectionReason = '';
+        await doc.save();
+        sumKm += Number(doc.totalKm || 0);
+      }
+      return {
+        approvedCount: pendingDocs.length,
+        skippedDeletionCount: skipped,
+        totalKmApproved: Math.round(sumKm * 100) / 100
+      };
+    });
+
+    if (approvedCount === 0) {
+      res.status(400).json({
+        success: false,
+        message: skippedDeletionCount > 0
+          ? `${skippedDeletionCount} pending trip(s) have active deletion requests and were skipped.`
+          : 'No pending KM trips found for this staff member.'
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      approvedCount,
+      skippedDeletionCount,
+      totalKmApproved,
+      message: `Approved ${approvedCount} trip(s) (${totalKmApproved} km)${skippedDeletionCount > 0 ? ` • Skipped ${skippedDeletionCount} delete-requested` : ''}`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Manager / Admin Approve or Reject a single KM trip
 router.post('/:id/review', async (req: Request, res: Response) => {
   try {

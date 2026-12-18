@@ -9,11 +9,13 @@ import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { CashTransaction } from '../models/CashTransaction';
+import { User } from '../models/User';
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, getCachedActiveBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
 import { parseExcelDate } from '../utils/dateUtils';
 import { calculateInstallmentDueDate } from '../services/loanCalculator';
 import { getNextReceiptNumber } from '../services/receiptService';
@@ -22,7 +24,13 @@ import { invalidateDashboardCache } from './dashboardRoutes';
 import { hardDeleteAndRevertPayment } from './collectionRoutes';
 import { adjustBranchCurrentAccountBalance, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { ACTIVE_PORTFOLIO_STATUSES, resolveOverdueLoanStatus } from '../utils/loanStatus';
-import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { buildLoanNumberSearchRegex, formatShortLoanNumber } from '../utils/loanNumberSearch';
+import {
+  CUSTOMER_MERGE_FIELDS,
+  ACTIVE_MERGE_GROUP_STATUSES,
+  resequenceMergedCustomerLoans,
+  executeCustomerMerge
+} from '../services/customerMergeService';
 
 const router = Router();
 
@@ -179,17 +187,34 @@ router.get('/customers', async (req: Request, res: Response) => {
     const targetBranchId = resolveScopedBranchId(req, branchId, 'master-data');
     const baseQuery: any = {};
 
-    if (area && area !== 'ALL') baseQuery.area = area;
+    if (area && area !== 'ALL' && String(area).trim()) {
+      const escapedArea = String(area).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      baseQuery.area = new RegExp(escapedArea, 'i');
+    }
     if (status) baseQuery.status = status;
 
-    if (search) {
-      const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      baseQuery.$or = [
+    if (search && String(search).trim()) {
+      const trimmed = String(search).trim();
+      const searchRegex = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const digitsOnly = trimmed.replace(/\D/g, '');
+      const orClauses: any[] = [
         { name: searchRegex },
         { phone: searchRegex },
         { customerId: searchRegex },
-        { area: searchRegex }
+        { area: searchRegex },
+        { address: searchRegex },
+        { spouseName: searchRegex },
+        { nomineeName: searchRegex },
+        { nomineePhone: searchRegex },
+        { smartCardNumber: searchRegex },
+        { aadharNumber: searchRegex },
+        { voterIdNumber: searchRegex },
+        { panNumber: searchRegex }
       ];
+      if (digitsOnly.length >= 4) {
+        orClauses.push({ aadharNumber: new RegExp(digitsOnly.split('').join('[-\\s]*'), 'i') });
+      }
+      baseQuery.$or = orClauses;
     }
 
     const p = Math.max(1, parseInt(String(page)) || 1);
@@ -277,10 +302,36 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', customer.branchId)) return;
 
     const updatableFields = [
-      'name', 'phone', 'spouseName', 'nomineeName', 'nomineeRelationship',
+      'name', 'phone', 'guardianRelation', 'spouseName', 'nomineeName', 'nomineeRelationship',
       'nomineePhone', 'address', 'area', 'smartCardNumber', 'aadharNumber',
       'voterIdNumber', 'panNumber', 'status', 'activeGroupId', 'notes'
     ];
+
+    if (req.body.phone !== undefined) {
+      const phoneCheck = validatePhone10(req.body.phone, {
+        fieldLabel: 'Customer Phone',
+        existingValue: customer.phone
+      });
+      if (!phoneCheck.ok) {
+        res.status(400).json({ success: false, message: phoneCheck.message });
+        return;
+      }
+      req.body.phone = phoneCheck.value;
+    }
+    if (req.body.nomineePhone !== undefined) {
+      const nomCheck = validatePhone10(req.body.nomineePhone, {
+        fieldLabel: 'Nominee Phone',
+        existingValue: customer.nomineePhone
+      });
+      if (!nomCheck.ok) {
+        res.status(400).json({ success: false, message: nomCheck.message });
+        return;
+      }
+      req.body.nomineePhone = nomCheck.value;
+    }
+    if (req.body.guardianRelation !== undefined) {
+      req.body.guardianRelation = normalizeGuardianRelation(req.body.guardianRelation);
+    }
 
     const updatedCustomer = await withTenant(located.tenant, async () => {
       for (const f of updatableFields) {
@@ -290,10 +341,12 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
       }
       await customer.save();
 
-      if (req.body.name !== undefined || req.body.phone !== undefined) {
+      if (req.body.name !== undefined || req.body.phone !== undefined || req.body.spouseName !== undefined || req.body.guardianRelation !== undefined) {
         const loanUpdates: any = {};
         if (req.body.name !== undefined) loanUpdates.customerName = customer.name;
         if (req.body.phone !== undefined) loanUpdates.customerPhone = customer.phone;
+        if (req.body.spouseName !== undefined) loanUpdates.spouseName = customer.spouseName;
+        if (req.body.guardianRelation !== undefined) loanUpdates.guardianRelation = customer.guardianRelation || '';
         if (Object.keys(loanUpdates).length > 0) {
           await Loan.updateMany({ customerId: customer._id }, { $set: loanUpdates });
         }
@@ -312,168 +365,21 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
   }
 });
 
-const CUSTOMER_MERGE_FIELDS = [
-  'phone',
-  'spouseName',
-  'nomineeName',
-  'nomineeRelationship',
-  'nomineePhone',
-  'address',
-  'area',
-  'aadharNumber',
-  'smartCardNumber',
-  'voterIdNumber',
-  'panNumber'
-] as const;
-
-const ACTIVE_MERGE_GROUP_STATUSES = new Set(['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT']);
-
-async function resequenceMergedCustomerLoans(customerId: any, fallbackGroupId: any) {
-  const allLoans = await Loan.find({ customerId });
-  allLoans.sort((a: any, b: any) => {
-    const tA = new Date(a.disbursedDate || a.loanDate || a.createdAt || 0).getTime();
-    const tB = new Date(b.disbursedDate || b.loanDate || b.createdAt || 0).getTime();
-    if (tA !== tB) return tA - tB;
-    const cA = new Date(a.createdAt || 0).getTime();
-    const cB = new Date(b.createdAt || 0).getTime();
-    if (cA !== cB) return cA - cB;
-    return String(a.loanNumber || '').localeCompare(String(b.loanNumber || ''), undefined, { numeric: true });
-  });
-
-  let activeGrp = fallbackGroupId;
-  for (let i = 0; i < allLoans.length; i++) {
-    const ln: any = allLoans[i];
-    const nextCycle = i + 1;
-    if (ln.cycle !== nextCycle || ln.cycleNumber !== nextCycle) {
-      ln.cycle = nextCycle;
-      ln.cycleNumber = nextCycle;
-      await ln.save();
-    }
-    if (ACTIVE_MERGE_GROUP_STATUSES.has(ln.status)) {
-      activeGrp = ln.groupId;
-    }
-  }
-  return activeGrp;
-}
-
-// Merge 2 specific customer profiles (Requires DELETE permission - deletes source customer)
-router.post('/customers/merge', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
-  try {
-    const { sourceCustomerId, targetCustomerId } = req.body;
-    if (!sourceCustomerId || !targetCustomerId) {
-      res.status(400).json({ success: false, message: 'Source and Target Customer IDs are required' });
-      return;
-    }
-
-    if (String(sourceCustomerId) === String(targetCustomerId)) {
-      res.status(400).json({ success: false, message: 'Source and target customers cannot be the same' });
-      return;
-    }
-
-    const locatedSource = await findTenantForId<any>(() => Customer.findById(sourceCustomerId));
-    const locatedTarget = await findTenantForId<any>(() => Customer.findById(targetCustomerId));
-
-    if (!locatedSource?.doc || !locatedTarget?.doc) {
-      res.status(404).json({ success: false, message: 'Source or Target customer not found' });
-      return;
-    }
-    if (locatedSource.tenant !== locatedTarget.tenant || String(locatedSource.doc.branchId) !== String(locatedTarget.doc.branchId)) {
-      res.status(400).json({ success: false, message: 'Cannot merge customers across different branches' });
-      return;
-    }
-
-    const source: any = locatedSource.doc;
-    const target: any = locatedTarget.doc;
-    if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', source.branchId) || !assertBranchActionPermission(req, res, 'master-data', 'DELETE', target.branchId)) return;
-
-    await withTenant(locatedTarget.tenant, async () => {
-      for (const f of CUSTOMER_MERGE_FIELDS) {
-        if (!target[f] && source[f]) {
-          target[f] = source[f];
-        }
-      }
-      if (source.notes) {
-        if (!target.notes) {
-          target.notes = source.notes;
-        } else if (!String(target.notes).includes(String(source.notes))) {
-          target.notes = `${target.notes}\n[Merged ${source.customerId}]: ${source.notes}`;
-        }
-      }
-      if (source.noReloan && !target.noReloan) {
-        target.noReloan = true;
-        target.noReloanReason = source.noReloanReason || target.noReloanReason || '';
-        target.noReloanBy = source.noReloanBy || target.noReloanBy || null;
-        target.noReloanByName = source.noReloanByName || target.noReloanByName || '';
-        target.noReloanAt = source.noReloanAt || target.noReloanAt || null;
-      }
-
-      const loanSnapshotUpdate: any = { customerId: target._id, customerName: target.name };
-      if (target.phone) loanSnapshotUpdate.customerPhone = target.phone;
-      if (target.area) loanSnapshotUpdate.area = target.area;
-      if (target.nomineeName) loanSnapshotUpdate.nomineeName = target.nomineeName;
-      if (target.nomineePhone) loanSnapshotUpdate.nomineePhone = target.nomineePhone;
-      if (target.nomineeRelationship) loanSnapshotUpdate.nomineeRelationship = target.nomineeRelationship;
-      if (target.spouseName) loanSnapshotUpdate.spouseName = target.spouseName;
-
-      // Cascade re-pointing across Loans, Installments, Payments, FollowUps, Deletion Requests, and Group heads
-      await Promise.all([
-        Loan.updateMany({ customerId: source._id }, { $set: loanSnapshotUpdate }),
-        Installment.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
-        Payment.updateMany({ customerId: source._id }, { $set: { customerId: target._id } }),
-        FollowUp.updateMany({ customerId: source._id }, { $set: loanSnapshotUpdate }),
-        CollectionDeletionRequest.updateMany(
-          { customerId: source._id },
-          { $set: { customerId: target._id, customerName: target.name, customerPhone: target.phone || '' } }
-        ),
-        Group.updateMany({ headCustomerId: source._id }, { $set: { headCustomerId: target._id, headName: target.name, headPhone: target.phone || '' } })
-      ]);
-
-      // Re-sequence cycle numbers chronologically on target
-      const activeGrp = await resequenceMergedCustomerLoans(target._id, target.activeGroupId);
-
-      if (activeGrp) target.activeGroupId = activeGrp;
-      await target.save();
-
-      await Customer.findByIdAndDelete(source._id);
-
-      const affectedGroupIds = Array.from(
-        new Set(
-          [source.activeGroupId, target.activeGroupId, activeGrp]
-            .filter(Boolean)
-            .map((gid: any) => String(gid))
-        )
-      );
-      for (const gid of affectedGroupIds) {
-        const activeCount = await Loan.countDocuments({
-          groupId: gid,
-          status: { $in: Array.from(ACTIVE_MERGE_GROUP_STATUSES) }
-        });
-        await Group.findByIdAndUpdate(gid, { totalMembers: activeCount });
-      }
-    });
-
-    await invalidateDashboardCache(target.branchId);
-
-    res.json({
-      success: true,
-      message: `Successfully merged customer ${source.name} (${source.customerId}) into ${target.name} (${target.customerId}). All loans consolidated.`,
-      targetCustomer: target
-    });
-  } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
-  }
+// Merge 2 specific customer profiles (Requires EDIT permission - delegates to shared service)
+router.post('/customers/merge', requirePagePermission('master-data', 'EDIT'), async (req: Request, res: Response) => {
+  await executeCustomerMerge(req, res, 'master-data');
 });
 
-// Auto-deduplicate all customers (Requires DELETE permission - deletes duplicate customer profiles)
-router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
+// Auto-deduplicate all customers (Requires EDIT permission - consolidates duplicate customer profiles)
+router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const targetDedupBranch = resolveScopedBranchId(req, req.body?.branchId, 'master-data');
-    if (targetDedupBranch && !assertBranchActionPermission(req, res, 'master-data', 'DELETE', targetDedupBranch)) return;
+    if (targetDedupBranch && !assertBranchActionPermission(req, res, 'master-data', 'EDIT', targetDedupBranch)) return;
 
     const allBranches = await getCachedActiveBranches();
     const branchesToRun = targetDedupBranch
       ? allBranches.filter((b: any) => String(b._id) === String(targetDedupBranch))
-      : allBranches.filter((b: any) => hasMinPermission(getUserPagePermission(req.user, 'master-data', String(b._id)), 'DELETE'));
+      : allBranches.filter((b: any) => hasMinPermission(getUserPagePermission(req.user, 'master-data', String(b._id)), 'EDIT'));
 
     let mergedCount = 0;
     let remappedLoans = 0;
@@ -590,14 +496,23 @@ router.get('/loans', async (req: Request, res: Response) => {
     if (status && status !== 'ALL') baseQuery.status = status;
     if (routeDay && routeDay !== 'ALL') baseQuery.collectionDay = routeDay;
 
-    if (search) {
-      const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
+    if (search && String(search).trim()) {
+      const sTrim = String(search).trim();
+      const searchRegex = new RegExp(sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const loanSearchRegex = buildLoanNumberSearchRegex(sTrim);
+      const numericPart = /^\d+$/.test(sTrim) ? Number(sTrim) : null;
       baseQuery.$or = [
         { loanNumber: loanSearchRegex },
         { customerName: searchRegex },
         { customerPhone: searchRegex },
-        { area: searchRegex }
+        { groupName: searchRegex },
+        { groupNo: searchRegex },
+        { assignedStaffName: searchRegex },
+        { nomineeName: searchRegex },
+        { nomineePhone: searchRegex },
+        { spouseName: searchRegex },
+        { area: searchRegex },
+        ...(numericPart !== null ? [{ principal: numericPart }] : [])
       ];
     }
 
@@ -844,8 +759,8 @@ router.get('/payments', async (req: Request, res: Response) => {
 
     if (startDate || endDate) {
       baseQuery.paymentDate = {};
-      if (startDate) baseQuery.paymentDate.$gte = new Date(`${String(startDate)}T00:00:00.000Z`);
-      if (endDate) baseQuery.paymentDate.$lte = new Date(`${String(endDate)}T23:59:59.999Z`);
+      if (startDate) baseQuery.paymentDate.$gte = new Date(`${String(startDate)}T00:00:00.000+05:30`);
+      if (endDate) baseQuery.paymentDate.$lte = new Date(`${String(endDate)}T23:59:59.999+05:30`);
     }
 
     const p = Math.max(1, parseInt(String(page)) || 1);
@@ -864,23 +779,37 @@ router.get('/payments', async (req: Request, res: Response) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
 
-      if (search) {
-        const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-        const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
+      if (search && String(search).trim()) {
+        const sTrim = String(search).trim();
+        const searchRegex = new RegExp(sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const loanSearchRegex = buildLoanNumberSearchRegex(sTrim);
         const branchFilter = branch._id ? { branchId: branch._id } : {};
-        const [matchedCusts, matchedLoans, matchedGroups] = await Promise.all([
-          Customer.find({ ...branchFilter, $or: [{ name: searchRegex }, { phone: searchRegex }] }).select('_id').lean(),
+        const groupCodeMatch = sTrim.replace(/^[#gGrRpP-]+/, '');
+        const numericGroupCode = /^\d+$/.test(groupCodeMatch) ? parseInt(groupCodeMatch, 10) : null;
+        const [matchedCusts, matchedLoans, matchedGroups, matchedCollectors] = await Promise.all([
+          Customer.find({ ...branchFilter, $or: [{ name: searchRegex }, { phone: searchRegex }, { customerId: searchRegex }] }).select('_id').lean(),
           Loan.find({ ...branchFilter, loanNumber: loanSearchRegex }).select('_id').lean(),
-          Group.find({ ...branchFilter, name: searchRegex }).select('_id').lean()
+          Group.find({
+            ...branchFilter,
+            $or: [
+              { name: searchRegex },
+              ...(numericGroupCode !== null ? [{ groupCode: numericGroupCode }] : [])
+            ]
+          }).select('_id').lean(),
+          withTenant('PP', () => User.find({ name: searchRegex }).select('_id').lean())
         ]);
 
+        const amtNum = /^\d+(\.\d+)?$/.test(sTrim) ? Number(sTrim) : null;
         query.$or = [
           { receiptNumber: searchRegex },
           { referenceNo: searchRegex },
           { remarks: searchRegex },
+          { collectorName: searchRegex },
           { customerId: { $in: matchedCusts.map(c => c._id) } },
           { loanId: { $in: matchedLoans.map(ln => ln._id) } },
-          { groupId: { $in: matchedGroups.map(g => g._id) } }
+          { groupId: { $in: matchedGroups.map(g => g._id) } },
+          ...(matchedCollectors.length > 0 ? [{ collectorId: { $in: matchedCollectors.map(u => u._id) } }] : []),
+          ...(amtNum !== null ? [{ amount: amtNum }] : [])
         ];
       }
 
@@ -944,7 +873,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
     const oldCaId = (payment as any).currentAccountId ? String((payment as any).currentAccountId) : '';
     const oldReceiptNumber = payment.receiptNumber;
     const oldPaymentDate = payment.paymentDate;
-    const { receiptNumber, paymentDate, amount, paymentMethod, currentAccountId, remarks, referenceNo } = req.body;
+    const { receiptNumber, paymentDate, amount, paymentMethod, currentAccountId, directToOfficeCa, remarks, referenceNo } = req.body;
     const targetMethod = paymentMethod || oldMethod;
     const nextCaId = currentAccountId !== undefined ? (currentAccountId ? String(currentAccountId) : '') : oldCaId;
     const nextRef = referenceNo !== undefined ? String(referenceNo) : String(payment.referenceNo || '');
@@ -1002,6 +931,11 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
         (payment as any).currentAccountId = currentAccountId || null;
       } else if (paymentMethod && paymentMethod !== 'BANK_TRANSFER') {
         (payment as any).currentAccountId = null;
+      }
+      if ((payment.paymentMethod || targetMethod) !== 'BANK_TRANSFER') {
+        (payment as any).directToOfficeCa = false;
+      } else if (directToOfficeCa !== undefined) {
+        (payment as any).directToOfficeCa = Boolean(directToOfficeCa);
       }
       if (remarks !== undefined) {
         payment.remarks = remarks;
@@ -1227,26 +1161,54 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
     const { search, type, accountType, relatedEntityType, branchId, startDate, endDate, page = 1, limit = 50, sortBy = 'date_desc' } = req.query;
     const targetBranchId = resolveScopedBranchId(req, branchId, 'master-data');
     const baseQuery: any = {};
+    const andClauses: any[] = [];
 
-    if (type && type !== 'ALL') baseQuery.type = type;
-    if (accountType && accountType !== 'ALL') baseQuery.accountType = accountType;
-    if (relatedEntityType && relatedEntityType !== 'ALL') baseQuery.relatedEntityType = relatedEntityType;
+    if (type && type !== 'ALL') {
+      baseQuery.type = type;
+    }
+    if (accountType && accountType !== 'ALL') {
+      baseQuery.accountType = accountType;
+    }
+    if (relatedEntityType && relatedEntityType !== 'ALL') {
+      const catFilter = String(relatedEntityType).trim().toUpperCase();
+      if (catFilter === 'DISBURSEMENT' || catFilter === 'LOAN_DISBURSEMENT') {
+        baseQuery.relatedEntityType = 'LOAN_DISBURSEMENT';
+      } else if (catFilter === 'TRANSFER' || catFilter === 'BRANCH_TRANSFER') {
+        baseQuery.relatedEntityType = 'BRANCH_TRANSFER';
+      } else if (catFilter === 'PARTNER_CONTRIBUTION') {
+        andClauses.push({ relatedEntityType: 'ADJUSTMENT', type: 'CREDIT' });
+      } else if (catFilter === 'PARTNER_DRAWING') {
+        andClauses.push({ relatedEntityType: 'ADJUSTMENT', type: 'DEBIT' });
+      } else if (catFilter === 'OTHER' || catFilter === 'ADJUSTMENT') {
+        baseQuery.relatedEntityType = 'ADJUSTMENT';
+      } else {
+        baseQuery.relatedEntityType = catFilter;
+      }
+    }
 
     if (startDate || endDate) {
       baseQuery.transactionDate = {};
-      if (startDate) baseQuery.transactionDate.$gte = new Date(`${String(startDate)}T00:00:00.000Z`);
-      if (endDate) baseQuery.transactionDate.$lte = new Date(`${String(endDate)}T23:59:59.999Z`);
+      if (startDate) baseQuery.transactionDate.$gte = new Date(`${String(startDate)}T00:00:00.000+05:30`);
+      if (endDate) baseQuery.transactionDate.$lte = new Date(`${String(endDate)}T23:59:59.999+05:30`);
     }
 
-    if (search) {
-      const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
-      baseQuery.$or = [
-        { vNo: loanSearchRegex },
-        { category: searchRegex },
-        { description: loanSearchRegex },
-        { relatedEntityType: searchRegex }
-      ];
+    if (search && String(search).trim()) {
+      const sTrim = String(search).trim();
+      const searchRegex = new RegExp(sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const loanSearchRegex = buildLoanNumberSearchRegex(sTrim);
+      const amtNum = /^\d+(\.\d+)?$/.test(sTrim) ? Number(sTrim) : null;
+      andClauses.push({
+        $or: [
+          { vNo: loanSearchRegex },
+          { category: searchRegex },
+          { description: loanSearchRegex },
+          { relatedEntityType: searchRegex },
+          ...(amtNum !== null ? [{ amount: amtNum }] : [])
+        ]
+      });
+    }
+    if (andClauses.length > 0) {
+      baseQuery.$and = andClauses;
     }
 
     const p = Math.max(1, parseInt(String(page)) || 1);
@@ -1804,22 +1766,17 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
       for (let i = 0; i < installments.length; i++) {
         let newDate: Date;
         if (monthly) {
-          if (i === 0) {
-            newDate = new Date(anchorDate);
-          } else {
-            // Re-anchor monthly sequence cleanly starting from anchorDate
-            const baseStart = new Date(Date.UTC(anchorDate.getUTCFullYear(), anchorDate.getUTCMonth() - 1, 1, 12, 0, 0));
-            newDate = calculateInstallmentDueDate(
-              baseStart,
-              i,
-              'MONTHLY',
-              effDay,
-              loan.monthlyScheduleType || loan.groupId?.monthlyScheduleType || 'DATE_OF_MONTH',
-              loan.monthlyDayOfMonth || loan.groupId?.monthlyDayOfMonth || anchorDate.getUTCDate(),
-              loan.monthlyWeekOrdinal || loan.groupId?.monthlyWeekOrdinal,
-              loan.monthlyWeekday || loan.groupId?.monthlyWeekday
-            );
-          }
+          newDate = calculateInstallmentDueDate(
+            anchorDate,
+            i,
+            'MONTHLY',
+            effDay,
+            loan.monthlyScheduleType || loan.groupId?.monthlyScheduleType || 'DATE_OF_MONTH',
+            loan.monthlyDayOfMonth || loan.groupId?.monthlyDayOfMonth || anchorDate.getUTCDate(),
+            loan.monthlyWeekOrdinal || loan.groupId?.monthlyWeekOrdinal,
+            loan.monthlyWeekday || loan.groupId?.monthlyWeekday,
+            anchorDate
+          );
         } else {
           newDate = new Date(anchorDate.getTime() + i * 7 * 86400 * 1000);
         }
@@ -1855,14 +1812,20 @@ router.get('/groups', async (req: Request, res: Response) => {
 
     if (collectionDay && collectionDay !== 'ALL') baseQuery.collectionDay = collectionDay;
 
-    if (search) {
-      const searchRegex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    if (search && String(search).trim()) {
+      const sTrim = String(search).trim();
+      const searchRegex = new RegExp(sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const codeDigits = sTrim.replace(/^[#gGrRpP-]+/, '');
       baseQuery.$or = [
         { name: searchRegex },
-        { area: searchRegex }
+        { area: searchRegex },
+        { headName: searchRegex },
+        { headPhone: searchRegex },
+        { staffName: searchRegex },
+        { collectionDay: searchRegex }
       ];
-      if (!isNaN(parseInt(String(search)))) {
-        baseQuery.$or.push({ groupCode: parseInt(String(search)) });
+      if (/^\d+$/.test(codeDigits)) {
+        baseQuery.$or.push({ groupCode: parseInt(codeDigits, 10) });
       }
     }
 
@@ -1929,6 +1892,17 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
     const group: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', group.branchId)) return;
 
+    if (req.body.headPhone !== undefined) {
+      const headPhCheck = validatePhone10(req.body.headPhone, {
+        fieldLabel: 'Group Head Phone',
+        existingValue: group.headPhone
+      });
+      if (!headPhCheck.ok) {
+        res.status(400).json({ success: false, message: headPhCheck.message });
+        return;
+      }
+    }
+
     const updatedGroup = await withTenant(located.tenant, async () => {
       const { name, groupCode, collectionDay, area, staffName, collectorName, assignedStaffName, headName, headPhone, status, notes } = req.body;
       if (name) group.name = name;
@@ -1945,7 +1919,7 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
         group.assignedStaffName = assignedStaffName;
       }
       if (headName !== undefined) group.headName = headName;
-      if (headPhone !== undefined) group.headPhone = headPhone;
+      if (headPhone !== undefined) group.headPhone = String(headPhone ?? '').trim();
       if (status) group.status = status;
       if (notes !== undefined) group.notes = notes;
 
@@ -2074,7 +2048,7 @@ router.delete('/loans/:id', requirePagePermission('master-data', 'DELETE'), asyn
 
     res.json({
       success: true,
-      message: `Loan ${loan.loanNumber} and all associated installments/receipts deleted successfully`
+      message: `Loan ${formatShortLoanNumber(loan.loanNumber)} and all associated installments/receipts deleted successfully`
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

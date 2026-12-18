@@ -8,6 +8,46 @@ export interface IBranchCurrentAccount {
   balance: number;
 }
 
+export interface IBranchCardConfig {
+  orgTitle: string;
+  headOfficeLabel: string;
+  headOfficeValue: string;
+  branchLabel: string;
+  branchAddress: string;
+  phoneLabel: string;
+  phone: string;
+  bookletTitle: string;
+  aimTitle: string;
+  aimText: string;
+  pledgeTitle: string;
+  pledgeItems: string[];
+  insuranceLabel: string;
+  customerSignLabel: string;
+  guarantorSignLabel: string;
+  rulesTitle: string;
+  rulesItems: string[];
+}
+
+export const EMPTY_COLLECTION_CARD_CONFIG: IBranchCardConfig = {
+  orgTitle: '',
+  headOfficeLabel: '',
+  headOfficeValue: '',
+  branchLabel: '',
+  branchAddress: '',
+  phoneLabel: '',
+  phone: '',
+  bookletTitle: '',
+  aimTitle: '',
+  aimText: '',
+  pledgeTitle: '',
+  pledgeItems: [],
+  insuranceLabel: '',
+  customerSignLabel: '',
+  guarantorSignLabel: '',
+  rulesTitle: '',
+  rulesItems: []
+};
+
 export interface IBranch extends Document {
   code: string;
   name: string;
@@ -19,6 +59,7 @@ export interface IBranch extends Document {
   bankBalance: number;
   caUpdatedAt?: Date | null;
   manualCaUpdatedAt?: Date | null;
+  cardConfig?: IBranchCardConfig;
   active: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -33,6 +74,29 @@ const BranchCurrentAccountSchema = new Schema<IBranchCurrentAccount>(
   { _id: true }
 );
 
+const BranchCardConfigSchema = new Schema<IBranchCardConfig>(
+  {
+    orgTitle: { type: String, default: '' },
+    headOfficeLabel: { type: String, default: '' },
+    headOfficeValue: { type: String, default: '' },
+    branchLabel: { type: String, default: '' },
+    branchAddress: { type: String, default: '' },
+    phoneLabel: { type: String, default: '' },
+    phone: { type: String, default: '' },
+    bookletTitle: { type: String, default: '' },
+    aimTitle: { type: String, default: '' },
+    aimText: { type: String, default: '' },
+    pledgeTitle: { type: String, default: '' },
+    pledgeItems: { type: [String], default: () => [] },
+    insuranceLabel: { type: String, default: '' },
+    customerSignLabel: { type: String, default: '' },
+    guarantorSignLabel: { type: String, default: '' },
+    rulesTitle: { type: String, default: '' },
+    rulesItems: { type: [String], default: () => [] }
+  },
+  { _id: false }
+);
+
 const BranchSchema: Schema = new Schema(
   {
     code: { type: String, required: true, unique: true, uppercase: true, trim: true },
@@ -45,6 +109,7 @@ const BranchSchema: Schema = new Schema(
     bankBalance: { type: Number, default: 0 },
     caUpdatedAt: { type: Date, default: null },
     manualCaUpdatedAt: { type: Date, default: null },
+    cardConfig: { type: BranchCardConfigSchema, default: () => ({ ...EMPTY_COLLECTION_CARD_CONFIG, pledgeItems: [], rulesItems: [] }) },
     active: { type: Boolean, default: true }
   },
   { timestamps: true }

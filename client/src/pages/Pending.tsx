@@ -10,9 +10,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
-  ChevronsRight
+  ChevronsRight,
+  FileSpreadsheet
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, API_BASE } from '../services/api';
+import { authStorage } from '../utils/authStorage';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
@@ -26,7 +28,7 @@ import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumber';
 
-const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
+const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 
 export type PendingPageMode = 'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT';
 
@@ -67,7 +69,7 @@ const MODE_META: Record<PendingPageMode, {
     subtitle: 'Chronic and written-off delinquency recovery accounts across weekday routes',
     countTitle: 'Bad Debts Accounts',
     countSubtitle: 'Unrecoverable / non-accruing',
-    emptyLabel: 'bad debt',
+    emptyLabel: 'bad debts',
     footerLabel: 'Bad Debts Accounts'
   }
 };
@@ -92,6 +94,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   const [sortCol, setSortCol] = useState<string>('customerName');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [isExporting, setIsExporting] = useState(false);
   const [currentPage, setCurrentPage] = useScopedState<number>(
     1,
     `${selectedDay}|${mode}|${staffFilter}|${debouncedSearch}|${String(pageSize)}|${selectedBranchId}`
@@ -273,6 +276,49 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     [pagedFollowUps, visiblePendingCount]
   );
 
+  const handleExportPending = async () => {
+    try {
+      setIsExporting(true);
+      const token = authStorage.getToken();
+      const params = new URLSearchParams();
+      if (selectedBranchId) params.append('branchId', selectedBranchId);
+      if (selectedDay && selectedDay !== 'ALL') params.append('weekday', selectedDay);
+      params.append('status', statusFilter);
+      params.append('pageKey', meta.pageKey);
+      if (staffFilter && staffFilter !== 'ALL') params.append('staffId', staffFilter);
+      if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
+      params.append('sortCol', sortCol);
+      params.append('sortDir', sortDir);
+
+      const res = await fetch(`${API_BASE}/pending/export?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.message || `Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition');
+      let filename = `${meta.pageKey}_export_${getIstDateString()}.xlsx`;
+      if (disposition && disposition.includes('filename=')) {
+        const m = disposition.match(/filename="?([^";]+)"?/);
+        if (m && m[1]) filename = m[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to export Excel file.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -284,8 +330,20 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
           </p>
         </div>
 
-        {/* Page Size Selector at Top Right */}
-        <div className="flex items-center gap-1.5 shrink-0 self-start sm:self-center">
+        {/* Export Excel + Page Size Selector at Top Right */}
+        <div className="flex items-center gap-2 flex-wrap shrink-0 self-start sm:self-center">
+          {pageCanEdit && (
+            <button
+              type="button"
+              disabled={isExporting || isLoading}
+              onClick={handleExportPending}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#164b29] hover:bg-[#1f6337] text-white rounded-lg text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+              title={`Export filtered & sorted ${meta.title} rows to Excel`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>{isExporting ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+          )}
           <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
           {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
             <button
@@ -566,7 +624,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                     <td className="px-2 py-2.5 whitespace-nowrap">
                       {f.status === 'BAD_DEBT' ? (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-purple-100 text-purple-900 border border-purple-300">
-                          BAD DEBT
+                          BAD DEBTS
                         </span>
                       ) : f.status === 'CLOSED_OD' ? (
                         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-300" title="Last installment date crossed">

@@ -4,6 +4,8 @@ import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } fr
 import { api } from '../services/api';
 import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { BranchCardConfig, EMPTY_COLLECTION_CARD_CONFIG, mergeCardConfig } from '../utils/collectionCardConfig';
 
 export const Branches: React.FC = () => {
   const { refreshBranches } = useBranch();
@@ -29,6 +31,7 @@ export const Branches: React.FC = () => {
     cashBalance: number | string;
     bankBalance: number | string;
     active: boolean;
+    cardConfig: BranchCardConfig;
   }>({
     code: '',
     name: '',
@@ -37,7 +40,8 @@ export const Branches: React.FC = () => {
     currentAccounts: [],
     cashBalance: 0,
     bankBalance: 0,
-    active: true
+    active: true,
+    cardConfig: { ...EMPTY_COLLECTION_CARD_CONFIG }
   });
   const [editBranchError, setEditBranchError] = useState('');
 
@@ -112,7 +116,8 @@ export const Branches: React.FC = () => {
       currentAccounts: existingCAs,
       cashBalance: b.cashBalance ?? 0,
       bankBalance: b.bankBalance ?? 0,
-      active: b.active !== false
+      active: b.active !== false,
+      cardConfig: mergeCardConfig(b.cardConfig, b)
     });
     setEditBranchError('');
   };
@@ -123,6 +128,16 @@ export const Branches: React.FC = () => {
     const cleanCode = editBranchForm.code.trim().toUpperCase();
     if (!cleanName || !cleanCode) {
       setEditBranchError('Branch name and code are required');
+      return;
+    }
+    const brPhErr = validateOptionalPhone10(editBranchForm.phone, 'Branch Phone Number', editingBranch?.phone || '');
+    if (brPhErr) {
+      setEditBranchError(brPhErr);
+      return;
+    }
+    const cardPhErr = validateOptionalPhone10(editBranchForm.cardConfig?.phone, 'Card Phone Number', editingBranch?.cardConfig?.phone || '');
+    if (cardPhErr) {
+      setEditBranchError(cardPhErr);
       return;
     }
     const parsedCash = Number(editBranchForm.cashBalance);
@@ -165,6 +180,11 @@ export const Branches: React.FC = () => {
     const cleanCode = formData.code.trim().toUpperCase();
     const cleanName = formData.name.trim();
     if (!cleanCode || !cleanName) return;
+    const brPhErr = validateOptionalPhone10(formData.phone, 'Branch Phone');
+    if (brPhErr) {
+      alert(brPhErr);
+      return;
+    }
     const cleanedCAs = formData.currentAccounts
       .map((ca) => ({
         label: (ca.label || '').trim() || 'CA',
@@ -389,10 +409,13 @@ export const Branches: React.FC = () => {
                 <div>
                   <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Phone</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    placeholder="Branch phone"
+                    onChange={(e) => setFormData({ ...formData, phone: sanitizePhoneInput(e.target.value) })}
+                    placeholder="10-digit branch phone"
                     className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl font-mono focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -554,9 +577,13 @@ export const Branches: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-700 dark:text-stone-300 mb-1">Phone Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={editBranchForm.phone}
-                    onChange={(e) => setEditBranchForm({ ...editBranchForm, phone: e.target.value })}
+                    onChange={(e) => setEditBranchForm({ ...editBranchForm, phone: sanitizePhoneInput(e.target.value) })}
+                    placeholder="10-digit number"
                     className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-mono text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -700,6 +727,59 @@ export const Branches: React.FC = () => {
                   <option value="ACTIVE" className="dark:bg-[#112419]">ACTIVE (Operational)</option>
                   <option value="INACTIVE" className="dark:bg-[#112419]">INACTIVE (Closed / Suspended)</option>
                 </select>
+              </div>
+
+              <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-[#cde0d3] dark:border-[#244733] space-y-2">
+                <div className="text-[11px] font-black text-emerald-900 dark:text-emerald-200 uppercase tracking-wide">
+                  Collection Card Passbook Details (Stored in DB)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 mb-0.5">Head Office (தலைமை)</label>
+                    <input
+                      type="text"
+                      value={editBranchForm.cardConfig.headOfficeValue}
+                      onChange={(e) =>
+                        setEditBranchForm({
+                          ...editBranchForm,
+                          cardConfig: { ...editBranchForm.cardConfig, headOfficeValue: e.target.value }
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 bg-white dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-lg font-medium text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 mb-0.5">Card Phone (தொலைபேசி)</label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
+                      value={editBranchForm.cardConfig.phone}
+                      onChange={(e) =>
+                        setEditBranchForm({
+                          ...editBranchForm,
+                          cardConfig: { ...editBranchForm.cardConfig, phone: sanitizePhoneInput(e.target.value) }
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 bg-white dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-lg font-medium text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 mb-0.5">Card Branch Address (கிளை முகவரி)</label>
+                  <textarea
+                    rows={2}
+                    value={editBranchForm.cardConfig.branchAddress}
+                    onChange={(e) =>
+                      setEditBranchForm({
+                        ...editBranchForm,
+                        cardConfig: { ...editBranchForm.cardConfig, branchAddress: e.target.value }
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-lg font-medium text-xs text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">

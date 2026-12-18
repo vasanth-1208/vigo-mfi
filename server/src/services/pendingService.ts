@@ -288,13 +288,19 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     }
 
     if (search) {
-      const escapedSearch = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const sTrim = String(search).trim();
+      const escapedSearch = sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const reg = new RegExp(escapedSearch, 'i');
-      const loanSearchRegex = buildLoanNumberSearchRegex(String(search));
+      const loanSearchRegex = buildLoanNumberSearchRegex(sTrim);
       const match = reg.test(item.customerName) ||
                     reg.test(item.groupName) ||
                     reg.test(item.customerPhone) ||
                     reg.test(item.staffName) ||
+                    reg.test(item.nomineeName || '') ||
+                    reg.test(item.nomineePhone || '') ||
+                    reg.test(c?.customerId || '') ||
+                    reg.test(c?.area || '') ||
+                    reg.test(String(g?.groupCode || '')) ||
                     loanSearchRegex.test(item.loanNumber || '');
       if (!match) continue;
     }

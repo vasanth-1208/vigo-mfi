@@ -301,9 +301,16 @@ export const Transfers: React.FC = () => {
         t.transferNumber?.toLowerCase().includes(s) ||
         t.counterpartTransferNumber?.toLowerCase().includes(s) ||
         t.purpose?.toLowerCase().includes(s) ||
+        t.remarks?.toLowerCase().includes(s) ||
+        t.accountType?.toLowerCase().includes(s) ||
+        t.status?.toLowerCase().includes(s) ||
         String(t.amount).includes(s) ||
         t.sourceBranchId?.name?.toLowerCase().includes(s) ||
-        t.destinationBranchId?.name?.toLowerCase().includes(s)
+        t.sourceBranchId?.code?.toLowerCase().includes(s) ||
+        t.destinationBranchId?.name?.toLowerCase().includes(s) ||
+        t.destinationBranchId?.code?.toLowerCase().includes(s) ||
+        t.sentById?.name?.toLowerCase().includes(s) ||
+        t.receivedById?.name?.toLowerCase().includes(s)
       );
     });
   }, [transfers, targetId, targetCode, isConsolidated, directionFilter, dateFilter, search]);

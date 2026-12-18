@@ -13,7 +13,6 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Edit3,
-  Trash2,
   ShieldCheck,
   X,
   ChevronLeft,
@@ -24,15 +23,21 @@ import {
   ArrowUp,
   ArrowDown,
   Filter,
-  AlertCircle
+  AlertCircle,
+  GitMerge,
+  AlertTriangle,
+  FileSpreadsheet
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, API_BASE } from '../services/api';
+import { authStorage } from '../utils/authStorage';
+import { getIstDateString } from '../utils/dateUtils';
 import { useBranch, useAuth } from '../context/appContexts';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
   <GlassTableSkeleton rows={6} columns={7} density="compact" hasActionColumn={true} />
@@ -42,7 +47,7 @@ export const Customers: React.FC = () => {
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const isConsolidated = selectedBranchId === 'ALL' || isReadOnlyBranch;
   const { user } = useAuth();
-  const { canCreate } = usePagePermission('customers');
+  const { canCreate, canEdit } = usePagePermission('customers');
   const queryClient = useQueryClient();
 
   // Filters & Pagination State
@@ -50,13 +55,15 @@ export const Customers: React.FC = () => {
   const debouncedSearch = useDebounce(search, 300);
   const [staffFilter, setStaffFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('id_asc');
+  const [sortBy, setSortBy] = useState('default');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
 
   const initialFormData = {
     name: '',
     phone: '',
+    guardianRelation: 'W/O',
+    spouseName: '',
     nomineePhone: '',
     address: '',
     area: '',
@@ -76,11 +83,25 @@ export const Customers: React.FC = () => {
     customer: any;
   } | null>(null);
 
+  // Duplicate Customer Merge Modal State (Requires full 'customers' DELETE permission)
+  const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergeSourceCustomer, setMergeSourceCustomer] = useState<any | null>(null);
+  const [mergeTargetCustomer, setMergeTargetCustomer] = useState<any | null>(null);
+  const [mergeSourceSearch, setMergeSourceSearch] = useState('');
+  const [mergeTargetSearch, setMergeTargetSearch] = useState('');
+  const debouncedMergeSourceSearch = useDebounce(mergeSourceSearch, 250);
+  const debouncedMergeTargetSearch = useDebounce(mergeTargetSearch, 250);
+  const [showMergeSourceList, setShowMergeSourceList] = useState(false);
+  const [showMergeTargetList, setShowMergeTargetList] = useState(false);
+
   // Edit Customer Modal State (Manager & Admin)
   const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
   const [editFormData, setEditFormData] = useState({
     name: '',
     phone: '',
+    guardianRelation: '',
     spouseName: '',
     nomineeName: '',
     nomineeRelationship: 'Spouse',
@@ -179,7 +200,7 @@ export const Customers: React.FC = () => {
   const handleSearchChange = (val: string) => {
     setSearch(val);
     setCustSortCol('');
-    setSortBy('id_asc');
+    setSortBy('default');
     setPage(1);
   };
 
@@ -214,21 +235,12 @@ export const Customers: React.FC = () => {
     }
   });
 
-  const deleteCustomerMutation = useMutation({
-    mutationFn: (id: string) => api.deleteCustomer(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-    },
-    onError: (err: any) => {
-      alert(err.message || 'Failed to delete customer');
-    }
-  });
-
   const handleOpenEdit = (c: any) => {
     setEditingCustomer(c);
     setEditFormData({
       name: c.name || '',
       phone: c.phone || '',
+      guardianRelation: c.guardianRelation || '',
       spouseName: c.spouseName || '',
       nomineeName: c.nomineeName || '',
       nomineeRelationship: c.nomineeRelationship || 'Spouse',
@@ -252,16 +264,20 @@ export const Customers: React.FC = () => {
       setEditFormError('Customer name is required');
       return;
     }
+    const phErr = validateOptionalPhone10(editFormData.phone, 'Primary Phone Number', editingCustomer?.phone || '');
+    if (phErr) {
+      setEditFormError(phErr);
+      return;
+    }
+    const nomErr = validateOptionalPhone10(editFormData.nomineePhone, 'Nominee Phone', editingCustomer?.nomineePhone || '');
+    if (nomErr) {
+      setEditFormError(nomErr);
+      return;
+    }
     updateCustomerMutation.mutate({
       id: editingCustomer._id,
       data: editFormData
     });
-  };
-
-  const handleDeleteCustomer = (c: any) => {
-    if (window.confirm(`Are you sure you want to permanently delete customer "${c.name}" (${c.customerId})? This action cannot be undone.`)) {
-      deleteCustomerMutation.mutate(c._id);
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -274,6 +290,16 @@ export const Customers: React.FC = () => {
       setFormError('Customer name is required');
       return;
     }
+    const phErr = validateOptionalPhone10(formData.phone, 'Mobile Number');
+    if (phErr) {
+      setFormError(phErr);
+      return;
+    }
+    const nomErr = validateOptionalPhone10(formData.nomineePhone, 'Nominee Contact');
+    if (nomErr) {
+      setFormError(nomErr);
+      return;
+    }
     createCustomerMutation.mutate({
       ...formData,
       branchId: selectedBranchId
@@ -281,6 +307,45 @@ export const Customers: React.FC = () => {
   };
 
   const customers = useMemo(() => data?.customers || [], [data?.customers]);
+
+  const { data: mergeSourceData, isFetching: isMergeSourceFetching } = useQuery({
+    queryKey: ['customersMergeSource', selectedBranchId, debouncedMergeSourceSearch],
+    queryFn: () => api.getCustomers({ branchId: selectedBranchId, search: debouncedMergeSourceSearch, page: 1, limit: 50 }),
+    enabled: isMergeModalOpen
+  });
+  const { data: mergeTargetData, isFetching: isMergeTargetFetching } = useQuery({
+    queryKey: ['customersMergeTarget', selectedBranchId, debouncedMergeTargetSearch],
+    queryFn: () => api.getCustomers({ branchId: selectedBranchId, search: debouncedMergeTargetSearch, page: 1, limit: 50 }),
+    enabled: isMergeModalOpen
+  });
+  const mergeSourceCandidates = mergeSourceData?.customers || customers;
+  const mergeTargetCandidates = mergeTargetData?.customers || customers;
+
+  const mergeCustMutation = useMutation({
+    mutationFn: (payload: { sourceCustomerId: string; targetCustomerId: string }) => api.mergeCustomers(payload),
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
+      queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      setIsMergeModalOpen(false);
+      setMergeSourceId('');
+      setMergeTargetId('');
+      setMergeSourceCustomer(null);
+      setMergeTargetCustomer(null);
+      setMergeSourceSearch('');
+      setMergeTargetSearch('');
+      setShowMergeSourceList(false);
+      setShowMergeTargetList(false);
+      alert(res?.message || 'Customers merged successfully!');
+    },
+    onError: (err: any) => alert(err?.message || 'Failed to merge customers')
+  });
   const counts = data?.counts || {
     total: 0,
     active: 0,
@@ -294,6 +359,56 @@ export const Customers: React.FC = () => {
 
   const [custSortCol, setCustSortCol] = useState<string>('');
   const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('asc');
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportExcel = async () => {
+    if (!canEdit || isExporting) return;
+    setIsExporting(true);
+    try {
+      const token = authStorage.getToken();
+      const params = new URLSearchParams();
+      if (selectedBranchId && selectedBranchId !== 'ALL') {
+        params.append('branchId', selectedBranchId);
+      } else if (selectedBranchId === 'ALL') {
+        params.append('branchId', 'ALL');
+      }
+      if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
+      if (statusFilter !== 'ALL') params.append('status', statusFilter);
+      if (staffFilter !== 'ALL') params.append('staffId', staffFilter);
+      if (sortBy) params.append('sortBy', sortBy);
+      if (custSortCol) {
+        params.append('sortCol', custSortCol);
+        params.append('sortDir', custSortDir);
+      }
+
+      const res = await fetch(`${API_BASE}/customers/export?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.message || `Export failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition');
+      let filename = `Customers_Directory_${getIstDateString()}.xlsx`;
+      if (disposition && disposition.includes('filename=')) {
+        const m = disposition.match(/filename="?([^";]+)"?/);
+        if (m && m[1]) filename = m[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      alert(err?.message || 'Failed to export customers Excel file.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const handleCustSort = (col: string) => {
     if (col === 'loan') {
@@ -367,15 +482,40 @@ export const Customers: React.FC = () => {
             Manage permanent customer records, contact information, loan history, and group allocations
           </p>
         </div>
-        {canCreate && !isConsolidated && (
-          <button
-            onClick={() => setIsModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Register Customer</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canEdit && (
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={isExporting}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              title="Export Customer Directory to Excel (Edit Permission Required)"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>{isExporting ? 'Exporting...' : 'Export Excel'}</span>
+            </button>
+          )}
+          {canEdit && !isConsolidated && (
+            <button
+              type="button"
+              onClick={() => setIsMergeModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#163322] hover:bg-black text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              title="Merge a duplicate customer profile into a primary customer"
+            >
+              <GitMerge className="w-4 h-4 text-amber-400" />
+              <span>Duplicate Customer Merge</span>
+            </button>
+          )}
+          {canCreate && !isConsolidated && (
+            <button
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Register Customer</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* KPI Summary Cards with Frosted Glass Effect */}
@@ -721,7 +861,7 @@ export const Customers: React.FC = () => {
                           <ArrowUpRight className="w-3 h-3 text-amber-700" />
                         </Link>
 
-                        {getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canEdit && (
+                        {!isConsolidated && getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canEdit && (
                           <button
                             onClick={() => handleOpenEdit(c)}
                             className="inline-flex items-center gap-1 px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-[11px] border border-amber-300 transition cursor-pointer"
@@ -729,18 +869,6 @@ export const Customers: React.FC = () => {
                           >
                             <Edit3 className="w-3 h-3 text-amber-700" />
                             <span>Edit</span>
-                          </button>
-                        )}
-
-                        {getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canDelete && (
-                          <button
-                            onClick={() => handleDeleteCustomer(c)}
-                            disabled={deleteCustomerMutation.isPending}
-                            className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer disabled:opacity-50"
-                            title="Delete Customer"
-                          >
-                            <Trash2 className="w-3 h-3 text-rose-600" />
-                            <span>Delete</span>
                           </button>
                         )}
                       </div>
@@ -865,11 +993,15 @@ export const Customers: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Mobile Number</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={formData.phone}
                     onChange={(e) => {
-                      setFormData({ ...formData, phone: e.target.value });
-                      checkDuplicateForNew('phone', e.target.value);
+                      const clean = sanitizePhoneInput(e.target.value);
+                      setFormData({ ...formData, phone: clean });
+                      checkDuplicateForNew('phone', clean);
                     }}
                     placeholder="10-digit number"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
@@ -878,11 +1010,37 @@ export const Customers: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Nominee Contact</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={formData.nomineePhone}
-                    onChange={(e) => setFormData({ ...formData, nomineePhone: e.target.value })}
-                    placeholder="Nominee phone"
+                    onChange={(e) => setFormData({ ...formData, nomineePhone: sanitizePhoneInput(e.target.value) })}
+                    placeholder="10-digit mobile"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Husband / Father Name</label>
+                <div className="flex gap-2">
+                  <select
+                    value={formData.guardianRelation}
+                    onChange={(e) => setFormData({ ...formData, guardianRelation: e.target.value })}
+                    className="w-24 shrink-0 px-2 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                  >
+                    <option value="W/O">W/O</option>
+                    <option value="D/O">D/O</option>
+                    <option value="S/O">S/O</option>
+                    <option value="C/O">C/O</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={formData.spouseName}
+                    onChange={(e) => setFormData({ ...formData, spouseName: e.target.value })}
+                    placeholder="Spouse / Father Name"
+                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>
               </div>
@@ -1060,25 +1218,42 @@ export const Customers: React.FC = () => {
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Primary Phone Number</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editFormData.phone}
                       onChange={(e) => {
-                        setEditFormData({ ...editFormData, phone: e.target.value });
-                        checkDuplicateForEdit('phone', e.target.value);
+                        const clean = sanitizePhoneInput(e.target.value);
+                        setEditFormData({ ...editFormData, phone: clean });
+                        checkDuplicateForEdit('phone', clean);
                       }}
-                      placeholder="e.g. 9876543210"
+                      placeholder="10-digit number"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Spouse Name</label>
-                    <input
-                      type="text"
-                      value={editFormData.spouseName}
-                      onChange={(e) => setEditFormData({ ...editFormData, spouseName: e.target.value })}
-                      placeholder="Spouse / Husband Name"
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                    <label className="block font-bold text-stone-800 mb-1">Husband / Father Name</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={editFormData.guardianRelation}
+                        onChange={(e) => setEditFormData({ ...editFormData, guardianRelation: e.target.value })}
+                        className="w-24 shrink-0 px-2 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="">—</option>
+                        <option value="W/O">W/O</option>
+                        <option value="D/O">D/O</option>
+                        <option value="S/O">S/O</option>
+                        <option value="C/O">C/O</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={editFormData.spouseName}
+                        onChange={(e) => setEditFormData({ ...editFormData, spouseName: e.target.value })}
+                        placeholder="Spouse / Father Name"
+                        className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Operational Area / Village</label>
@@ -1121,21 +1296,35 @@ export const Customers: React.FC = () => {
                   </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Relationship</label>
-                    <input
-                      type="text"
+                    <select
                       value={editFormData.nomineeRelationship}
                       onChange={(e) => setEditFormData({ ...editFormData, nomineeRelationship: e.target.value })}
-                      placeholder="e.g. Spouse, Mother, Son"
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    >
+                      <option value="Spouse">Spouse (Husband / Wife)</option>
+                      <option value="Mother">Mother</option>
+                      <option value="Father">Father</option>
+                      <option value="Son">Son</option>
+                      <option value="Daughter">Daughter</option>
+                      <option value="Brother">Brother</option>
+                      <option value="Sister">Sister</option>
+                      <option value="Other">Other</option>
+                      {editFormData.nomineeRelationship &&
+                        !['Spouse', 'Mother', 'Father', 'Son', 'Daughter', 'Brother', 'Sister', 'Other'].includes(editFormData.nomineeRelationship) && (
+                          <option value={editFormData.nomineeRelationship}>{editFormData.nomineeRelationship}</option>
+                      )}
+                    </select>
                   </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Nominee Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editFormData.nomineePhone}
-                      onChange={(e) => setEditFormData({ ...editFormData, nomineePhone: e.target.value })}
-                      placeholder="Nominee contact number"
+                      onChange={(e) => setEditFormData({ ...editFormData, nomineePhone: sanitizePhoneInput(e.target.value) })}
+                      placeholder="10-digit mobile"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -1270,6 +1459,260 @@ export const Customers: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Duplicate Customer Merge Modal (Requires full DELETE permission on 'customers') */}
+      {isMergeModalOpen && (() => {
+        const selectedSource = mergeSourceCustomer || mergeSourceCandidates.find((c: any) => c._id === mergeSourceId);
+        const selectedTarget = mergeTargetCustomer || mergeTargetCandidates.find((c: any) => c._id === mergeTargetId);
+        const sourceMatches = mergeSourceCandidates.filter((c: any) => c._id !== mergeTargetId);
+        const targetMatches = mergeTargetCandidates.filter((c: any) => c._id !== mergeSourceId);
+        const crossBranchSelected =
+          selectedSource &&
+          selectedTarget &&
+          extractBranchId(selectedSource.branchId) !== extractBranchId(selectedTarget.branchId);
+
+        const closeMergeModal = () => {
+          setIsMergeModalOpen(false);
+          setMergeSourceSearch('');
+          setMergeTargetSearch('');
+          setShowMergeSourceList(false);
+          setShowMergeTargetList(false);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4">
+            <div className="bg-[#ffffff] rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 space-y-4 shadow-2xl border border-emerald-900/30 text-xs">
+              <div className="flex items-center justify-between border-b border-[#cde0d3] pb-3">
+                <div>
+                  <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
+                    <GitMerge className="w-5 h-5 text-amber-700" />
+                    <span>Duplicate Customer Merge</span>
+                  </h3>
+                  <p className="text-xs text-stone-500 font-medium mt-0.5">
+                    Search by name, CUS ID, phone, area, or Aadhaar to consolidate a duplicate customer into a primary profile.
+                  </p>
+                </div>
+                <button onClick={closeMergeModal} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div className="relative">
+                  <label className="block font-bold text-stone-800 mb-1">
+                    1. Duplicate Customer to Merge (Source — will be removed) *
+                  </label>
+                  {selectedSource ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 bg-rose-50 border border-rose-300 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="font-black text-rose-950 truncate">
+                          {selectedSource.name} <span className="font-mono font-bold text-rose-700">({selectedSource.customerId})</span>
+                        </p>
+                        <p className="text-[11px] text-rose-800 truncate">
+                          {selectedSource.phone || 'No phone'} • {selectedSource.area || 'No Area'} • {selectedSource.loans?.length || 0} loan(s) • {selectedSource.branchId?.code || selectedSource.branchId?.name || ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMergeSourceId('');
+                          setMergeSourceCustomer(null);
+                          setMergeSourceSearch('');
+                          setShowMergeSourceList(true);
+                        }}
+                        className="p-1 rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                        title="Clear selected source customer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={mergeSourceSearch}
+                        onFocus={() => {
+                          setShowMergeSourceList(true);
+                          setShowMergeTargetList(false);
+                        }}
+                        onChange={(e) => {
+                          setMergeSourceSearch(e.target.value);
+                          setShowMergeSourceList(true);
+                        }}
+                        placeholder="Search duplicate customer (name, CUS ID, phone, area)..."
+                        className="w-full pl-8 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-semibold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      />
+                      {showMergeSourceList && (
+                        <div className="mt-1 max-h-48 overflow-y-auto bg-white border border-[#cde0d3] rounded-xl shadow-lg divide-y divide-stone-100 z-20 relative">
+                          {isMergeSourceFetching && sourceMatches.length === 0 ? (
+                            <div className="px-3 py-2.5 text-stone-400 italic">Searching customers...</div>
+                          ) : sourceMatches.length === 0 ? (
+                            <div className="px-3 py-2.5 text-stone-400 italic">No matching customers found.</div>
+                          ) : (
+                            sourceMatches.map((c: any) => (
+                              <button
+                                key={c._id}
+                                type="button"
+                                onClick={() => {
+                                  setMergeSourceId(c._id);
+                                  setMergeSourceCustomer(c);
+                                  setMergeSourceSearch('');
+                                  setShowMergeSourceList(false);
+                                }}
+                                className="w-full text-left px-3 py-2 hover:bg-amber-50 transition cursor-pointer flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-stone-900 block truncate">
+                                    {c.name} <span className="font-mono text-amber-800">({c.customerId})</span>
+                                  </span>
+                                  <span className="text-[10px] text-stone-500 block truncate">
+                                    {c.phone || 'no phone'} • {c.area || 'No Area'} • {c.loans?.length || 0} loan(s)
+                                  </span>
+                                </div>
+                                {c.branchId?.code && (
+                                  <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 font-mono text-[10px] font-bold shrink-0">
+                                    {c.branchId.code}
+                                  </span>
+                                )}
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <label className="block font-bold text-stone-800 mb-1">
+                    2. Primary Customer Profile to Keep (Target — will inherit all loans) *
+                  </label>
+                  {selectedTarget ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border border-emerald-300 rounded-xl">
+                      <div className="min-w-0">
+                        <p className="font-black text-emerald-950 truncate">
+                          {selectedTarget.name} <span className="font-mono font-bold text-emerald-700">({selectedTarget.customerId})</span>
+                        </p>
+                        <p className="text-[11px] text-emerald-800 truncate">
+                          {selectedTarget.phone || 'No phone'} • {selectedTarget.area || 'No Area'} • {selectedTarget.loans?.length || 0} loan(s) • {selectedTarget.branchId?.code || selectedTarget.branchId?.name || ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMergeTargetId('');
+                          setMergeTargetCustomer(null);
+                          setMergeTargetSearch('');
+                          setShowMergeTargetList(true);
+                        }}
+                        className="p-1 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer shrink-0"
+                        title="Clear selected target customer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={mergeTargetSearch}
+                        onFocus={() => {
+                          setShowMergeTargetList(true);
+                          setShowMergeSourceList(false);
+                        }}
+                        onChange={(e) => {
+                          setMergeTargetSearch(e.target.value);
+                          setShowMergeTargetList(true);
+                        }}
+                        placeholder="Search primary customer to keep (name, CUS ID, phone, area)..."
+                        className="w-full pl-8 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-semibold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      />
+                      {showMergeTargetList && (
+                        <div className="mt-1 max-h-48 overflow-y-auto bg-white border border-[#cde0d3] rounded-xl shadow-lg divide-y divide-stone-100 z-20 relative">
+                          {isMergeTargetFetching && targetMatches.length === 0 ? (
+                            <div className="px-3 py-2.5 text-stone-400 italic">Searching customers...</div>
+                          ) : targetMatches.length === 0 ? (
+                            <div className="px-3 py-2.5 text-stone-400 italic">No matching customers found.</div>
+                          ) : (
+                            targetMatches.map((c: any) => (
+                              <button
+                                key={c._id}
+                                type="button"
+                                onClick={() => {
+                                  setMergeTargetId(c._id);
+                                  setMergeTargetCustomer(c);
+                                  setMergeTargetSearch('');
+                                  setShowMergeTargetList(false);
+                                }}
+                                className="w-full text-left px-3 py-2 hover:bg-emerald-50 transition cursor-pointer flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-bold text-stone-900 block truncate">
+                                    {c.name} <span className="font-mono text-emerald-800">({c.customerId})</span>
+                                  </span>
+                                  <span className="text-[10px] text-stone-500 block truncate">
+                                    {c.phone || 'no phone'} • {c.area || 'No Area'} • {c.loans?.length || 0} loan(s)
+                                  </span>
+                                </div>
+                                {c.branchId?.code && (
+                                  <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 font-mono text-[10px] font-bold shrink-0">
+                                    {c.branchId.code}
+                                  </span>
+                                )}
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {crossBranchSelected && (
+                  <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 font-bold">
+                    Cannot merge customers from different branches. Please select both customers from the same branch.
+                  </div>
+                )}
+
+                <div className="p-3 bg-amber-50 rounded-xl border border-amber-200 text-stone-700 space-y-1">
+                  <p className="font-bold text-amber-900 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Merge Behavior:</span>
+                  </p>
+                  <p>• All past and active loans, installments, payments &amp; missing KYC fields transfer safely to the target profile.</p>
+                  <p>• Loan cycles are chronologically sequenced by disbursed date (Cycle 1, Cycle 2, etc.).</p>
+                  <p>• The source customer ID will be permanently removed after consolidation.</p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
+                  <button
+                    type="button"
+                    onClick={closeMergeModal}
+                    className="px-4 py-2 border border-[#cde0d3] rounded-xl font-bold text-stone-700 hover:bg-[#edf5ef] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mergeCustMutation.isPending || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId || Boolean(crossBranchSelected)}
+                    onClick={() => {
+                      mergeCustMutation.mutate({
+                        sourceCustomerId: mergeSourceId,
+                        targetCustomerId: mergeTargetId
+                      });
+                    }}
+                    className="px-5 py-2 bg-[#163322] hover:bg-black text-amber-300 font-bold rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+                  >
+                    {mergeCustMutation.isPending ? 'Merging...' : 'Confirm & Consolidate Profiles'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

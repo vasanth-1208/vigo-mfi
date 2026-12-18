@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
 import { useScopedState } from '../hooks/useScopedState';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 import { 
   ClipboardList, 
   Plus, 
@@ -292,6 +293,11 @@ export const LoanEnquiries: React.FC = () => {
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.place || !formData.name || !formData.amount || !formData.membersCount) return;
+    const phErr = validateOptionalPhone10(formData.phone, 'Contact Phone Number');
+    if (phErr) {
+      alert(phErr);
+      return;
+    }
     createMutation.mutate(formData);
   };
 
@@ -374,6 +380,11 @@ export const LoanEnquiries: React.FC = () => {
     }
     if (!cur.panNumber || !cur.panNumber.trim()) {
       setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): PAN Card Number is required.`);
+      return;
+    }
+    const memPhErr = validateOptionalPhone10(cur.phone, `Member #${activeMemberTab + 1} Contact Phone`);
+    if (memPhErr) {
+      setKycError(memPhErr);
       return;
     }
 
@@ -926,35 +937,6 @@ export const LoanEnquiries: React.FC = () => {
                         </button>
                       )}
 
-                      {/* Convert KYC_SUBMITTED enquiry to Formal Loan */}
-                      {enquiry.status === 'KYC_SUBMITTED' && !enquiry.convertedToLoanId && cardCaps.canEdit && (() => {
-                        const m0 = enquiry.kyc?.members?.[0];
-                        const params = new URLSearchParams({
-                          action: 'new',
-                          enquiryId: enquiry._id,
-                          name: m0?.memberName || enquiry.name || '',
-                          place: enquiry.place || '',
-                          phone: m0?.phone || enquiry.phone || '',
-                          amount: String(enquiry.amount || ''),
-                          smartCard: m0?.smartCardNumber || enquiry.kyc?.smartCardNumber || '',
-                          aadhar: m0?.aadharNumber || enquiry.kyc?.aadharNumber || '',
-                          voterId: m0?.voterIdNumber || enquiry.kyc?.voterIdNumber || '',
-                          pan: m0?.panNumber || enquiry.kyc?.panNumber || '',
-                          spouse: m0?.spouseName || '',
-                          nominee: m0?.nomineeName || '',
-                          nomineeRel: m0?.nomineeRelationship || 'Spouse'
-                        });
-                        return (
-                          <Link
-                            to={`/loans?${params.toString()}`}
-                            className="w-full py-2 rounded-xl text-xs font-black bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white shadow-sm transition flex items-center justify-center gap-1.5"
-                          >
-                            <ArrowRight className="w-3.5 h-3.5" />
-                            <span>Convert to Formal Loan</span>
-                          </Link>
-                        );
-                      })()}
-
                       {enquiry.convertedToLoanId && (
                         <div className="p-2 rounded-xl bg-sky-50 border border-sky-200 text-center">
                           <span className="text-[11px] text-sky-800 font-bold flex items-center justify-center gap-1.5">
@@ -1129,9 +1111,12 @@ export const LoanEnquiries: React.FC = () => {
                 </label>
                 <input
                   type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
+                  pattern="[0-9]{10}"
                   placeholder="10-digit mobile number"
                   value={formData.phone}
-                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                  onChange={(e) => setFormData({ ...formData, phone: sanitizePhoneInput(e.target.value) })}
                   className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono"
                 />
               </div>
@@ -1541,9 +1526,12 @@ export const LoanEnquiries: React.FC = () => {
                           </label>
                           <input
                             type="tel"
+                            inputMode="numeric"
+                            maxLength={10}
+                            pattern="[0-9]{10}"
                             placeholder="10-digit mobile"
                             value={cur.phone || ''}
-                            onChange={(e) => updateCurrentMember('phone', e.target.value)}
+                            onChange={(e) => updateCurrentMember('phone', sanitizePhoneInput(e.target.value))}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono"
                           />
                         </div>

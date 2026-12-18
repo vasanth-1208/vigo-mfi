@@ -126,13 +126,11 @@ export interface EarlySettlementAllocationPlan {
   savingsPortion: number;
   interestWaived: number;
   newPaidAmount: number;
-  status: 'PAID' | 'WAIVED';
+  status: 'PAID';
 }
 
 /**
- * Allocates early settlement payoff across unpaid installments by deducting
- * waivers/discounts from remaining INTEREST first, then SAVINGS (if offset),
- * and only from PRINCIPAL if total waiver exceeds interest + savings.
+ * Allocates early settlement payoff across unpaid installments.
  */
 export function allocateEarlySettlementAcrossInstallments(
   unpaidInstallments: Array<{
@@ -145,8 +143,7 @@ export function allocateEarlySettlementAcrossInstallments(
     allocatedInterest?: number;
     allocatedSavings?: number;
   }>,
-  settleAmt: number,
-  options: { prioritizeSavingsWaiver?: boolean } = {}
+  settleAmt: number
 ): EarlySettlementAllocationPlan[] {
   const rows = unpaidInstallments.map((inst) => {
     const prevPaid = Math.max(0, Number(inst.paidAmount) || 0);
@@ -190,28 +187,14 @@ export function allocateEarlySettlementAcrossInstallments(
   const totalWaived = Math.max(0, totalDue - targetCash);
 
   let remWaive = totalWaived;
-  let iWaivers = rows.map(() => 0);
-  let sWaivers = rows.map(() => 0);
+  // 1. Deduct any discount/adjustment from Interest first, then Savings next
+  const iWaiveTotal = Math.min(remWaive, totalRemI);
+  const iWaivers = distributeInteger(iWaiveTotal, remIs);
+  remWaive -= iWaiveTotal;
 
-  if (options.prioritizeSavingsWaiver) {
-    const sWaiveTotal = Math.min(remWaive, totalRemS);
-    sWaivers = distributeInteger(sWaiveTotal, remSs);
-    remWaive -= sWaiveTotal;
-
-    const iWaiveTotal = Math.min(remWaive, totalRemI);
-    iWaivers = distributeInteger(iWaiveTotal, remIs);
-    remWaive -= iWaiveTotal;
-  } else {
-    // 1. Deduct discount/waiver from Interest first
-    const iWaiveTotal = Math.min(remWaive, totalRemI);
-    iWaivers = distributeInteger(iWaiveTotal, remIs);
-    remWaive -= iWaiveTotal;
-
-    // 2. Deduct any remaining waiver/offset from Savings next
-    const sWaiveTotal = Math.min(remWaive, totalRemS);
-    sWaivers = distributeInteger(sWaiveTotal, remSs);
-    remWaive -= sWaiveTotal;
-  }
+  const sWaiveTotal = Math.min(remWaive, totalRemS);
+  const sWaivers = distributeInteger(sWaiveTotal, remSs);
+  remWaive -= sWaiveTotal;
 
   // 3. Only if waiver exceeds remaining Interest + Savings, deduct from Principal
   const pWaiveTotal = Math.min(remWaive, totalRemP);
@@ -232,7 +215,7 @@ export function allocateEarlySettlementAcrossInstallments(
       savingsPortion,
       interestWaived: iWaivers[idx],
       newPaidAmount: r.prevPaid + cashForInst,
-      status: cashForInst > 0 || r.prevPaid > 0 ? 'PAID' : 'WAIVED'
+      status: 'PAID'
     };
   });
 }

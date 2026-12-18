@@ -13,6 +13,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { getSecondaryConnection, withTenant } from '../config/tenantContext';
+import { validatePhone10 } from '../utils/phoneValidation';
 import {
   ALL_PAGE_KEYS,
   extractBranchIdString,
@@ -71,6 +72,11 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
     const cleanUsername = String(username || '').trim().toLowerCase();
     if (!cleanUsername || !password || !name || !role) {
       res.status(400).json({ success: false, message: 'Missing required user fields' });
+      return;
+    }
+    const phoneCheck = validatePhone10(phone, { fieldLabel: 'Staff Phone Number' });
+    if (!phoneCheck.ok) {
+      res.status(400).json({ success: false, message: phoneCheck.message });
       return;
     }
 
@@ -134,7 +140,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         name: String(name).trim(),
         role,
         branchId: effectiveBranchId,
-        phone,
+        phone: phoneCheck.value,
         collectionsViewMode: resolvedViewMode,
         ...(sanitizedBp ? { branchPermissions: sanitizedBp, allowedPages: syncedAllowedPages } : {})
       })
@@ -360,7 +366,14 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    if (phone !== undefined) updates.phone = phone;
+    if (phone !== undefined) {
+      const phoneCheck = validatePhone10(phone, { fieldLabel: 'Staff Phone Number', existingValue: existing.phone });
+      if (!phoneCheck.ok) {
+        res.status(400).json({ success: false, message: phoneCheck.message });
+        return;
+      }
+      updates.phone = phoneCheck.value;
+    }
     if (active !== undefined && !isSelf) updates.active = active;
     if (collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN') {
       updates.collectionsViewMode = collectionsViewMode;

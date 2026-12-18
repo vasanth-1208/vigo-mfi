@@ -19,11 +19,13 @@ export interface IStaffDenomination {
   closedAt?: Date;
   approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
   submittedById?: mongoose.Types.ObjectId;
+  submittedByName?: string;
   submittedAt?: Date;
   approvedById?: mongoose.Types.ObjectId;
   approvedByName?: string;
   approvedAt?: Date;
   rejectionReason?: string;
+  remarks?: string;
 }
 
 export interface IDenomination extends Document {
@@ -71,11 +73,13 @@ const StaffDenominationSchema = new Schema<IStaffDenomination>({
   closedAt: { type: Date },
   approvalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
   submittedById: { type: Schema.Types.ObjectId, ref: 'User' },
+  submittedByName: { type: String, default: '' },
   submittedAt: { type: Date },
   approvedById: { type: Schema.Types.ObjectId, ref: 'User' },
   approvedByName: { type: String, default: '' },
   approvedAt: { type: Date },
-  rejectionReason: { type: String, default: '' }
+  rejectionReason: { type: String, default: '' },
+  remarks: { type: String, default: '' }
 }, { _id: false });
 
 const DenominationSchema = new Schema<IDenomination>(

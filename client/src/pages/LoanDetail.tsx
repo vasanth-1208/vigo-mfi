@@ -11,6 +11,7 @@ import {
   AlertCircle,
   UserCheck,
   Edit3,
+  Printer,
   X,
   ExternalLink,
   ChevronDown,
@@ -26,6 +27,7 @@ import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -39,7 +41,7 @@ export const LoanDetail: React.FC = () => {
   const [settleCaId, setSettleCaId] = useState<string>('');
   const [settleRemarks, setSettleRemarks] = useState('');
   const [manualDiscount, setManualDiscount] = useState<number>(0);
-  const [savingsReturnOption, setSavingsReturnOption] = useState<'RETURN_NOW' | 'OFFSET' | 'HOLD'>('RETURN_NOW');
+  const [savingsReturnOption, setSavingsReturnOption] = useState<'RETURN_NOW' | 'HOLD'>('RETURN_NOW');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [selectedStaffId, setSelectedStaffId] = useState('');
 
@@ -62,6 +64,7 @@ export const LoanDetail: React.FC = () => {
     assignedStaffName: '',
     customerName: '',
     customerPhone: '',
+    guardianRelation: '',
     spouseName: '',
     nomineeName: '',
     nomineePhone: '',
@@ -185,6 +188,7 @@ export const LoanDetail: React.FC = () => {
       assignedStaffName: loan.assignedStaffName || loan.assignedStaffId?.name || '',
       customerName: loan.customerName || loan.customerId?.name || '',
       customerPhone: loan.customerPhone || loan.customerId?.phone || '',
+      guardianRelation: loan.guardianRelation || loan.customerId?.guardianRelation || '',
       spouseName: loan.spouseName || loan.customerId?.spouseName || '',
       nomineeName: loan.nomineeName || loan.customerId?.nomineeName || '',
       nomineePhone: loan.nomineePhone || loan.customerId?.nomineePhone || '',
@@ -196,6 +200,24 @@ export const LoanDetail: React.FC = () => {
 
   const handleEditLoanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const custPhErr = validateOptionalPhone10(
+      editLoanForm.customerPhone,
+      'Customer Primary Phone',
+      loan?.customerPhone || loan?.customerId?.phone || ''
+    );
+    if (custPhErr) {
+      setEditLoanError(custPhErr);
+      return;
+    }
+    const nomPhErr = validateOptionalPhone10(
+      editLoanForm.nomineePhone,
+      'Nominee Phone',
+      loan?.nomineePhone || loan?.customerId?.nomineePhone || ''
+    );
+    if (nomPhErr) {
+      setEditLoanError(nomPhErr);
+      return;
+    }
     updateLoanMutation.mutate(editLoanForm);
   };
 
@@ -285,7 +307,8 @@ export const LoanDetail: React.FC = () => {
     amount: (p: any) => Number(p.amount || 0),
     paymentMethod: (p: any) => p.paymentMethod || '',
     receiptNumber: (p: any) => p.receiptNumber || '',
-    collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Staff',
+    collector: (p: any) =>
+      p.collectorId?.name || p.collectorName || loan?.assignedStaffId?.name || loan?.assignedStaffName || loan?.groupId?.staffName || 'Branch Staff',
     remarks: (p: any) => (p.isReversed ? 'REVERSED' : p.remarks || 'Master Ledger Repayment')
   });
 
@@ -359,6 +382,14 @@ export const LoanDetail: React.FC = () => {
         </Link>
 
         <div className="flex items-center gap-2">
+          <Link
+            to={`/loans/${id}/collection-card`}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold rounded-xl text-xs border border-blue-300 transition cursor-pointer shadow-xs"
+            title="View & Download Printable Collection Card Passbook PDF"
+          >
+            <Printer className="w-3.5 h-3.5 text-blue-700" />
+            <span>Collection Card / PDF</span>
+          </Link>
           {canEditLoan && (
             <button
               onClick={handleOpenEditLoan}
@@ -872,7 +903,9 @@ export const LoanDetail: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-4 py-2.5 font-mono text-stone-600 font-medium">{p.receiptNumber || '-'}</td>
-                    <td className="px-4 py-2.5 text-stone-700 font-medium">{p.collectorId?.name || p.collectorName || 'Branch Staff'}</td>
+                    <td className="px-4 py-2.5 text-stone-700 font-medium">
+                      {p.collectorId?.name || p.collectorName || loan?.assignedStaffId?.name || loan?.assignedStaffName || loan?.groupId?.staffName || 'Branch Staff'}
+                    </td>
                     <td className={`px-4 py-2.5 ${p.paymentMethod === 'DISCOUNT' ? 'text-purple-900 font-bold not-italic' : 'text-stone-600 italic'}`}>
                       {p.isReversed ? (
                         <span className="text-rose-600 font-bold not-italic">REVERSED</span>
@@ -923,10 +956,10 @@ export const LoanDetail: React.FC = () => {
                 </span>
               </div>
 
-              {/* Total Balance Outstanding */}
+              {/* Total Balance Due */}
               <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
                 <div>
-                  <span className="text-stone-800 font-bold block">Total Contractual Balance Due</span>
+                  <span className="text-stone-800 font-bold block">Total Balance Due</span>
                   <span className="text-[10px] text-stone-500 font-medium">All remaining principal, interest & dues</span>
                 </div>
                 <span className="font-mono font-black text-base text-rose-800">
@@ -934,10 +967,10 @@ export const LoanDetail: React.FC = () => {
                 </span>
               </div>
 
-              {/* Savings Return */}
+              {/* Total Savings Amount */}
               <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
                 <div>
-                  <span className="text-stone-800 font-bold block">Savings Return Accumulation</span>
+                  <span className="text-stone-800 font-bold block">Total Savings Amount</span>
                   <span className="text-[10px] text-stone-500 font-medium">Refunded to customer upon closing loan</span>
                 </div>
                 <span className="font-mono font-bold text-sm text-emerald-700">
@@ -971,7 +1004,7 @@ export const LoanDetail: React.FC = () => {
                 </div>
               </div>
 
-              {/* 3-Way Savings Return Option */}
+              {/* 2-Way Savings Return Option */}
               {(loan?.savingsAmount ?? quote?.savingsAmount ?? 0) > 0 && (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0) && (() => {
                 const savAmt = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
                 return (
@@ -983,17 +1016,12 @@ export const LoanDetail: React.FC = () => {
                       {([
                         {
                           val: 'RETURN_NOW' as const,
-                          title: 'Return Savings Separately Now',
+                          title: 'Savings returned to Customer',
                           desc: `Customer pays full balance; ₹${savAmt.toLocaleString('en-IN')} savings returned & booked in Cashbook.`
                         },
                         {
-                          val: 'OFFSET' as const,
-                          title: 'Offset Savings Against Payoff Amount',
-                          desc: `Deduct ₹${savAmt.toLocaleString('en-IN')} savings from balance; customer pays only the remaining net.`
-                        },
-                        {
                           val: 'HOLD' as const,
-                          title: 'Do Not Return Now (Hold for Later)',
+                          title: 'Savings Not returned to Customer',
                           desc: `Customer pays full balance; ₹${savAmt.toLocaleString('en-IN')} savings held & shown in Loans -> Savings Pending Return.`
                         }
                       ]).map((opt) => (
@@ -1029,8 +1057,7 @@ export const LoanDetail: React.FC = () => {
                 const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
                 const savingsRefund = savingsIncludedInPayable ? (loan?.savingsAmount ?? quote?.savingsAmount ?? 0) : 0;
                 const discountVal = Math.min(totalBalance, Math.max(0, manualDiscount || 0));
-                const isOffset = savingsReturnOption === 'OFFSET' && savingsIncludedInPayable;
-                const netPayoffAmount = Math.max(0, totalBalance - discountVal - (isOffset ? savingsRefund : 0));
+                const netPayoffAmount = Math.max(0, totalBalance - discountVal);
 
                 return (
                   <div className="bg-[#163322] p-3.5 rounded-xl border border-emerald-800/60 text-center shadow-xs">
@@ -1043,10 +1070,6 @@ export const LoanDetail: React.FC = () => {
                     {!savingsIncludedInPayable ? (
                       <p className="text-[10px] text-amber-200/80 mt-1">
                         (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount)
-                      </p>
-                    ) : isOffset && savingsRefund > 0 ? (
-                      <p className="text-[10px] text-amber-200/80 mt-1">
-                        (₹{totalBalance.toLocaleString('en-IN')} Due - ₹{discountVal.toLocaleString('en-IN')} Discount - ₹{savingsRefund.toLocaleString('en-IN')} Savings Offset)
                       </p>
                     ) : savingsReturnOption === 'HOLD' ? (
                       <p className="text-[10px] text-amber-200/80 mt-1">
@@ -1063,6 +1086,24 @@ export const LoanDetail: React.FC = () => {
             </div>
 
             <div className="space-y-3 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  const tag = 'Closed loan without collecting savings';
+                  setSettleRemarks((prev) => {
+                    const clean = prev.trim();
+                    if (clean.toLowerCase().includes(tag.toLowerCase())) return prev;
+                    return clean ? `${clean} — ${tag}` : tag;
+                  });
+                }}
+                className={`w-full px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                  settleRemarks.toLowerCase().includes('closed loan without collecting savings')
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-900 dark:bg-emerald-950/50 dark:border-emerald-500 dark:text-emerald-200'
+                    : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950 dark:bg-stone-800 dark:hover:bg-stone-700 dark:border-amber-700/60 dark:text-amber-200'
+                }`}
+              >
+                <span>Closed loan without collecting savings</span>
+              </button>
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Payment Method</label>
                 <select
@@ -1131,11 +1172,8 @@ export const LoanDetail: React.FC = () => {
                 <button
                   onClick={() => {
                     const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
-                    const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
-                    const savingsRefund = savingsIncludedInPayable ? (loan?.savingsAmount ?? quote?.savingsAmount ?? 0) : 0;
                     const discountVal = Math.min(totalBalance, Math.max(0, manualDiscount || 0));
-                    const isOffset = savingsReturnOption === 'OFFSET' && savingsIncludedInPayable;
-                    const netPayoffAmount = Math.max(0, totalBalance - discountVal - (isOffset ? savingsRefund : 0));
+                    const netPayoffAmount = Math.max(0, totalBalance - discountVal);
                     const loanBranchId = String(loan?.branchId?._id || loan?.branchId || selectedBranchId || '');
                     const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
                     const firstCa = branchObj?.currentAccounts?.[0];
@@ -1146,7 +1184,6 @@ export const LoanDetail: React.FC = () => {
                       currentAccountId: chosenCaId || undefined,
                       remarks: settleRemarks,
                       discountAmount: discountVal,
-                      deductSavings: isOffset,
                       returnSavings: savingsReturnOption !== 'HOLD',
                       settlementAmount: netPayoffAmount,
                       settlementDate: settleDate
@@ -1187,7 +1224,7 @@ export const LoanDetail: React.FC = () => {
             <div className="text-xs space-y-3">
               <div className="bg-amber-50/80 dark:bg-amber-950/40 p-3.5 rounded-xl border border-amber-200/70 dark:border-emerald-800/60 shadow-xs">
                 <p className="font-black text-stone-900 dark:text-amber-100 text-sm">{loan.customerId?.name}</p>
-                <p title={loan.loanNumber} className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account #{formatShortLoanNumber(loan.loanNumber)} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
+                <p title={loan.loanNumber} className="text-stone-600 dark:text-stone-400 font-medium mt-0.5">Account {formatShortLoanNumber(loan.loanNumber)} • ₹{loan.principal?.toLocaleString('en-IN')}</p>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/90 dark:bg-amber-900/60 border border-amber-300 dark:border-amber-700/80 text-[11px] font-bold text-amber-950 dark:text-amber-200 mt-2">
                   <span>Currently assigned:</span>
                   <span className="font-black text-amber-900 dark:text-amber-100">{loan.assignedStaffName || 'Branch Manager'}</span>
@@ -1268,7 +1305,7 @@ export const LoanDetail: React.FC = () => {
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Loan Account # *</label>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Account *</label>
                     <input
                       type="text"
                       required
@@ -1320,7 +1357,6 @@ export const LoanDetail: React.FC = () => {
                       <option value="THURSDAY">THURSDAY</option>
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
-                      <option value="SUNDAY">SUNDAY</option>
                       <option value="MONTHLY">MONTHLY</option>
                     </select>
                   </div>
@@ -1526,23 +1562,39 @@ export const LoanDetail: React.FC = () => {
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Customer Primary Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editLoanForm.customerPhone}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerPhone: e.target.value })}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerPhone: sanitizePhoneInput(e.target.value) })}
                       placeholder="10-digit number"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Spouse Name</label>
-                    <input
-                      type="text"
-                      value={editLoanForm.spouseName}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, spouseName: e.target.value })}
-                      placeholder="Spouse / Husband Name"
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                    <label className="block font-bold text-stone-800 mb-1">Husband / Father Name</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={editLoanForm.guardianRelation}
+                        onChange={(e) => setEditLoanForm({ ...editLoanForm, guardianRelation: e.target.value })}
+                        className="w-24 shrink-0 px-2 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="">—</option>
+                        <option value="W/O">W/O</option>
+                        <option value="D/O">D/O</option>
+                        <option value="S/O">S/O</option>
+                        <option value="C/O">C/O</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={editLoanForm.spouseName}
+                        onChange={(e) => setEditLoanForm({ ...editLoanForm, spouseName: e.target.value })}
+                        placeholder="Spouse / Father Name"
+                        className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -1559,10 +1611,13 @@ export const LoanDetail: React.FC = () => {
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Nominee Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editLoanForm.nomineePhone}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineePhone: e.target.value })}
-                      placeholder="Nominee contact number"
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineePhone: sanitizePhoneInput(e.target.value) })}
+                      placeholder="10-digit mobile"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>

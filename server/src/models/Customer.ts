@@ -5,6 +5,7 @@ export interface ICustomer extends Document {
   customerId: string;
   name: string;
   phone: string;
+  guardianRelation?: 'W/O' | 'D/O' | 'S/O' | 'C/O' | '';
   spouseName?: string;
   nomineeName?: string;
   nomineeRelationship?: string;
@@ -33,6 +34,7 @@ const CustomerSchema: Schema = new Schema(
     customerId: { type: String, required: true, unique: true, uppercase: true, trim: true },
     name: { type: String, required: true, trim: true },
     phone: { type: String, default: '', trim: true },
+    guardianRelation: { type: String, enum: ['', 'W/O', 'D/O', 'S/O', 'C/O'], default: '' },
     spouseName: { type: String, default: '', trim: true },
     nomineeName: { type: String, default: '', trim: true },
     nomineeRelationship: { type: String, default: '', trim: true },

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
+import { sanitizePhoneInput, validateOptionalPhone10, validateRequiredPhone10 } from '../utils/phoneValidation';
 import { 
   HandCoins, 
   Plus, 
@@ -70,7 +71,7 @@ const WEEKDAY_INDEX_MAP: Record<string, number> = {
   SUNDAY: 0, MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6
 };
 
-const computeFirstInstallmentDateStr = (params: {
+const computeFirstInstallmentDateDetails = (params: {
   loanDate: string;
   frequency: 'WEEKLY' | 'MONTHLY' | string;
   collectionDay: string;
@@ -78,10 +79,14 @@ const computeFirstInstallmentDateStr = (params: {
   monthlyDayOfMonth?: number;
   monthlyWeekOrdinal?: number;
   monthlyWeekday?: string;
-}): string => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(params.loanDate || ''))) return '';
+}): { dateStr: string; adjustedFromSunday: boolean; nominalSundayStr?: string } => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(params.loanDate || ''))) {
+    return { dateStr: '', adjustedFromSunday: false };
+  }
   const base = new Date(`${params.loanDate}T12:00:00Z`);
-  if (isNaN(base.getTime())) return '';
+  if (isNaN(base.getTime())) {
+    return { dateStr: '', adjustedFromSunday: false };
+  }
 
   const effectiveFreq = params.collectionDay === 'MONTHLY' ? 'MONTHLY' : (params.frequency || 'WEEKLY');
   if (effectiveFreq === 'WEEKLY') {
@@ -93,13 +98,14 @@ const computeFirstInstallmentDateStr = (params: {
     }
     const d = new Date(base);
     d.setUTCDate(d.getUTCDate() + daysToAdd);
-    return d.toISOString().split('T')[0];
+    return { dateStr: d.toISOString().split('T')[0], adjustedFromSunday: false };
   }
 
   const nextMonthIdx = base.getUTCMonth() + 1;
   const targetYear = base.getUTCFullYear() + Math.floor(nextMonthIdx / 12);
   const targetMonth = ((nextMonthIdx % 12) + 12) % 12;
 
+  let monthlyDate: Date;
   if (params.monthlyScheduleType === 'DAY_OF_WEEK_PATTERN') {
     const dayIdx = WEEKDAY_INDEX_MAP[String(params.monthlyWeekday || 'FRIDAY').toUpperCase().trim()] ?? 5;
     const firstOfMonth = new Date(Date.UTC(targetYear, targetMonth, 1, 12, 0, 0));
@@ -108,13 +114,32 @@ const computeFirstInstallmentDateStr = (params: {
     let targetDay = 1 + offset + (((params.monthlyWeekOrdinal || 2) - 1) * 7);
     const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
     if (targetDay > daysInMonth) targetDay -= 7;
-    return new Date(Date.UTC(targetYear, targetMonth, targetDay, 12, 0, 0)).toISOString().split('T')[0];
+    monthlyDate = new Date(Date.UTC(targetYear, targetMonth, targetDay, 12, 0, 0));
+  } else {
+    const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(daysInMonth, Math.max(1, Number(params.monthlyDayOfMonth) || 5));
+    monthlyDate = new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0));
   }
 
-  const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(daysInMonth, Math.max(1, Number(params.monthlyDayOfMonth) || 5));
-  return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0)).toISOString().split('T')[0];
+  // Monthly installments landing on Sunday move to the previous day (Saturday)
+  if (monthlyDate.getUTCDay() === 0) {
+    const nominalSundayStr = monthlyDate.toISOString().split('T')[0];
+    monthlyDate.setUTCDate(monthlyDate.getUTCDate() - 1);
+    return {
+      dateStr: monthlyDate.toISOString().split('T')[0],
+      adjustedFromSunday: true,
+      nominalSundayStr
+    };
+  }
+
+  return {
+    dateStr: monthlyDate.toISOString().split('T')[0],
+    adjustedFromSunday: false
+  };
 };
+
+const computeFirstInstallmentDateStr = (params: Parameters<typeof computeFirstInstallmentDateDetails>[0]): string =>
+  computeFirstInstallmentDateDetails(params).dateStr;
 
 function expandSlabsToSchedule(slabs: AmortizationSlab[]): WeekAmortization[] {
   const schedule: WeekAmortization[] = [];
@@ -182,6 +207,7 @@ export const Loans: React.FC = () => {
     assignedStaffName: '',
     customerName: '',
     customerPhone: '',
+    guardianRelation: '',
     spouseName: '',
     nomineeName: '',
     nomineePhone: '',
@@ -223,10 +249,12 @@ export const Loans: React.FC = () => {
   const [selectedDayFilter, setSelectedDayFilter] = useState('ALL');
   const [staffFilter, setStaffFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('newest');
+  const [hasExplicitSort, setHasExplicitSort] = useState(false);
 
   // Multi-select & Bulk Transfer + Pagination States
   const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
-  const loanPageScope = `${selectedBranchId}|${selectedDayFilter}|${statusFilter}|${staffFilter}|${debouncedSearch}|${dateFilter}|${String(showClosed)}|${String(pageSize)}`;
+  const [selectionMode, setSelectionMode] = useState<'CUSTOMER' | 'GROUP'>('CUSTOMER');
+  const loanPageScope = `${selectedBranchId}|${selectedDayFilter}|${statusFilter}|${staffFilter}|${debouncedSearch}|${dateFilter}|${String(showClosed)}|${String(showSavingsPending)}|${selectionMode}|${String(pageSize)}`;
   const [selectedLoanIds, setSelectedLoanIds] = useScopedState<string[]>(EMPTY_STRING_ARRAY, loanPageScope);
   const [currentPage, setCurrentPage] = useScopedState<number>(1, loanPageScope);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -234,7 +262,6 @@ export const Loans: React.FC = () => {
   const [transferStaffId, setTransferStaffId] = useState('');
   const [transferType, setTransferType] = useState<'PERMANENT' | 'TEMPORARY'>('PERMANENT');
   const [transferRemarks, setTransferRemarks] = useState('');
-  const [selectionMode, setSelectionMode] = useState<'CUSTOMER' | 'GROUP'>('CUSTOMER');
   const [expandedGroupIds, setExpandedGroupIds] = useState<string[]>([]);
   const [subGroupSort, setSubGroupSort] = useState<SortState | null>(null);
   const [modalPaySort, setModalPaySort] = useState<SortState | null>(null);
@@ -288,6 +315,7 @@ export const Loans: React.FC = () => {
       customCustomerId: '',
       customerName: name,
       customerPhone: phone,
+      guardianRelation: (searchParams.get('guardianRelation') || 'W/O') as '' | 'W/O' | 'D/O' | 'S/O' | 'C/O',
       spouseName: spouse,
       area: place,
       nomineeName: nominee,
@@ -334,16 +362,45 @@ export const Loans: React.FC = () => {
     byName: string;
   } | null>(null);
   const [isFirstDueDateManual, setIsFirstDueDateManual] = useState(false);
+  const [manualSundayAdjustedNotice, setManualSundayAdjustedNotice] = useState<{ from: string; to: string } | null>(null);
+
+  const isServerPaginated = !showSavingsPending && selectionMode === 'CUSTOMER' && pageSize !== 'ALL';
 
   // Queries
   const { data: loansData, isLoading, dataUpdatedAt: loansDataUpdatedAt } = useQuery({
-    queryKey: ['loans', selectedBranchId, statusFilter, staffFilter, debouncedSearch, user?.role, user?._id],
+    queryKey: [
+      'loans',
+      selectedBranchId,
+      statusFilter,
+      staffFilter,
+      selectedDayFilter,
+      debouncedSearch,
+      dateFilter,
+      showClosed,
+      showSavingsPending,
+      selectionMode,
+      sortBy,
+      hasExplicitSort,
+      isServerPaginated ? currentPage : 1,
+      isServerPaginated ? pageSize : 'ALL',
+      user?.role,
+      user?._id
+    ],
     queryFn: () => api.getLoans({
       branchId: selectedBranchId,
-      status: statusFilter !== 'ALL' ? statusFilter : undefined,
+      status: !showSavingsPending && statusFilter !== 'ALL' ? statusFilter : undefined,
       assignedStaffId: staffFilter !== 'ALL' ? staffFilter : undefined,
+      collectionDay: selectedDayFilter !== 'ALL' ? selectedDayFilter : undefined,
+      date: dateFilter || undefined,
       search: debouncedSearch || undefined,
-      limit: 10000
+      sortBy,
+      excludeClosed: !showSavingsPending && statusFilter === 'ALL' && !showClosed ? 'true' : undefined,
+      closedFirst: !showSavingsPending && statusFilter === 'ALL' && showClosed && !hasExplicitSort ? 'true' : undefined,
+      savingsPending: showSavingsPending ? 'true' : undefined,
+      includeCounts: 'true',
+      compact: 'true',
+      page: isServerPaginated ? currentPage : 1,
+      limit: isServerPaginated ? pageSize : 'ALL'
     }),
     placeholderData: (previousData) => previousData,
     staleTime: 60 * 1000
@@ -408,6 +465,7 @@ export const Loans: React.FC = () => {
       cycle: nextCycle,
       customerName: autoUrlCustomer.name,
       customerPhone: autoUrlCustomer.phone || '',
+      guardianRelation: autoUrlCustomer.guardianRelation || '',
       spouseName: autoUrlCustomer.spouseName || '',
       area: autoUrlCustomer.area || rawManagerLoanForm.area,
       nomineeName: autoUrlCustomer.nomineeName || '',
@@ -464,23 +522,25 @@ export const Loans: React.FC = () => {
     }
 
     return list.sort((a: any, b: any) => {
-      const isClosedA = a.status === 'CLOSED' || a.status === 'SETTLED';
-      const isClosedB = b.status === 'CLOSED' || b.status === 'SETTLED';
-      if (showClosed) {
-        if (isClosedA && !isClosedB) return -1; // Closed at top
-        if (!isClosedA && isClosedB) return 1;  // Live below
-      } else {
-        if (isClosedA && !isClosedB) return 1;
-        if (!isClosedA && isClosedB) return -1;
+      if (!hasExplicitSort) {
+        const isClosedA = a.status === 'CLOSED' || a.status === 'SETTLED';
+        const isClosedB = b.status === 'CLOSED' || b.status === 'SETTLED';
+        if (showClosed) {
+          if (isClosedA && !isClosedB) return -1; // Closed at top
+          if (!isClosedA && isClosedB) return 1;  // Live below
+        } else {
+          if (isClosedA && !isClosedB) return 1;
+          if (!isClosedA && isClosedB) return -1;
+        }
       }
 
       switch (sortBy) {
         case 'oldest':
           return new Date(a.loanDate || a.createdAt).getTime() - new Date(b.loanDate || b.createdAt).getTime();
         case 'loanNumber_asc':
-          return (a.loanNumber || '').localeCompare(b.loanNumber || '');
+          return formatShortLoanNumber(a.loanNumber || '').localeCompare(formatShortLoanNumber(b.loanNumber || ''), undefined, { numeric: true });
         case 'loanNumber_desc':
-          return (b.loanNumber || '').localeCompare(a.loanNumber || '');
+          return formatShortLoanNumber(b.loanNumber || '').localeCompare(formatShortLoanNumber(a.loanNumber || ''), undefined, { numeric: true });
         case 'name_asc':
           return (a.customerId?.name || a.customerName || '').localeCompare(b.customerId?.name || b.customerName || '');
         case 'name_desc':
@@ -538,7 +598,7 @@ export const Loans: React.FC = () => {
           return new Date(b.loanDate || b.createdAt).getTime() - new Date(a.loanDate || a.createdAt).getTime();
       }
     });
-  }, [rawLoans, selectedDayFilter, sortBy, showClosed, statusFilter, dateFilter]);
+  }, [rawLoans, selectedDayFilter, sortBy, showClosed, statusFilter, dateFilter, hasExplicitSort]);
 
   const returnSavingsMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.returnSavings(id, data),
@@ -574,23 +634,39 @@ export const Loans: React.FC = () => {
   }, [allSavingsPendingLoans, selectedDayFilter]);
 
   const handleToggleSort = (ascKey: string, descKey: string) => {
+    setHasExplicitSort(true);
     setSortBy(prev => prev === ascKey ? descKey : ascKey);
+    setCurrentPage(1);
   };
 
   const loans = visibleLoans;
+  const savingsPendingBadgeCount = Number(loansData?.counts?.savingsPendingCount ?? allSavingsPendingLoans.length);
+  const closedLoansBadgeCount = Number(
+    loansData?.counts?.closedCount ??
+    (loansData?.loans || []).filter((l: any) => l.status === 'CLOSED' || l.status === 'SETTLED').length
+  );
 
   // Pagination calculations for Customer-Wise Table
-  const totalLoansCount = loans.length;
-  const totalLoanPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalLoansCount / pageSize));
-
+  const totalLoansCount = isServerPaginated
+    ? Number(loansData?.pagination?.total ?? loans.length)
+    : loans.length;
+  const totalLoanPages = pageSize === 'ALL'
+    ? 1
+    : isServerPaginated
+      ? Math.max(1, Number(loansData?.pagination?.pages ?? Math.ceil(totalLoansCount / Number(pageSize))))
+      : Math.max(1, Math.ceil(totalLoansCount / Number(pageSize)));
   const safeCurrentPage = Math.min(currentPage, totalLoanPages);
-  const startLoanIndex = pageSize === 'ALL' ? 0 : (safeCurrentPage - 1) * pageSize;
-  const endLoanIndex = pageSize === 'ALL' ? totalLoansCount : Math.min(startLoanIndex + pageSize, totalLoansCount);
+  const startLoanIndex = pageSize === 'ALL' ? 0 : (safeCurrentPage - 1) * Number(pageSize);
+  const endLoanIndex = pageSize === 'ALL'
+    ? totalLoansCount
+    : isServerPaginated
+      ? Math.min(startLoanIndex + loans.length, totalLoansCount)
+      : Math.min(startLoanIndex + Number(pageSize), totalLoansCount);
 
   const pagedLoans = React.useMemo(() => {
-    if (pageSize === 'ALL') return loans;
+    if (pageSize === 'ALL' || isServerPaginated) return loans;
     return loans.slice(startLoanIndex, endLoanIndex);
-  }, [loans, startLoanIndex, endLoanIndex, pageSize]);
+  }, [loans, startLoanIndex, endLoanIndex, pageSize, isServerPaginated]);
 
   const visibleLoanCount = useProgressiveRender(pagedLoans.length, 15, 25, Boolean(debouncedSearch.trim()));
   const renderedLoans = React.useMemo(
@@ -790,8 +866,8 @@ export const Loans: React.FC = () => {
     ? managerLoanForm.groupName
     : (managerLoanForm.groupName || `GROUP - ${nextGroupNo}`);
 
-  const autoFirstInstallmentDate = React.useMemo(
-    () => computeFirstInstallmentDateStr(managerLoanForm),
+  const autoFirstInstallmentDetails = React.useMemo(
+    () => computeFirstInstallmentDateDetails(managerLoanForm),
     [
       managerLoanForm.loanDate,
       managerLoanForm.frequency,
@@ -802,6 +878,8 @@ export const Loans: React.FC = () => {
       managerLoanForm.monthlyWeekday
     ]
   );
+  const autoFirstInstallmentDate = autoFirstInstallmentDetails.dateStr;
+  void computeFirstInstallmentDateStr;
   const effectiveFirstInstallmentDate =
     isFirstDueDateManual && managerLoanForm.firstInstallmentDate
       ? managerLoanForm.firstInstallmentDate
@@ -833,6 +911,7 @@ export const Loans: React.FC = () => {
         cycle: localSuggested,
         customerName: cust.name,
         customerPhone: cust.phone || '',
+        guardianRelation: cust.guardianRelation || '',
         spouseName: cust.spouseName || '',
         area: cust.area || prev.area,
         nomineeName: cust.nomineeName || '',
@@ -870,6 +949,7 @@ export const Loans: React.FC = () => {
     setKycDuplicateWarning(null);
     setSelectedNoReloanWarning(null);
     setIsFirstDueDateManual(false);
+    setManualSundayAdjustedNotice(null);
     const todayIst = getIstDateString();
     const todayDateObj = new Date(`${todayIst}T12:00:00Z`);
     setManagerLoanForm(prev => ({
@@ -878,6 +958,7 @@ export const Loans: React.FC = () => {
       customCustomerId: '',
       customerName: '',
       customerPhone: '',
+      guardianRelation: 'W/O',
       spouseName: '',
       area: '',
       nomineeName: '',
@@ -1089,6 +1170,7 @@ export const Loans: React.FC = () => {
       cycle: 1,
       customerName: '',
       customerPhone: '',
+      guardianRelation: 'W/O',
       spouseName: '',
       nomineeName: '',
       nomineePhone: '',
@@ -1228,14 +1310,14 @@ export const Loans: React.FC = () => {
       alert('Please select a specific active branch in the top header before creating a loan.');
       return;
     }
-    const custDigits = String(managerLoanForm.customerPhone || '').replace(/\D/g, '');
-    const nomDigits = String(managerLoanForm.nomineePhone || '').replace(/\D/g, '');
+    const custErr = validateRequiredPhone10(managerLoanForm.customerPhone, 'Customer Phone No');
+    const nomErr = validateRequiredPhone10(managerLoanForm.nomineePhone, 'Nominee Phone No');
     const missing: string[] = [];
     if (!String(managerLoanForm.customerName || '').trim()) missing.push('Customer Name');
-    if (custDigits.length < 10) missing.push('Customer Phone No (10 digits)');
+    if (custErr) missing.push('Customer Phone No (exact 10 digits)');
     if (!String(managerLoanForm.area || '').trim()) missing.push('Area / Place');
     if (!String(managerLoanForm.nomineeName || '').trim()) missing.push('Nominee Name');
-    if (nomDigits.length < 10) missing.push('Nominee Phone No (10 digits)');
+    if (nomErr) missing.push('Nominee Phone No (exact 10 digits)');
     if (!String(managerLoanForm.aadharNumber || '').trim()) missing.push('Aadhaar Number');
     if (!String(effectiveGroupNo || '').trim()) missing.push('Group No');
     if (!String(effectiveGroupName || '').trim()) missing.push('Group Name');
@@ -1368,6 +1450,7 @@ export const Loans: React.FC = () => {
       assignedStaffName: l.assignedStaffName || l.assignedStaffId?.name || '',
       customerName: l.customerName || l.customerId?.name || '',
       customerPhone: l.customerPhone || l.customerId?.phone || '',
+      guardianRelation: l.guardianRelation || l.customerId?.guardianRelation || '',
       spouseName: l.spouseName || l.customerId?.spouseName || '',
       nomineeName: l.nomineeName || l.customerId?.nomineeName || '',
       nomineePhone: l.nomineePhone || l.customerId?.nomineePhone || '',
@@ -1379,6 +1462,24 @@ export const Loans: React.FC = () => {
 
   const handleEditLoanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const custPhErr = validateOptionalPhone10(
+      editLoanForm.customerPhone,
+      'Customer Primary Phone',
+      editingLoan?.customerPhone || editingLoan?.customerId?.phone || ''
+    );
+    if (custPhErr) {
+      setEditLoanError(custPhErr);
+      return;
+    }
+    const nomPhErr = validateOptionalPhone10(
+      editLoanForm.nomineePhone,
+      'Nominee Phone',
+      editingLoan?.nomineePhone || editingLoan?.customerId?.nomineePhone || ''
+    );
+    if (nomPhErr) {
+      setEditLoanError(nomPhErr);
+      return;
+    }
     updateLoanMutation.mutate({
       id: editingLoan._id,
       data: editLoanForm
@@ -1435,11 +1536,11 @@ export const Loans: React.FC = () => {
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
                 showSavingsPending
                   ? 'bg-amber-400 text-stone-950'
-                  : allSavingsPendingLoans.length > 0
+                  : savingsPendingBadgeCount > 0
                     ? 'bg-rose-100 text-rose-800 border border-rose-300'
                     : 'bg-[#dcebe0] text-stone-700'
               }`}>
-                {allSavingsPendingLoans.length}
+                {savingsPendingBadgeCount}
               </span>
             </button>
           )}
@@ -1447,7 +1548,7 @@ export const Loans: React.FC = () => {
           {!isStaff && (
             <button
               type="button"
-              onClick={() => { setShowSavingsPending(false); setShowClosed(prev => !prev); }}
+              onClick={() => { setShowSavingsPending(false); setHasExplicitSort(false); setShowClosed(prev => !prev); }}
               className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs border shrink-0 whitespace-nowrap ${
                 showClosed
                   ? 'bg-[#1f6337] text-white border-emerald-800/60'
@@ -1460,7 +1561,7 @@ export const Loans: React.FC = () => {
               <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
                 showClosed ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-700 dark:!text-emerald-100'
               }`}>
-                {(loansData?.loans || []).filter((l: any) => l.status === 'CLOSED' || l.status === 'SETTLED').length}
+                {closedLoansBadgeCount}
               </span>
             </button>
           )}
@@ -1536,7 +1637,7 @@ export const Loans: React.FC = () => {
         <div className="bg-[#edf5ef] dark:bg-[#112419] p-2.5 rounded-2xl border border-[#cde0d3] dark:border-emerald-900/40 space-y-2">
           {/* Line 1: All Route Day Buttons in Same Div */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((df) => (
+            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'].map((df) => (
               <button
                 key={df}
                 type="button"
@@ -1596,7 +1697,7 @@ export const Loans: React.FC = () => {
                 { value: 'ACTIVE', label: 'ACTIVE' },
                 { value: 'LIVE_OD', label: 'PENDING' },
                 { value: 'CLOSED_OD', label: 'OVERDUE' },
-                { value: 'BAD_DEBT', label: 'BAD_DEBT' },
+                { value: 'BAD_DEBT', label: 'BAD DEBTS' },
                 { value: 'CLOSED', label: 'CLOSED' },
                 { value: 'SETTLED', label: 'SETTLED / PAID' },
                 { value: 'SUBMITTED', label: 'SUBMITTED' },
@@ -1664,7 +1765,7 @@ export const Loans: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
                 <tr>
-                  <th className="px-3 py-2.5">Loan #</th>
+                  <th className="px-3 py-2.5">Loan Account</th>
                   <th className="px-3 py-2.5">Customer &amp; Phone</th>
                   <th className="px-3 py-2.5">Group / Route</th>
                   <th className="px-3 py-2.5">Closed Date</th>
@@ -1773,7 +1874,7 @@ export const Loans: React.FC = () => {
                 
                 <th className="px-2.5 py-2.5 cursor-pointer select-none border-b border-[#cde0d3] dark:border-[#244733] whitespace-nowrap" onClick={() => handleToggleSort('loanNumber_asc', 'loanNumber_desc')}>
                   <div className="flex items-center gap-1">
-                    <span>Loan Account #</span>
+                    <span>Loan Account</span>
                     {sortBy === 'loanNumber_asc' ? (
                       <ArrowUp className="w-3 h-3 text-amber-700" />
                     ) : sortBy === 'loanNumber_desc' ? (
@@ -2092,8 +2193,8 @@ export const Loans: React.FC = () => {
                             </button>
                           )}
 
-                          {/* Manager Review / Approve Button (requires DELETE) */}
-                          {getPageCapabilities(user, 'loans', extractBranchId(l.branchId) || selectedBranchId).canDelete &&
+                          {/* Manager Review / Approve Button (requires EDIT) */}
+                          {getPageCapabilities(user, 'loans', extractBranchId(l.branchId) || selectedBranchId).canEdit &&
                             (l.status === 'SUBMITTED' || l.status === 'PENDING_VERIFICATION' || l.status === 'VERIFIED') && (
                             <button
                               onClick={() => setReviewLoan(l)}
@@ -2346,7 +2447,7 @@ export const Loans: React.FC = () => {
                               <div>
                                 <span className="font-bold text-stone-900 block">{grp.groupName}</span>
                                 <span className="font-mono text-[10px] text-stone-500 font-semibold">
-                                  Group #{grp.groupCode}
+                                  Group {grp.groupCode}
                                 </span>
                               </div>
                             </div>
@@ -2422,7 +2523,7 @@ export const Loans: React.FC = () => {
                                   <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider text-[10px]">
                                     <tr>
                                       {canMutate && <th className="px-3 py-2 w-9 text-center">Select</th>}
-                                      <SortableTh label="Loan Account #" sortKey="loanNumber" sortState={subGroupSort} onSort={toggleSubGroupSort} className="px-3 py-2" />
+                                      <SortableTh label="Loan Account" sortKey="loanNumber" sortState={subGroupSort} onSort={toggleSubGroupSort} className="px-3 py-2" />
                                       <SortableTh label="Customer Name" sortKey="customerName" sortState={subGroupSort} onSort={toggleSubGroupSort} className="px-3 py-2" />
                                       <SortableTh label="Phone" sortKey="phone" sortState={subGroupSort} onSort={toggleSubGroupSort} className="px-3 py-2" />
                                       <SortableTh label="Principal" sortKey="principal" sortState={subGroupSort} onSort={toggleSubGroupSort} className="px-3 py-2" defaultDir="desc" />
@@ -2559,7 +2660,7 @@ export const Loans: React.FC = () => {
               <div>
                 <p className="font-bold text-stone-900">{verifyingLoan.customerId?.name}</p>
                 <p className="text-[11px] text-stone-600 font-medium">
-                  {verifyingLoan.groupId?.name} • Loan #<span title={verifyingLoan.loanNumber}>{formatShortLoanNumber(verifyingLoan.loanNumber)}</span>
+                  {verifyingLoan.groupId?.name} • <span title={verifyingLoan.loanNumber}>{formatShortLoanNumber(verifyingLoan.loanNumber)}</span>
                 </p>
                 <p className="text-[11px] text-stone-500">{verifyingLoan.customerId?.area || 'Tamil Nadu'}</p>
               </div>
@@ -3273,13 +3374,17 @@ export const Loans: React.FC = () => {
                     </label>
                     <input
                       type="tel"
+                      inputMode="numeric"
                       required
                       minLength={10}
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       placeholder="10-digit mobile"
                       value={managerLoanForm.customerPhone}
                       onChange={(e) => {
-                        setManagerLoanForm({ ...managerLoanForm, customerPhone: e.target.value });
-                        checkDuplicateKYC('phone', e.target.value);
+                        const clean = sanitizePhoneInput(e.target.value);
+                        setManagerLoanForm({ ...managerLoanForm, customerPhone: clean });
+                        checkDuplicateKYC('phone', clean);
                       }}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500"
                     />
@@ -3295,6 +3400,38 @@ export const Loans: React.FC = () => {
                       placeholder="e.g. Punjai Puliyampatti"
                       value={managerLoanForm.area}
                       onChange={(e) => setManagerLoanForm({ ...managerLoanForm, area: e.target.value })}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Relation (W/O / D/O)
+                    </label>
+                    <select
+                      value={managerLoanForm.guardianRelation}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, guardianRelation: e.target.value as '' | 'W/O' | 'D/O' | 'S/O' | 'C/O' })}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500"
+                    >
+                      {managerLoanForm.customerId && <option value="">— (Keep Unset)</option>}
+                      <option value="W/O">W/O (Wife of / Husband)</option>
+                      <option value="D/O">D/O (Daughter of / Father)</option>
+                      <option value="S/O">S/O (Son of)</option>
+                      <option value="C/O">C/O (Care of)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Husband / Father Name
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Enter husband / father name"
+                      value={managerLoanForm.spouseName}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, spouseName: e.target.value })}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -3342,11 +3479,14 @@ export const Loans: React.FC = () => {
                     </label>
                     <input
                       type="tel"
+                      inputMode="numeric"
                       required
                       minLength={10}
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       placeholder="10-digit mobile"
                       value={managerLoanForm.nomineePhone}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, nomineePhone: e.target.value })}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, nomineePhone: sanitizePhoneInput(e.target.value) })}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -3518,7 +3658,7 @@ export const Loans: React.FC = () => {
                                 <div className="flex items-center gap-2">
                                   <span className="font-bold text-amber-200 text-xs">{g.name}</span>
                                   <span className="font-mono text-[10px] bg-amber-950/80 text-amber-400 px-1.5 py-0.5 rounded border border-emerald-900/60">
-                                    Group #{g.groupCode}
+                                    Group {g.groupCode}
                                   </span>
                                 </div>
                                 <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-2">
@@ -3545,7 +3685,7 @@ export const Loans: React.FC = () => {
                   <div className="flex items-center justify-between p-2 rounded-lg bg-amber-950/40 border border-emerald-800/40 text-[11px]">
                     <span className="text-amber-300 font-semibold flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Linked Existing Group: <strong>{managerLoanForm.groupName}</strong> (Group #{managerLoanForm.groupNo}) • {managerLoanForm.collectionDay}</span>
+                      <span>Linked Existing Group: <strong>{managerLoanForm.groupName}</strong> (Group {managerLoanForm.groupNo}) • {managerLoanForm.collectionDay}</span>
                     </span>
                     <button
                       type="button"
@@ -3616,7 +3756,6 @@ export const Loans: React.FC = () => {
                       <option value="THURSDAY">THURSDAY</option>
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
-                      <option value="SUNDAY">SUNDAY</option>
                       <option value="MONTHLY">MONTHLY</option>
                     </select>
                   </div>
@@ -3762,10 +3901,25 @@ export const Loans: React.FC = () => {
                       required
                       value={effectiveFirstInstallmentDate}
                       onChange={(e) => {
+                        let nextVal = e.target.value;
+                        const isMonthlyMode = managerLoanForm.frequency === 'MONTHLY' || managerLoanForm.collectionDay === 'MONTHLY';
+                        if (isMonthlyMode && /^\d{4}-\d{2}-\d{2}$/.test(nextVal)) {
+                          const picked = new Date(`${nextVal}T12:00:00Z`);
+                          if (!isNaN(picked.getTime()) && picked.getUTCDay() === 0) {
+                            const orig = nextVal;
+                            picked.setUTCDate(picked.getUTCDate() - 1);
+                            nextVal = picked.toISOString().split('T')[0];
+                            setManualSundayAdjustedNotice({ from: orig, to: nextVal });
+                          } else {
+                            setManualSundayAdjustedNotice(null);
+                          }
+                        } else {
+                          setManualSundayAdjustedNotice(null);
+                        }
                         setIsFirstDueDateManual(true);
                         setManagerLoanForm(prev => ({
                           ...prev,
-                          firstInstallmentDate: e.target.value
+                          firstInstallmentDate: nextVal
                         }));
                       }}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500 font-bold"
@@ -3779,6 +3933,7 @@ export const Loans: React.FC = () => {
                           type="button"
                           onClick={() => {
                             setIsFirstDueDateManual(false);
+                            setManualSundayAdjustedNotice(null);
                             setManagerLoanForm(prev => ({ ...prev, firstInstallmentDate: '' }));
                           }}
                           className="text-amber-400 hover:text-amber-200 underline font-bold cursor-pointer"
@@ -3787,6 +3942,13 @@ export const Loans: React.FC = () => {
                         </button>
                       )}
                     </div>
+                    {((!isFirstDueDateManual && autoFirstInstallmentDetails.adjustedFromSunday && autoFirstInstallmentDetails.nominalSundayStr) || (isFirstDueDateManual && manualSundayAdjustedNotice)) && (
+                      <div className="mt-1 text-[10px] font-bold text-emerald-300 bg-emerald-950/50 border border-emerald-700/50 rounded-lg px-2 py-1">
+                        {isFirstDueDateManual && manualSundayAdjustedNotice
+                          ? `Sunday (${manualSundayAdjustedNotice.from}) moved to Saturday (${manualSundayAdjustedNotice.to})`
+                          : `Sunday (${autoFirstInstallmentDetails.nominalSundayStr}) automatically moved to Saturday (${autoFirstInstallmentDetails.dateStr})`}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -3839,7 +4001,7 @@ export const Loans: React.FC = () => {
                               className="w-20 bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-200 font-black text-center focus:outline-none focus:border-emerald-500 font-mono"
                             />
                             <span className="text-[11px] text-stone-300">
-                              Monthly installment falls on the <strong>{getDayOrdinal(managerLoanForm.monthlyDayOfMonth)}</strong> of every calendar month.
+                              Monthly installment falls on the <strong>{getDayOrdinal(managerLoanForm.monthlyDayOfMonth)}</strong> of every calendar month (automatically moved to previous Saturday if it falls on Sunday).
                             </span>
                           </div>
                         </div>
@@ -3876,7 +4038,6 @@ export const Loans: React.FC = () => {
                               <option value="THURSDAY">THURSDAY</option>
                               <option value="FRIDAY">FRIDAY</option>
                               <option value="SATURDAY">SATURDAY</option>
-                              <option value="SUNDAY">SUNDAY</option>
                             </select>
                           </div>
                         </>
@@ -4257,7 +4418,7 @@ export const Loans: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block font-bold text-stone-800 mb-1">
-                      Loan Account # *
+                      Loan Account *
                       <span className="text-[10px] text-amber-700 ml-1 font-normal">(Embeds Customer ID)</span>
                     </label>
                     <input
@@ -4344,7 +4505,6 @@ export const Loans: React.FC = () => {
                       <option value="THURSDAY">THURSDAY</option>
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
-                      <option value="SUNDAY">SUNDAY</option>
                       <option value="MONTHLY">MONTHLY</option>
                     </select>
                   </div>
@@ -4550,23 +4710,39 @@ export const Loans: React.FC = () => {
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Customer Primary Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editLoanForm.customerPhone}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerPhone: e.target.value })}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, customerPhone: sanitizePhoneInput(e.target.value) })}
                       placeholder="10-digit number"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Spouse Name</label>
-                    <input
-                      type="text"
-                      value={editLoanForm.spouseName}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, spouseName: e.target.value })}
-                      placeholder="Spouse / Husband Name"
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                    <label className="block font-bold text-stone-800 mb-1">Husband / Father Name</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={editLoanForm.guardianRelation}
+                        onChange={(e) => setEditLoanForm({ ...editLoanForm, guardianRelation: e.target.value })}
+                        className="w-24 shrink-0 px-2 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="">—</option>
+                        <option value="W/O">W/O</option>
+                        <option value="D/O">D/O</option>
+                        <option value="S/O">S/O</option>
+                        <option value="C/O">C/O</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={editLoanForm.spouseName}
+                        onChange={(e) => setEditLoanForm({ ...editLoanForm, spouseName: e.target.value })}
+                        placeholder="Spouse / Father Name"
+                        className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
                   </div>
 
                   <div>
@@ -4583,10 +4759,13 @@ export const Loans: React.FC = () => {
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Nominee Phone</label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      pattern="[0-9]{10}"
                       value={editLoanForm.nomineePhone}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineePhone: e.target.value })}
-                      placeholder="Nominee contact number"
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, nomineePhone: sanitizePhoneInput(e.target.value) })}
+                      placeholder="10-digit mobile"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -4696,7 +4875,8 @@ export const Loans: React.FC = () => {
                       amount: (p: any) => Number(p.amount || 0),
                       paymentMethod: (p: any) => p.paymentMethod || '',
                       receiptNumber: (p: any) => p.receiptNumber || '',
-                      collector: (p: any) => p.collectorId?.name || p.collectorName || 'Branch Staff',
+                      collector: (p: any) =>
+                        p.collectorId?.name || p.collectorName || modalLoanData?.loan?.assignedStaffId?.name || modalLoanData?.loan?.assignedStaffName || modalLoanData?.loan?.groupId?.staffName || 'Branch Staff',
                       remarks: (p: any) => (p.isReversed ? 'REVERSED' : p.remarks || 'Regular Installment Repayment')
                     }).map((p: any) => (
                       <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
@@ -4714,7 +4894,9 @@ export const Loans: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-4 py-2.5 font-mono text-stone-600 font-medium">{p.receiptNumber || '-'}</td>
-                        <td className="px-4 py-2.5 text-stone-700 font-medium">{p.collectorId?.name || p.collectorName || 'Branch Staff'}</td>
+                        <td className="px-4 py-2.5 text-stone-700 font-medium">
+                          {p.collectorId?.name || p.collectorName || modalLoanData?.loan?.assignedStaffId?.name || modalLoanData?.loan?.assignedStaffName || modalLoanData?.loan?.groupId?.staffName || 'Branch Staff'}
+                        </td>
                         <td className="px-4 py-2.5 text-stone-600 italic">
                           {p.isReversed ? (
                             <span className="text-rose-600 font-bold not-italic">REVERSED</span>

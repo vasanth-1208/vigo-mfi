@@ -5,9 +5,19 @@
  * without altering Cashbook ledgers or daily snapshots.
  */
 export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments: any[]): any[] {
-  const realPayments = (rawPayments || []).map((p: any) =>
-    p && typeof p.toObject === 'function' ? p.toObject() : { ...p }
-  );
+  const fallbackCollector =
+    loan?.assignedStaffId?.name ||
+    loan?.assignedStaffName ||
+    loan?.groupId?.staffName ||
+    'Branch Staff';
+
+  const realPayments = (rawPayments || []).map((p: any) => {
+    const obj = p && typeof p.toObject === 'function' ? p.toObject() : { ...p };
+    if (!obj?.collectorId?.name && !obj?.collectorName) {
+      obj.collectorName = fallbackCollector;
+    }
+    return obj;
+  });
 
   const realTotal = realPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
   const instPaidTotal = (installments || []).reduce((sum, i) => sum + (Number(i.paidAmount) || 0), 0);
@@ -38,9 +48,17 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
   }
 
   const coveredByInst = new Map<number, number>();
+  const earliestTouchPayTsByInst = new Map<number, number>();
+  const recordTouchPayTs = (instNo: number, ts: number) => {
+    if (!Number.isFinite(ts) || ts <= 0) return;
+    const prev = earliestTouchPayTsByInst.get(instNo);
+    if (prev === undefined || ts < prev) earliestTouchPayTsByInst.set(instNo, ts);
+  };
   let unallocatedRealAmount = 0;
+  let minUnallocatedPayTs = Number.POSITIVE_INFINITY;
 
   for (const p of realPayments) {
+    const pTs = p?.paymentDate || p?.createdAt ? new Date(p.paymentDate || p.createdAt).getTime() : 0;
     const allocs = Array.isArray(p.allocations) ? p.allocations : [];
     if (allocs.length > 0) {
       let allocSum = 0;
@@ -51,14 +69,17 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
         const amt = Number(a.amount || 0);
         if (instNo > 0 && amt > 0) {
           coveredByInst.set(instNo, (coveredByInst.get(instNo) || 0) + amt);
+          recordTouchPayTs(instNo, pTs);
           allocSum += amt;
         }
       }
       if (allocSum === 0 && (Number(p.amount) || 0) > 0) {
         unallocatedRealAmount += Number(p.amount) || 0;
+        if (Number.isFinite(pTs) && pTs > 0 && pTs < minUnallocatedPayTs) minUnallocatedPayTs = pTs;
       }
     } else if ((Number(p.amount) || 0) > 0) {
       unallocatedRealAmount += Number(p.amount) || 0;
+      if (Number.isFinite(pTs) && pTs > 0 && pTs < minUnallocatedPayTs) minUnallocatedPayTs = pTs;
     }
   }
 
@@ -77,16 +98,11 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
       if (uncovered > 0) {
         const take = Math.min(uncovered, unallocatedRealAmount);
         coveredByInst.set(instNo, already + take);
+        if (Number.isFinite(minUnallocatedPayTs)) recordTouchPayTs(instNo, minUnallocatedPayTs);
         unallocatedRealAmount = Math.round((unallocatedRealAmount - take) * 100) / 100;
       }
     }
   }
-
-  const fallbackCollector =
-    loan?.assignedStaffName ||
-    loan?.assignedStaffId?.name ||
-    loan?.groupId?.staffName ||
-    'Branch Staff';
 
   const isMonthly =
     String(loan?.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
@@ -104,7 +120,21 @@ export function mergeLedgerReceipts(loan: any, installments: any[], rawPayments:
     const remaining = Math.round((paidAmt - covered) * 100) / 100;
     if (remaining <= 0) continue;
 
-    const payDate = inst.paidDate || inst.dueDate || loan?.loanDate || loan?.createdAt || new Date();
+    let payDate = inst.paidDate || inst.dueDate || loan?.loanDate || loan?.createdAt || new Date();
+    const rawPaidTs = inst.paidDate ? new Date(inst.paidDate).getTime() : 0;
+    const touchTs = earliestTouchPayTsByInst.get(instNo);
+    // When a later real payment topped up an older Excel-imported partial installment, FIFO overwrote inst.paidDate to that later date.
+    // Anchor the older synthetic partial strictly before the touching payment (its scheduled dueDate or loan start) so today's Reports stay exact.
+    if (covered > 0 && touchTs !== undefined && (!rawPaidTs || rawPaidTs >= touchTs - 86400000)) {
+      const dueTs = inst.dueDate ? new Date(inst.dueDate).getTime() : 0;
+      if (dueTs > 0 && dueTs < touchTs) {
+        payDate = inst.dueDate;
+      } else {
+        const loanStart = loan?.disbursedDate || loan?.loanDate || loan?.createdAt;
+        const loanStartTs = loanStart ? new Date(loanStart).getTime() : 0;
+        payDate = loanStartTs > 0 && loanStartTs < touchTs ? loanStart : new Date(touchTs - 86400000);
+      }
+    }
     const isDiscount = inst.status === 'DISCOUNT';
     const isWaived = inst.status === 'WAIVED';
     const method = isDiscount ? 'DISCOUNT' : 'CASH';

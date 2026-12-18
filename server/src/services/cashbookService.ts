@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Branch } from '../models/Branch';
 import { CashTransaction, TransactionType, AccountType } from '../models/CashTransaction';
 import { withTenant } from '../config/tenantContext';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 export interface RecordCashbookEntryInput {
   branchId: string | mongoose.Types.ObjectId;
@@ -265,7 +266,7 @@ export async function recordSavingsReturnRefundOnClosure(
     vNo: input.loanNumber,
     relatedEntityType: 'SETTLEMENT',
     relatedEntityId: input.loanId,
-    description: `Savings return refunded to customer upon account closure for loan ${input.loanNumber}.${extraDesc}`,
+    description: `Savings return refunded to customer upon account closure for loan ${formatShortLoanNumber(input.loanNumber)}.${extraDesc}`,
     createdById: input.createdById ?? null
   });
 

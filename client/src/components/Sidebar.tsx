@@ -147,9 +147,9 @@ export const Sidebar: React.FC = () => {
                 </NavLink>
               )}
               {canSeePage('groups') && (
-                <NavLink to="/groups" onClick={handleNavClick} className={navItemClass} title="Groups & Routes">
+                <NavLink to="/groups" onClick={handleNavClick} className={navItemClass} title="Group Details">
                   <FolderTree className="w-4 h-4 shrink-0" />
-                  {!isCollapsed && <span>Groups & Routes</span>}
+                  {!isCollapsed && <span>Group Details</span>}
                 </NavLink>
               )}
               {canSeePage('enquiries') && (

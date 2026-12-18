@@ -8,7 +8,7 @@ export function formatLoanStatusLabel(status?: string | null): string {
   const s = String(status || '').trim().toUpperCase();
   if (s === 'LIVE_OD') return 'PENDING';
   if (s === 'CLOSED_OD') return 'OVERDUE';
-  if (s === 'BAD_DEBT') return 'BAD DEBT';
+  if (s === 'BAD_DEBT') return 'BAD DEBTS';
   if (s === 'PENDING_VERIFICATION') return 'PENDING VERIFICATION';
   return s;
 }

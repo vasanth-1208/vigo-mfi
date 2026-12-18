@@ -26,6 +26,7 @@ import { Groups } from './pages/Groups';
 import { GroupDetail } from './pages/GroupDetail';
 import { Loans } from './pages/Loans';
 import { LoanDetail } from './pages/LoanDetail';
+import { CollectionCard } from './pages/CollectionCard';
 import { LoanEnquiries } from './pages/LoanEnquiries';
 import { LoanTiers } from './pages/LoanTiers';
 import { ReloanEligible } from './pages/ReloanEligible';
@@ -257,6 +258,7 @@ export const App: React.FC = () => {
                 <Route path="reloans" element={<PermissionRoute pageKey="reloans"><ReloanEligible /></PermissionRoute>} />
                 <Route path="loans" element={<PermissionRoute pageKey="loans"><Loans /></PermissionRoute>} />
                 <Route path="loans/:id" element={<PermissionRoute pageKey="loans"><LoanDetail /></PermissionRoute>} />
+                <Route path="loans/:id/collection-card" element={<PermissionRoute pageKey="loans"><CollectionCard /></PermissionRoute>} />
                 <Route path="loan-tiers" element={<PermissionRoute pageKey="loan-tiers"><LoanTiers /></PermissionRoute>} />
                 <Route path="master-data" element={<PermissionRoute pageKey="master-data"><MasterData /></PermissionRoute>} />
                 <Route path="master-data/:subtab" element={<PermissionRoute pageKey="master-data"><MasterData /></PermissionRoute>} />

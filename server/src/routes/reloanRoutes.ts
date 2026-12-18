@@ -8,6 +8,7 @@ import { getCachedActiveBranches, attachBranchRef, findTenantForId, mapAcrossBra
 import { withTenant } from '../config/tenantContext';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { isLastInstallmentCrossed } from '../utils/loanStatus';
+import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -287,13 +288,19 @@ router.get('/', async (req: Request, res: Response) => {
         if (staffFilter !== 'ALL' && assignedStaffId !== staffFilter) continue;
 
         if (searchLower) {
+          const loanSearchRegex = buildLoanNumberSearchRegex(String(search || '').trim());
           const matchesSearch =
             (cust.name || '').toLowerCase().includes(searchLower) ||
             (cust.customerId || '').toLowerCase().includes(searchLower) ||
             (cust.phone || '').toLowerCase().includes(searchLower) ||
             (cust.area || '').toLowerCase().includes(searchLower) ||
+            (cust.nomineeName || '').toLowerCase().includes(searchLower) ||
+            (cust.nomineePhone || '').toLowerCase().includes(searchLower) ||
             (refLoan.loanNumber || '').toLowerCase().includes(searchLower) ||
-            (grpObj?.name || '').toLowerCase().includes(searchLower);
+            loanSearchRegex.test(refLoan.loanNumber || '') ||
+            (grpObj?.name || '').toLowerCase().includes(searchLower) ||
+            String(grpObj?.groupCode || '').includes(searchLower) ||
+            assignedStaffName.toLowerCase().includes(searchLower);
           if (!matchesSearch) continue;
         }
 

@@ -17,6 +17,7 @@ export const Layout: React.FC = () => {
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const touchStartY = useRef<number | null>(null);
+  const touchStartX = useRef<number | null>(null);
   const isPulling = useRef(false);
 
   const handleRefresh = useCallback(async () => {
@@ -54,21 +55,26 @@ export const Layout: React.FC = () => {
     // Only engage pull-down if user is at the top of the container
     if (mainRef.current.scrollTop <= 2) {
       touchStartY.current = e.touches[0].clientY;
+      touchStartX.current = e.touches[0].clientX;
       isPulling.current = true;
     } else {
       isPulling.current = false;
       touchStartY.current = null;
+      touchStartX.current = null;
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!isPulling.current || touchStartY.current === null || isRefreshing) return;
+    if (!isPulling.current || touchStartY.current === null || touchStartX.current === null || isRefreshing) return;
     const currentY = e.touches[0].clientY;
+    const currentX = e.touches[0].clientX;
     const diff = currentY - touchStartY.current;
+    const deltaX = currentX - touchStartX.current;
 
-    if (diff > 0 && mainRef.current && mainRef.current.scrollTop <= 2) {
-      // Natural rubber-band resistance
-      const dist = Math.min(Math.pow(diff, 0.85) * 1.5, 80);
+    if (diff > 14 && Math.abs(diff) > Math.abs(deltaX) * 1.2 && mainRef.current && mainRef.current.scrollTop <= 2) {
+      // Natural rubber-band resistance after deadzone to prevent accidental top-bar shifts
+      const effectiveDiff = diff - 14;
+      const dist = Math.min(Math.pow(effectiveDiff, 0.85) * 1.5, 80);
       setPullDistance(dist);
     } else {
       setPullDistance(0);
@@ -79,6 +85,7 @@ export const Layout: React.FC = () => {
     if (!isPulling.current) return;
     isPulling.current = false;
     touchStartY.current = null;
+    touchStartX.current = null;
 
     if (pullDistance >= 55 && !isRefreshing) {
       handleRefresh();
@@ -88,16 +95,18 @@ export const Layout: React.FC = () => {
   };
 
   return (
-    <div className="flex h-dvh bg-[#f6faf7] dark:bg-[#0b1710] text-[#102418] dark:text-emerald-50 overflow-hidden font-sans transition-colors duration-200">
+    <div className="print-layout-shell fixed inset-0 md:static flex h-[100dvh] w-full bg-[#f6faf7] dark:bg-[#0b1710] text-[#102418] dark:text-emerald-50 overflow-hidden font-sans transition-colors duration-200">
       <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden relative">
-        <Navbar />
+      <div className="print-layout-content flex-1 flex flex-col min-w-0 overflow-hidden relative">
+        <div className="no-print shrink-0">
+          <Navbar />
+        </div>
         <main
           ref={mainRef}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          className="flex-1 overflow-y-auto p-2 sm:p-4 md:p-6 pb-20 md:pb-6 relative overscroll-y-contain"
+          className="print-layout-main flex-1 overflow-y-auto overflow-x-hidden p-2 sm:p-4 md:p-6 pb-20 md:pb-6 relative overscroll-y-contain"
         >
           {/* Pull-to-refresh drop-down indicator */}
           {(pullDistance > 0 || isRefreshing) && (

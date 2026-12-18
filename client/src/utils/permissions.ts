@@ -37,7 +37,7 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
   },
   {
     key: 'groups',
-    label: 'Groups & Routes',
+    label: 'Group Details',
     description: 'Customer groups, centers, route days and staff assignments',
     path: '/groups',
     category: 'OPERATIONS',

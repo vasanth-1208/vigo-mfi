@@ -9,7 +9,7 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
-import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate } from '../services/loanCalculator';
+import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate, shiftSundayToSaturday } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
@@ -17,13 +17,16 @@ import { invalidateDashboardCache } from './dashboardRoutes';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
+import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
 import { authenticate } from '../middleware/auth';
 import {
   assertBranchActionPermission,
   enforceBranchScope,
+  extractBranchIdString,
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
+import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { Enquiry } from '../models/Enquiry';
 import { AuditLog } from '../models/AuditLog';
 import { LoanTier } from '../models/LoanTier';
@@ -31,7 +34,7 @@ import { Counter } from '../models/Counter';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
-import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { buildLoanNumberSearchRegex, formatShortLoanNumber } from '../utils/loanNumberSearch';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import {
   ACTIVE_PORTFOLIO_STATUSES,
@@ -93,64 +96,239 @@ function scheduleOverdueSyncForBranch(branchId: any, todayMidnight: Date): Promi
   });
 }
 
+const LOAN_DAY_ORDER: Record<string, number> = {
+  MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8
+};
+
+const getLoanMongoSortObj = (sortBy?: string): Record<string, 1 | -1> => {
+  switch (sortBy) {
+    case 'oldest':
+      return { loanDate: 1, createdAt: 1 };
+    case 'newest':
+      return { loanDate: -1, createdAt: -1 };
+    case 'loanNumber_asc':
+      return { loanNumber: 1 };
+    case 'loanNumber_desc':
+      return { loanNumber: -1 };
+    case 'name_asc':
+      return { customerName: 1, createdAt: -1 };
+    case 'name_desc':
+      return { customerName: -1, createdAt: -1 };
+    case 'route_asc':
+      return { collectionDay: 1, groupName: 1 };
+    case 'route_desc':
+      return { collectionDay: -1, groupName: -1 };
+    case 'staff_asc':
+      return { assignedStaffName: 1, createdAt: -1 };
+    case 'staff_desc':
+      return { assignedStaffName: -1, createdAt: -1 };
+    case 'amount_desc':
+      return { principal: -1, createdAt: -1 };
+    case 'amount_asc':
+      return { principal: 1, createdAt: -1 };
+    case 'total_desc':
+      return { totalPayable: -1, createdAt: -1 };
+    case 'total_asc':
+      return { totalPayable: 1, createdAt: -1 };
+    case 'balance_desc':
+      return { outstandingTotal: -1, createdAt: -1 };
+    case 'balance_asc':
+      return { outstandingTotal: 1, createdAt: -1 };
+    case 'paid_desc':
+      return { totalPaid: -1, createdAt: -1 };
+    case 'paid_asc':
+      return { totalPaid: 1, createdAt: -1 };
+    case 'status_asc':
+      return { status: 1, createdAt: -1 };
+    case 'status_desc':
+      return { status: -1, createdAt: -1 };
+    default:
+      return { createdAt: -1 };
+  }
+};
+
+const compareMergedLoans = (a: any, b: any, sortBy?: string, closedFirst = false): number => {
+  if (closedFirst) {
+    const isClosedA = a.status === 'CLOSED' || a.status === 'SETTLED';
+    const isClosedB = b.status === 'CLOSED' || b.status === 'SETTLED';
+    if (isClosedA !== isClosedB) return isClosedA ? -1 : 1;
+  }
+  switch (sortBy) {
+    case 'oldest':
+      return new Date(a.loanDate || a.createdAt || 0).getTime() - new Date(b.loanDate || b.createdAt || 0).getTime();
+    case 'newest':
+      return new Date(b.loanDate || b.createdAt || 0).getTime() - new Date(a.loanDate || a.createdAt || 0).getTime();
+    case 'loanNumber_asc':
+      return String(a.loanNumber || '').localeCompare(String(b.loanNumber || ''));
+    case 'loanNumber_desc':
+      return String(b.loanNumber || '').localeCompare(String(a.loanNumber || ''));
+    case 'name_asc':
+      return String(a.customerId?.name || a.customerName || '').localeCompare(String(b.customerId?.name || b.customerName || ''));
+    case 'name_desc':
+      return String(b.customerId?.name || a.customerName || '').localeCompare(String(a.customerId?.name || a.customerName || ''));
+    case 'route_asc': {
+      const dayA = LOAN_DAY_ORDER[String(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
+      const dayB = LOAN_DAY_ORDER[String(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
+      if (dayA !== dayB) return dayA - dayB;
+      return String(a.groupId?.name || a.groupName || '').localeCompare(String(b.groupId?.name || b.groupName || ''));
+    }
+    case 'route_desc': {
+      const dayA = LOAN_DAY_ORDER[String(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
+      const dayB = LOAN_DAY_ORDER[String(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
+      if (dayA !== dayB) return dayB - dayA;
+      return String(b.groupId?.name || b.groupName || '').localeCompare(String(a.groupId?.name || a.groupName || ''));
+    }
+    case 'staff_asc': {
+      const staffA = a.assignedStaffId?.name || a.assignedStaffName || a.collectorName || a.groupId?.staffName || '';
+      const staffB = b.assignedStaffId?.name || b.assignedStaffName || b.collectorName || b.groupId?.staffName || '';
+      return String(staffA).localeCompare(String(staffB));
+    }
+    case 'staff_desc': {
+      const staffA = a.assignedStaffId?.name || a.assignedStaffName || a.collectorName || a.groupId?.staffName || '';
+      const staffB = b.assignedStaffId?.name || b.assignedStaffName || b.collectorName || b.groupId?.staffName || '';
+      return String(staffB).localeCompare(String(staffA));
+    }
+    case 'amount_desc':
+      return (b.principal || 0) - (a.principal || 0);
+    case 'amount_asc':
+      return (a.principal || 0) - (b.principal || 0);
+    case 'total_desc':
+      return (b.totalPayable || 0) - (a.totalPayable || 0);
+    case 'total_asc':
+      return (a.totalPayable || 0) - (b.totalPayable || 0);
+    case 'balance_desc':
+      return (b.outstandingTotal || 0) - (a.outstandingTotal || 0);
+    case 'balance_asc':
+      return (a.outstandingTotal || 0) - (b.outstandingTotal || 0);
+    case 'paid_desc':
+      return (b.totalPaid || 0) - (a.totalPaid || 0);
+    case 'paid_asc':
+      return (a.totalPaid || 0) - (b.totalPaid || 0);
+    case 'overdue_desc':
+      return (b.overdueAmount || 0) - (a.overdueAmount || 0);
+    case 'overdue_asc':
+      return (a.overdueAmount || 0) - (b.overdueAmount || 0);
+    case 'status_asc':
+      return String(a.status || '').localeCompare(String(b.status || ''));
+    case 'status_desc':
+      return String(b.status || '').localeCompare(String(a.status || ''));
+    default:
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+  }
+};
+
+const runLoanQuery = (
+  q: any,
+  sortObj: Record<string, 1 | -1>,
+  skipVal: number,
+  limitVal: number,
+  compact: boolean
+): Promise<any[]> => {
+  const cursor: any = Loan.find(q);
+  if (compact) cursor.select('-weekSplit');
+  return cursor
+    .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber guardianRelation spouseName')
+    .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
+    .populate('branchId', 'name code')
+    .populate('assignedStaffId', 'name username phone')
+    .sort(sortObj)
+    .skip(skipVal)
+    .limit(limitVal)
+    .lean();
+};
+
+const fetchBucketedLoans = async (
+  bucketQueries: any[],
+  sortObj: Record<string, 1 | -1>,
+  skipVal: number,
+  limitVal: number,
+  compact: boolean
+) => {
+  const counts = await Promise.all(bucketQueries.map(bq => Loan.countDocuments(bq)));
+  const results: any[] = [];
+  let offset = skipVal;
+  let remaining = limitVal;
+  for (let i = 0; i < bucketQueries.length && remaining > 0; i++) {
+    const cnt = counts[i];
+    if (offset >= cnt) {
+      offset -= cnt;
+      continue;
+    }
+    const docs = await runLoanQuery(bucketQueries[i], sortObj, offset, remaining, compact);
+    results.push(...docs);
+    remaining -= docs.length;
+    offset = 0;
+  }
+  return { total: counts.reduce((s, c) => s + c, 0), loans: results };
+};
+
 // List loans with filters
 router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    const { branchId, status, groupId, customerId, cycle, assignedStaffId, staffId: queryStaffId, collectionDay, search, page = 1, limit = 200 } = req.query;
+    const {
+      branchId, status, groupId, customerId, cycle, assignedStaffId, staffId: queryStaffId,
+      collectionDay, search, page = 1, limit = 200,
+      excludeClosed, savingsPending, date, sortBy, closedFirst, includeCounts, compact
+    } = req.query;
     const effectiveStaffId = (assignedStaffId && assignedStaffId !== 'ALL' ? String(assignedStaffId) : '') ||
       (queryStaffId && queryStaffId !== 'ALL' ? String(queryStaffId) : '');
     const targetBranchId = resolveScopedBranchId(req, branchId, 'loans');
 
     const p = Math.max(1, parseInt(String(page)) || 1);
-    const l = Math.max(1, parseInt(String(limit)) || 200);
+    const l = limit === 'all' || limit === 'ALL' || limit === '0'
+      ? 10000
+      : Math.max(1, parseInt(String(limit)) || 200);
     const skip = (p - 1) * l;
     const isConsolidated = !targetBranchId;
+    const isCompact = compact === 'true' || compact === '1';
+    const wantCounts = includeCounts === 'true' || includeCounts === '1';
+    const wantClosedFirst = closedFirst === 'true' || closedFirst === '1';
+    const sortKey = sortBy ? String(sortBy) : undefined;
+    const sortObj = getLoanMongoSortObj(sortKey);
     const todayMidnight = new Date(`${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`);
 
     const perBranch = await mapAcrossUserBranches(req, branchId, 'loans', async (branch) => {
-      const query: any = {};
-      if (branch._id) query.branchId = branch._id;
+      const baseQuery: any = {};
+      if (branch._id) baseQuery.branchId = branch._id;
+
+      const pushAnd = (clause: any) => {
+        if (baseQuery.$and) {
+          baseQuery.$and.push(clause);
+        } else if (baseQuery.$or) {
+          baseQuery.$and = [{ $or: baseQuery.$or }, clause];
+          delete baseQuery.$or;
+        } else if (clause.$or && Object.keys(clause).length === 1) {
+          baseQuery.$or = clause.$or;
+        } else {
+          baseQuery.$and = [clause];
+        }
+      };
 
       if (req.user?.role === 'COLLECTION_STAFF') {
         const staffId = req.user?.id || req.user?._id;
         const csGroupFilter: any = { staffId };
         if (branch._id) csGroupFilter.branchId = branch._id;
         const csGroupIds = await Group.find(csGroupFilter).distinct('_id');
-        query.$or = [
+        baseQuery.$or = [
           { assignedStaffId: staffId },
           { 'verification.verifiedBy': staffId },
           ...(csGroupIds.length > 0 ? [{ groupId: { $in: csGroupIds } }] : [])
         ];
       }
 
-      if (status && status !== 'ALL') {
-        if (status === 'OVERDUE') {
-          query.status = { $in: [...OVERDUE_STATUSES] };
-        } else {
-          query.status = status;
-        }
-      }
-      if (groupId) query.groupId = groupId;
-      if (customerId) query.customerId = customerId;
-      if (cycle) query.cycle = parseInt(String(cycle));
+      if (groupId) baseQuery.groupId = groupId;
+      if (customerId) baseQuery.customerId = customerId;
+      if (cycle) baseQuery.cycle = parseInt(String(cycle));
       if (effectiveStaffId) {
         const staffGroupFilter: any = { staffId: effectiveStaffId };
         if (branch._id) staffGroupFilter.branchId = branch._id;
         const staffGroupIds = await Group.find(staffGroupFilter).distinct('_id');
-        const staffFilterClause = {
+        pushAnd({
           $or: [
             { assignedStaffId: effectiveStaffId },
             ...(staffGroupIds.length > 0 ? [{ groupId: { $in: staffGroupIds } }] : [])
           ]
-        };
-        if (query.$and) {
-          query.$and.push(staffFilterClause);
-        } else if (query.$or) {
-          query.$and = [{ $or: query.$or }, staffFilterClause];
-          delete query.$or;
-        } else {
-          query.$or = staffFilterClause.$or;
-        }
+        });
       }
 
       if (collectionDay && collectionDay !== 'ALL') {
@@ -164,23 +342,47 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
         if (collectionDay === 'MONTHLY') {
           dayOrClauses.push({ repaymentFrequency: 'MONTHLY' });
         }
-        const dayFilter = { $or: dayOrClauses };
-        if (query.$and) {
-          query.$and.push(dayFilter);
-        } else if (query.$or) {
-          query.$and = [{ $or: query.$or }, dayFilter];
-          delete query.$or;
-        } else {
-          query.$or = dayFilter.$or;
-        }
+        pushAnd({ $or: dayOrClauses });
+      }
+
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
+        const dayStart = new Date(`${String(date)}T00:00:00.000+05:30`);
+        const dayEnd = new Date(`${String(date)}T23:59:59.999+05:30`);
+        pushAnd({
+          $or: [
+            { disbursedDate: { $gte: dayStart, $lte: dayEnd } },
+            { disbursedDate: null, loanDate: { $gte: dayStart, $lte: dayEnd } },
+            { disbursedDate: { $exists: false }, loanDate: { $gte: dayStart, $lte: dayEnd } },
+            { disbursedDate: null, loanDate: null, createdAt: { $gte: dayStart, $lte: dayEnd } },
+            { disbursedDate: { $exists: false }, loanDate: { $exists: false }, createdAt: { $gte: dayStart, $lte: dayEnd } }
+          ]
+        });
       }
 
       if (search && String(search).trim()) {
         const sTerm = String(search).trim();
         const sRegex = new RegExp(sTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         const loanSearchRegex = buildLoanNumberSearchRegex(sTerm);
-        const custFilter: any = { $or: [{ name: sRegex }, { phone: sRegex }, { customerId: sRegex }] };
-        const grpFilter: any = { $or: [{ name: sRegex }, { groupCode: !isNaN(Number(sTerm)) ? Number(sTerm) : -1 }] };
+        const codeDigits = sTerm.replace(/^[#gGrRpP-]+/, '');
+        const grpNumeric = /^\d+$/.test(codeDigits) ? Number(codeDigits) : -1;
+        const custFilter: any = {
+          $or: [
+            { name: sRegex },
+            { phone: sRegex },
+            { customerId: sRegex },
+            { nomineeName: sRegex },
+            { nomineePhone: sRegex },
+            { spouseName: sRegex },
+            { area: sRegex }
+          ]
+        };
+        const grpFilter: any = {
+          $or: [
+            { name: sRegex },
+            { area: sRegex },
+            ...(grpNumeric >= 0 ? [{ groupCode: grpNumeric }] : [])
+          ]
+        };
         if (branch._id) {
           custFilter.branchId = branch._id;
           grpFilter.branchId = branch._id;
@@ -190,23 +392,43 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
           Group.find(grpFilter).distinct('_id')
         ]);
 
-        const searchFilter = {
+        pushAnd({
           $or: [
             { loanNumber: loanSearchRegex },
             { customerName: sRegex },
             { customerPhone: sRegex },
+            { groupName: sRegex },
+            { groupNo: sRegex },
+            { area: sRegex },
+            { assignedStaffName: sRegex },
+            { nomineeName: sRegex },
+            { nomineePhone: sRegex },
+            { spouseName: sRegex },
             { customerId: { $in: matchingCustomerIds } },
             { groupId: { $in: matchingGroupIds } }
           ]
-        };
-        if (query.$and) {
-          query.$and.push(searchFilter);
-        } else if (query.$or) {
-          query.$and = [{ $or: query.$or }, searchFilter];
-          delete query.$or;
+        });
+      }
+
+      const query: any = {
+        ...baseQuery,
+        ...(baseQuery.$and ? { $and: [...baseQuery.$and] } : {})
+      };
+
+      const isSavingsPending = savingsPending === 'true' || savingsPending === '1';
+      const isExcludeClosed = excludeClosed === 'true' || excludeClosed === '1';
+      if (isSavingsPending) {
+        query.status = { $in: ['CLOSED', 'SETTLED'] };
+        query.savingsReturned = false;
+        query.savingsAmount = { $gt: 0 };
+      } else if (status && status !== 'ALL') {
+        if (status === 'OVERDUE') {
+          query.status = { $in: [...OVERDUE_STATUSES] };
         } else {
-          query.$or = searchFilter.$or;
+          query.status = status;
         }
+      } else if (isExcludeClosed) {
+        query.status = { $nin: ['CLOSED', 'SETTLED'] };
       }
 
       // Auto-mark ACTIVE loans with past-due installments as OVERDUE (throttled background sync in prod)
@@ -217,21 +439,39 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
 
       const branchSkip = isConsolidated ? 0 : skip;
       const branchLimit = isConsolidated ? skip + l : l;
+      const useClosedFirstBuckets = wantClosedFirst && (!status || status === 'ALL') && !isExcludeClosed && !isSavingsPending;
 
-      const [total, loans] = await Promise.all([
-        Loan.countDocuments(query),
-        Loan.find(query)
-          .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber')
-          .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-          .populate('branchId', 'name code')
-          .populate('assignedStaffId', 'name username phone')
-          .sort({ createdAt: -1 })
-          .skip(branchSkip)
-          .limit(branchLimit)
-          .lean()
-      ]);
+      const listPromise = useClosedFirstBuckets
+        ? fetchBucketedLoans(
+            [
+              { ...query, status: { $in: ['CLOSED', 'SETTLED'] } },
+              { ...query, status: { $nin: ['CLOSED', 'SETTLED'] } }
+            ],
+            sortObj,
+            branchSkip,
+            branchLimit,
+            isCompact
+          )
+        : Promise.all([
+            Loan.countDocuments(query),
+            runLoanQuery(query, sortObj, branchSkip, branchLimit, isCompact)
+          ]).then(([cnt, docs]) => ({ total: cnt, loans: docs }));
 
-      if (status === 'OVERDUE' || status === 'LIVE_OD' || status === 'CLOSED_OD') {
+      const countsPromise = wantCounts
+        ? Promise.all([
+            Loan.countDocuments({ ...baseQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
+            Loan.countDocuments({
+              ...(branch._id ? { branchId: branch._id } : {}),
+              status: { $in: ['CLOSED', 'SETTLED'] },
+              savingsReturned: false,
+              savingsAmount: { $gt: 0 }
+            })
+          ])
+        : Promise.resolve([0, 0] as [number, number]);
+
+      const [{ total, loans }, [closedCount, savingsPendingCount]] = await Promise.all([listPromise, countsPromise]);
+
+      if (status === 'OVERDUE' || status === 'LIVE_OD' || status === 'CLOSED_OD' || sortKey === 'overdue_asc' || sortKey === 'overdue_desc') {
         const loanIds = loans.filter(ln => isOverdueLoanStatus(ln.status)).map(ln => ln._id);
         const overdueInsts = loanIds.length > 0
           ? await Installment.find({
@@ -254,24 +494,33 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
           ln.overdueAmount = overdueMap[key]?.amount ?? 0;
           ln.overdueWeeks = overdueMap[key]?.weeks ?? 0;
         });
+
+        if (sortKey === 'overdue_asc' || sortKey === 'overdue_desc') {
+          loans.sort((a: any, b: any) => compareMergedLoans(a, b, sortKey, useClosedFirstBuckets));
+        }
       }
 
       return {
         total,
+        closedCount,
+        savingsPendingCount,
         loans: loans.map((ln: any) => attachBranchRef(ln, branch))
       };
     });
 
     const total = perBranch.reduce((s, r) => s + r.total, 0);
+    const closedCount = perBranch.reduce((s, r) => s + r.closedCount, 0);
+    const savingsPendingCount = perBranch.reduce((s, r) => s + r.savingsPendingCount, 0);
     let loans = perBranch.flatMap(r => r.loans);
     if (perBranch.length > 1) {
-      loans.sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+      loans.sort((a: any, b: any) => compareMergedLoans(a, b, sortKey, wantClosedFirst));
       loans = loans.slice(skip, skip + l);
     }
 
     res.json({
       success: true,
       loans,
+      ...(wantCounts ? { counts: { closedCount, savingsPendingCount } } : {}),
       pagination: {
         page: p,
         limit: l,
@@ -284,8 +533,31 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
   }
 });
 
+const requireLoansOrEnquiriesView = (req: Request, res: Response, next: () => void) => {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Unauthenticated' });
+    return;
+  }
+  if (req.user.role === 'MAIN_ADMIN') {
+    next();
+    return;
+  }
+  const reqTarget = getRequestTargetBranchId(req);
+  const targetBranchId = reqTarget || extractBranchIdString(req.user.branchId) || 'ALL';
+  const loansPerm = getUserPagePermission(req.user, 'loans', targetBranchId);
+  const enquiriesPerm = getUserPagePermission(req.user, 'enquiries', targetBranchId);
+  if (hasMinPermission(loansPerm, 'VIEW') || hasMinPermission(enquiriesPerm, 'VIEW')) {
+    next();
+    return;
+  }
+  res.status(403).json({
+    success: false,
+    message: "Forbidden: Requires at least VIEW permission on 'loans' or 'enquiries'"
+  });
+};
+
 // GET /api/loans/presets - Fetch standardized microfinance loan templates from MongoDB LoanTier collection
-router.get('/presets', async (req: Request, res: Response) => {
+router.get('/presets', requireLoansOrEnquiriesView, async (req: Request, res: Response) => {
   try {
     const tiers = await LoanTier.find({ isActive: true }).sort({ sortOrder: 1, principal: 1 }).lean();
     res.json({
@@ -299,7 +571,7 @@ router.get('/presets', async (req: Request, res: Response) => {
 });
 
 // Single loan details + schedule + payments
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, res: Response) => {
   try {
     const located = await findTenantForId<any>(() =>
       Loan.findById(req.params.id)
@@ -322,13 +594,22 @@ router.get('/:id', async (req: Request, res: Response) => {
       ? await withTenant('PP', () => Branch.findById(loan.branchId).lean())
       : null;
 
-    const { installments, rawPayments } = await withTenant(located.tenant, async () => {
+    const { installments, rawPayments, groupMemberCount } = await withTenant(located.tenant, async () => {
       const insts = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
       const pays = await Payment.find({ loanId: loan._id, isReversed: false })
         .populate('collectorId', 'name')
         .sort({ paymentDate: -1 });
+      let memberCount = 0;
+      const gId = (loan.groupId as any)?._id || loan.groupId;
+      if (gId) {
+        const activeCount = await Loan.countDocuments({
+          groupId: gId,
+          status: { $in: ['ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'OVERDUE'] }
+        });
+        memberCount = activeCount > 0 ? activeCount : await Loan.countDocuments({ groupId: gId });
+      }
 
-      return { installments: insts, rawPayments: pays };
+      return { installments: insts, rawPayments: pays, groupMemberCount: memberCount };
     });
 
     const sumInstPaid = installments.reduce((acc, inst) => acc + (inst.paidAmount || 0), 0);
@@ -347,6 +628,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       loan: {
         ...loanObj,
         branchId: branchDoc || loanObj.branchId,
+        groupMemberCount,
         totalPaid,
         outstandingTotal
       },
@@ -359,7 +641,7 @@ router.get('/:id', async (req: Request, res: Response) => {
 });
 
 // Calculate loan terms preview (dry run)
-router.post('/calculate', async (req: Request, res: Response) => {
+router.post('/calculate', requireLoansOrEnquiriesView, async (req: Request, res: Response) => {
   try {
     const {
       principal,
@@ -702,6 +984,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       assignedStaffName,
       customerName,
       customerPhone,
+      guardianRelation,
       spouseName,
       nomineeName,
       nomineePhone,
@@ -710,6 +993,27 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       loanCategory,
       cycle
     } = req.body;
+
+    if (customerPhone !== undefined) {
+      const custPhCheck = validatePhone10(customerPhone, {
+        fieldLabel: 'Customer Phone No',
+        existingValue: loan.customerPhone
+      });
+      if (!custPhCheck.ok) {
+        res.status(400).json({ success: false, message: custPhCheck.message });
+        return;
+      }
+    }
+    if (nomineePhone !== undefined) {
+      const nomPhCheck = validatePhone10(nomineePhone, {
+        fieldLabel: 'Nominee Phone No',
+        existingValue: loan.nomineePhone
+      });
+      if (!nomPhCheck.ok) {
+        res.status(400).json({ success: false, message: nomPhCheck.message });
+        return;
+      }
+    }
 
     const updatedLoan = await withTenant(located.tenant, async () => {
       const oldCustomerId = loan.customerId;
@@ -797,11 +1101,12 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
 
       if (!isCustomerRemapped) {
         if (customerName !== undefined) loan.customerName = customerName;
-        if (customerPhone !== undefined) loan.customerPhone = customerPhone;
+        if (customerPhone !== undefined) loan.customerPhone = String(customerPhone ?? '').trim();
       }
+      if (guardianRelation !== undefined) loan.guardianRelation = normalizeGuardianRelation(guardianRelation);
       if (spouseName !== undefined) loan.spouseName = spouseName;
       if (nomineeName !== undefined) loan.nomineeName = nomineeName;
-      if (nomineePhone !== undefined) loan.nomineePhone = nomineePhone;
+      if (nomineePhone !== undefined) loan.nomineePhone = String(nomineePhone ?? '').trim();
       if (notes !== undefined) loan.notes = notes;
       if (repaymentFrequency !== undefined) loan.repaymentFrequency = repaymentFrequency;
       if (loanCategory !== undefined) loan.loanCategory = loanCategory;
@@ -865,6 +1170,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
         const custUpdates: any = {};
         if (customerName !== undefined && customerName !== '') custUpdates.name = customerName;
         if (customerPhone !== undefined && customerPhone !== '') custUpdates.phone = customerPhone;
+        if (guardianRelation !== undefined) custUpdates.guardianRelation = normalizeGuardianRelation(guardianRelation);
         if (spouseName !== undefined) custUpdates.spouseName = spouseName;
         if (nomineeName !== undefined) custUpdates.nomineeName = nomineeName;
         if (nomineePhone !== undefined) custUpdates.nomineePhone = nomineePhone;
@@ -1026,7 +1332,7 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
       invalidateDashboardCache(loan.branchId);
     });
 
-    res.json({ success: true, message: `Loan account ${loan.loanNumber} deleted successfully` });
+    res.json({ success: true, message: `Loan account ${formatShortLoanNumber(loan.loanNumber)} deleted successfully` });
   } catch (error: any) {
     res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
@@ -1261,7 +1567,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req:
         vNo: loan.loanNumber,
         relatedEntityType: 'LOAN_DISBURSEMENT',
         relatedEntityId: loan._id,
-        description: `Loan disbursement of ₹${loan.principal} to customer (${loan.loanNumber})`,
+        description: `Loan disbursement of ₹${loan.principal} to customer (${formatShortLoanNumber(loan.loanNumber)})`,
         createdById: req.user?.id
       });
 
@@ -1275,7 +1581,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req:
           vNo: loan.loanNumber,
           relatedEntityType: 'COLLECTION',
           relatedEntityId: loan._id,
-          description: `Doc charge received for loan ${loan.loanNumber}`,
+          description: `Doc charge received for loan ${formatShortLoanNumber(loan.loanNumber)}`,
           createdById: req.user?.id
         });
       }
@@ -1306,7 +1612,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req:
 });
 
 // Early settlement discount quote
-router.get('/:id/settlement-quote', async (req: Request, res: Response) => {
+router.get('/:id/settlement-quote', requirePagePermission('loans', 'VIEW'), async (req: Request, res: Response) => {
   try {
     let loan = await Loan.findById(req.params.id);
     if (!loan) {
@@ -1333,7 +1639,7 @@ router.get('/:id/settlement-quote', async (req: Request, res: Response) => {
 // Execute early settlement (Requires EDIT permission)
 router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, deductSavings = false, returnSavings = true, settlementAmount, settlementDate } = req.body;
+    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, returnSavings = true, settlementAmount, settlementDate } = req.body;
     let loan = await Loan.findById(req.params.id).populate('groupId');
     if (!loan) {
       const currentStore = tenantContext.getStore();
@@ -1380,13 +1686,9 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
       rawSavingsAmount > 0 &&
       (Number(loan.totalPayable || 0) > (Number(loan.principal || 0) + Number(loan.interestAmount || 0)) || hasAllocSavings);
     const savingsAmount = isSavingsCollected ? rawSavingsAmount : 0;
-    const isDeductSavings = isSavingsCollected && (deductSavings === true || deductSavings === 'true');
-    const shouldReturnSavings = isSavingsCollected && !isDeductSavings && returnSavings !== false && returnSavings !== 'false';
+    const shouldReturnSavings = isSavingsCollected && returnSavings !== false && returnSavings !== 'false';
 
-    let calculatedPayoff = Math.max(0, totalRemaining - discount);
-    if (isDeductSavings) {
-      calculatedPayoff = Math.max(0, calculatedPayoff - savingsAmount);
-    }
+    const calculatedPayoff = Math.max(0, totalRemaining - discount);
 
     const parsedSettleAmt = settlementAmount !== undefined && !isNaN(parseFloat(String(settlementAmount)))
       ? Math.max(0, parseFloat(String(settlementAmount)))
@@ -1403,9 +1705,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
         status: { $ne: 'PAID' }
       }).sort({ installmentNumber: 1 });
 
-      const plan = allocateEarlySettlementAcrossInstallments(unpaidInstallments, fullCollectionAmt, {
-        prioritizeSavingsWaiver: isDeductSavings
-      });
+      const plan = allocateEarlySettlementAcrossInstallments(unpaidInstallments, fullCollectionAmt);
       const planByInstId = new Map(plan.map((p) => [String(p.installmentId), p]));
 
       const allocations: any[] = [];
@@ -1420,14 +1720,12 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
 
         inst.paidAmount = row.newPaidAmount;
         inst.balanceAmount = 0;
-        inst.status = row.status;
-        inst.paidDate = row.cashForInst > 0 ? paymentDate : (prevPaidBefore > 0 ? prevPaidDateBefore : (null as any));
+        inst.status = 'PAID';
+        inst.paidDate = row.cashForInst > 0 ? paymentDate : (prevPaidBefore > 0 ? prevPaidDateBefore : paymentDate);
         inst.remarks =
-          discount > 0 && row.status === 'PAID'
+          discount > 0
             ? `Early Settled (Full Collected; ₹${discount} Discount Debited to Expenses)`
-            : row.status === 'PAID'
-            ? 'Early Settled / Account Closed'
-            : (remarks ? `Early Settled: ${remarks}` : 'Savings Offset on Early Settlement');
+            : 'Early Settled / Account Closed';
         await inst.save();
 
         if (row.cashForInst > 0) {
@@ -1441,7 +1739,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
           });
         }
         const waivedAmt = Math.max(0, prevBalanceBefore - Number(row.cashForInst || 0));
-        if (row.status === 'WAIVED' || waivedAmt > 0) {
+        if (waivedAmt > 0) {
           waivedInstallments.push({
             installmentId: inst._id,
             installmentNumber: inst.installmentNumber,
@@ -1472,7 +1770,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
             paymentMethod,
             currentAccountId: currentAccountId || null,
             referenceNo,
-            remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${isDeductSavings ? 'Deducted from payoff' : shouldReturnSavings ? 'Refunded in cash' : 'Held for later return'})). ${remarks}`.trim(),
+            remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${shouldReturnSavings ? 'Refunded in cash' : 'Held for later return'})). ${remarks}`.trim(),
             allocations,
             waivedInstallments
           });
@@ -1499,12 +1797,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
       loan!.earlySettlementDiscount = discount;
       loan!.closedDate = paymentDate;
       if (savingsAmount > 0) {
-        if (isDeductSavings) {
-          loan!.savingsReturned = true;
-          loan!.savingsReturnedDate = paymentDate;
-          loan!.savingsReturnMethod = 'OFFSET';
-          loan!.savingsReturnCurrentAccountId = null;
-        } else if (shouldReturnSavings) {
+        if (shouldReturnSavings) {
           loan!.savingsReturned = true;
           loan!.savingsReturnedDate = paymentDate;
           loan!.savingsReturnMethod = paymentMethod;
@@ -1570,7 +1863,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
       if (discount > 0) {
         const voucherNumber = await getNextVoucherNumber(bCode, 'DR', paymentDate);
         const expenseCategory = 'INTEREST_DISCOUNT';
-        const expenseDescription = `${custName} - ${grpName} (${loan!.loanNumber}) EARLY LOAN CLOSURE INTEREST DISCOUNT`;
+        const expenseDescription = `${custName} - ${grpName} (${formatShortLoanNumber(loan!.loanNumber)}) EARLY LOAN CLOSURE INTEREST DISCOUNT`;
         createdDiscountExpense = await Expense.create({
           voucherNumber,
           voucherType: 'DR',
@@ -1643,7 +1936,6 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
         discountAmount: discount,
         settlementAmount: settleAmt,
         fullCollectionAmount: fullCollectionAmt,
-        isDeductSavings,
         returnSavings: shouldReturnSavings
       }
     });
@@ -1742,7 +2034,7 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
         entityId: loan._id,
         performedBy: req.user?.id,
         performedByName: (req.user as any)?.name || (req.user as any)?.username || 'Manager',
-        details: `Returned ₹${refundAmt} savings for loan ${loan.loanNumber} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`
+        details: `Returned ₹${refundAmt} savings for loan ${formatShortLoanNumber(loan.loanNumber)} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`
       }).catch(() => {});
 
       await invalidateLedgerCache(loan.branchId, txDate);
@@ -1769,6 +2061,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       customCustomerId,
       customerName,
       customerPhone,
+      guardianRelation,
       spouseName,
       area,
       nomineeName,
@@ -1806,14 +2099,14 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       monthlyWeekday = 'FRIDAY'
     } = req.body;
 
-    const custPhoneDigits = String(customerPhone || '').replace(/\D/g, '');
-    const nomPhoneDigits = String(nomineePhone || '').replace(/\D/g, '');
+    const custPhoneCheck = validatePhone10(customerPhone, { fieldLabel: 'Customer Phone No', required: true });
+    const nomPhoneCheck = validatePhone10(nomineePhone, { fieldLabel: 'Nominee Phone No', required: true });
     const missingFields: string[] = [];
     if (!String(customerName || '').trim()) missingFields.push('Customer Name');
-    if (custPhoneDigits.length < 10) missingFields.push('Customer Phone No (10 digits)');
+    if (!custPhoneCheck.ok) missingFields.push('Customer Phone No (exact 10 digits)');
     if (!String(area || '').trim()) missingFields.push('Area / Place');
     if (!String(nomineeName || '').trim()) missingFields.push('Nominee Name');
-    if (nomPhoneDigits.length < 10) missingFields.push('Nominee Phone No (10 digits)');
+    if (!nomPhoneCheck.ok) missingFields.push('Nominee Phone No (exact 10 digits)');
     if (!String(aadharNumber || '').trim()) missingFields.push('Aadhaar Number');
     if (!String(groupNo ?? '').trim()) missingFields.push('Group No');
     if (!String(groupName || '').trim()) missingFields.push('Group Name');
@@ -1873,6 +2166,9 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       if (customer) {
         customer.name = customerName.trim();
         if (customerPhone) customer.phone = customerPhone.trim();
+        if (guardianRelation !== undefined && String(guardianRelation).trim() !== '') {
+          customer.guardianRelation = normalizeGuardianRelation(guardianRelation);
+        }
         if (spouseName) customer.spouseName = spouseName.trim();
         if (area) customer.area = area.trim();
         if (nomineeName) customer.nomineeName = nomineeName.trim();
@@ -1889,6 +2185,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
           customerId: newCustId,
           name: customerName.trim(),
           phone: customerPhone ? customerPhone.trim() : '',
+          guardianRelation: normalizeGuardianRelation(guardianRelation),
           spouseName: spouseName ? spouseName.trim() : '',
           nomineeName: nomineeName ? nomineeName.trim() : '',
           nomineeRelationship: nomineeRelationship ? nomineeRelationship.trim() : '',
@@ -2130,11 +2427,14 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         month: month || new Date(loanDate).toLocaleString('default', { month: 'long' }),
         collectionDay: collectionDay || group.collectionDay,
         loanDate: new Date(loanDate),
-        firstInstallmentDate: parsedFirstInstallmentDate && !isNaN(parsedFirstInstallmentDate.getTime()) ? parsedFirstInstallmentDate : null,
+        firstInstallmentDate: parsedFirstInstallmentDate && !isNaN(parsedFirstInstallmentDate.getTime())
+          ? ((frequency === 'MONTHLY' || collectionDay === 'MONTHLY') ? shiftSundayToSaturday(parsedFirstInstallmentDate) : parsedFirstInstallmentDate)
+          : null,
         groupNo: String(group.groupCode),
         area: area.trim(),
         groupName: group.name,
         customerName: customer.name,
+        guardianRelation: normalizeGuardianRelation(guardianRelation) || customer.guardianRelation || '',
         spouseName: customer.spouseName || '',
         nomineeName: customer.nomineeName || '',
         nomineeRelationship: customer.nomineeRelationship || '',

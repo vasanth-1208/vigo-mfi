@@ -17,6 +17,7 @@ export interface ISettings extends Document {
   address: string;
   expenseCategories?: string[];
   expenseCategoriesInitialized?: boolean;
+  collectionCardTemplate?: Record<string, any> | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -40,7 +41,8 @@ const SettingsSchema: Schema = new Schema(
     phone: { type: String, default: '' },
     address: { type: String, default: 'Punjai Puliyampatti, Tamil Nadu' },
     expenseCategories: { type: [String], default: [] },
-    expenseCategoriesInitialized: { type: Boolean, default: false }
+    expenseCategoriesInitialized: { type: Boolean, default: false },
+    collectionCardTemplate: { type: Schema.Types.Mixed, default: null }
   },
   { timestamps: true }
 );

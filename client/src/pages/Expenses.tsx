@@ -339,6 +339,7 @@ export const Expenses: React.FC = () => {
         (e.description || '').toLowerCase().includes(q) ||
         (e.staffName || '').toLowerCase().includes(q) ||
         (e.category || '').toLowerCase().includes(q) ||
+        (e.paymentMethod || '').toLowerCase().includes(q) ||
         String(e.amount || '').includes(q)
       );
     }
@@ -853,11 +854,19 @@ export const Expenses: React.FC = () => {
                   min="0.01"
                   onChange={(e) => {
                     const v = e.target.value;
-                    setFormData({
-                      ...formData,
-                      amount: v.replace(/^-/, ''),
-                      voucherType: parseFloat(v) < 0 ? 'CR' : formData.voucherType
-                    });
+                    if (v.trim().startsWith('-')) {
+                      const positive = v.replace(/^-+/, '');
+                      setFormData({
+                        ...formData,
+                        amount: positive,
+                        voucherType: 'CR'
+                      });
+                    } else {
+                      setFormData({
+                        ...formData,
+                        amount: v
+                      });
+                    }
                   }}
                   placeholder="Enter amount (e.g. 500)"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-slate-900 focus:outline-none focus:border-brand-500 font-mono"

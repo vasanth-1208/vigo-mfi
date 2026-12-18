@@ -3,12 +3,14 @@ node_modules/
 client/node_modules/
 server/node_modules/
 
-# Production builds
+# Production builds & caches
 dist/
 dist-ssr/
 client/dist/
 server/dist/
 build/
+.vite/
+client/.vite/
 *.local
 *.tsbuildinfo
 
@@ -16,6 +18,8 @@ build/
 .env
 .env.*
 !.env.example
+!server/.env.example
+!client/.env.example
 server/.env
 client/.env
 
@@ -26,6 +30,14 @@ server/scripts/
 server/src/__tests__/
 *.test.ts
 *.spec.ts
+coverage/
+.vitest/
+playwright-report/
+test-results/
+mongodb-binaries/
+logs/
+tmp/
+.tmp/
 *.log
 npm-debug.log*
 yarn-error.log*
@@ -35,17 +47,24 @@ pnpm-debug.log*
 server/src/services/ledgerBaselineData.json
 server/src/services/mdLedgerBaselineData.json
 backups/
+dump/
+*.gz
 
 # Deployment overrides
 client/public/_redirects
 
-# Excel workbooks & source spreadsheets
+# Excel workbooks, documents & source spreadsheets
 files/
 *.xlsx
 *.xls
+*.csv
+*.docx
+*.pdf
+data/
 data/source_files/
 excel_files/
 mdkm_branch/
+10-12 MKDM FILES/
 
 # Operating System & IDE
 .DS_Store

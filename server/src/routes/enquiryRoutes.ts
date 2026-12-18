@@ -9,6 +9,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { validatePhone10 } from '../utils/phoneValidation';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -34,12 +35,19 @@ router.get('/', async (req: Request, res: Response) => {
     }
 
     if (search && String(search).trim()) {
-      const term = String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const sTrim = String(search).trim();
+      const term = sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const amtNum = /^\d+(\.\d+)?$/.test(sTrim) ? Number(sTrim) : null;
       baseQuery.$or = [
         { enquiryNo: { $regex: term, $options: 'i' } },
         { name: { $regex: term, $options: 'i' } },
         { place: { $regex: term, $options: 'i' } },
-        { phone: { $regex: term, $options: 'i' } }
+        { phone: { $regex: term, $options: 'i' } },
+        { staffName: { $regex: term, $options: 'i' } },
+        { reviewedByName: { $regex: term, $options: 'i' } },
+        { remarks: { $regex: term, $options: 'i' } },
+        { managerRemarks: { $regex: term, $options: 'i' } },
+        ...(amtNum !== null ? [{ amount: amtNum }] : [])
       ];
     }
 
@@ -98,6 +106,12 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
       return;
     }
 
+    const phoneCheck = validatePhone10(phone, { fieldLabel: 'Contact Phone Number' });
+    if (!phoneCheck.ok) {
+      res.status(400).json({ success: false, message: phoneCheck.message });
+      return;
+    }
+
     const reqTarget = getRequestTargetBranchId(req);
     const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
     if (!branchId || String(branchId) === 'ALL') {
@@ -147,7 +161,7 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
       place: String(place).trim(),
       membersCount: parseInt(String(membersCount)),
       name: String(name).trim(),
-      phone: phone ? String(phone).trim() : '',
+      phone: phoneCheck.value,
       amount: parseFloat(String(amount)),
       remarks: remarks ? String(remarks).trim() : '',
       branchId,
@@ -166,9 +180,16 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
   }
 });
 
-// Manager Review / Record Visit (Requires EDIT permission)
+// Manager Review / Record Visit (Requires Manager/Admin role + EDIT permission)
 router.put('/:id/review', requirePagePermission('enquiries', 'EDIT'), async (req: Request, res: Response) => {
   try {
+    if (!['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'].includes(req.user?.role || '')) {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only Branch Manager or Admin can review loan enquiries'
+      });
+      return;
+    }
     const { status, managerRemarks } = req.body;
 
     if (!status || !['APPROVED', 'REJECTED'].includes(status)) {
@@ -302,6 +323,12 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       return;
     }
 
+    const memberPhoneCheck = validatePhone10(phone, { fieldLabel: 'Member Contact Phone' });
+    if (!memberPhoneCheck.ok) {
+      res.status(400).json({ success: false, message: memberPhoneCheck.message });
+      return;
+    }
+
     const idx = Number(memberIndex) || 1;
     const memberData: IEnquiryMemberKYC = {
       memberIndex: idx,
@@ -309,7 +336,7 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       spouseName: String(spouseName).trim(),
       nomineeName: String(nomineeName).trim(),
       nomineeRelationship: nomineeRelationship ? String(nomineeRelationship).trim() : 'Spouse',
-      phone: phone ? String(phone).trim() : '',
+      phone: memberPhoneCheck.value,
       smartCardNumber: String(smartCardNumber).trim(),
       aadharNumber: String(aadharNumber).trim(),
       voterIdNumber: String(voterIdNumber).trim(),
@@ -530,13 +557,19 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
           return;
         }
 
+        const mPhoneCheck = validatePhone10(m.phone, { fieldLabel: `Member #${i + 1} Phone Number` });
+        if (!mPhoneCheck.ok) {
+          res.status(400).json({ success: false, message: mPhoneCheck.message });
+          return;
+        }
+
         parsedMembers.push({
           memberIndex: m.memberIndex || (i + 1),
           memberName: String(m.memberName).trim(),
           spouseName: m.spouseName ? String(m.spouseName).trim() : '',
           nomineeName: m.nomineeName ? String(m.nomineeName).trim() : '',
           nomineeRelationship: m.nomineeRelationship ? String(m.nomineeRelationship).trim() : 'Spouse',
-          phone: m.phone ? String(m.phone).trim() : '',
+          phone: mPhoneCheck.value,
           smartCardNumber: String(m.smartCardNumber).trim(),
           aadharNumber: String(m.aadharNumber).trim(),
           voterIdNumber: String(m.voterIdNumber).trim(),

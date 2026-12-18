@@ -95,6 +95,15 @@ export function getNthWeekdayOfMonth(year: number, month: number, weekdayName: s
   return new Date(Date.UTC(year, month, targetDay, 12, 0, 0));
 }
 
+export function shiftSundayToSaturday(date: Date): Date {
+  const d = new Date(date);
+  d.setUTCHours(12, 0, 0, 0);
+  if (d.getUTCDay() === 0) {
+    d.setUTCDate(d.getUTCDate() - 1);
+  }
+  return d;
+}
+
 export function calculateInstallmentDueDate(
   loanDate: Date,
   installmentIndex: number, // 0-based
@@ -135,18 +144,50 @@ export function calculateInstallmentDueDate(
     return d;
   }
 
-  // MONTHLY
+  // MONTHLY (any monthly due date falling on Sunday automatically shifts to previous Saturday)
   if (customFirst) {
-    if (installmentIndex === 0) return customFirst;
-    const targetMonthIndex = customFirst.getUTCMonth() + installmentIndex;
-    const targetYear = customFirst.getUTCFullYear() + Math.floor(targetMonthIndex / 12);
-    const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+    if (installmentIndex === 0) return shiftSundayToSaturday(customFirst);
+
     if (monthlyScheduleType === 'DAY_OF_WEEK_PATTERN') {
-      return getNthWeekdayOfMonth(targetYear, targetMonth, monthlyWeekday || 'FRIDAY', monthlyWeekOrdinal || 2);
+      let anchorYear = customFirst.getUTCFullYear();
+      let anchorMonth = customFirst.getUTCMonth();
+      if (String(monthlyWeekday || '').toUpperCase() === 'SUNDAY' && customFirst.getUTCDay() === 6) {
+        const nextDay = new Date(Date.UTC(anchorYear, anchorMonth, customFirst.getUTCDate() + 1, 12, 0, 0));
+        if (nextDay.getUTCDay() === 0) {
+          anchorYear = nextDay.getUTCFullYear();
+          anchorMonth = nextDay.getUTCMonth();
+        }
+      }
+      const targetMonthIndex = anchorMonth + installmentIndex;
+      const targetYear = anchorYear + Math.floor(targetMonthIndex / 12);
+      const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
+      return shiftSundayToSaturday(
+        getNthWeekdayOfMonth(targetYear, targetMonth, monthlyWeekday || 'FRIDAY', monthlyWeekOrdinal || 2)
+      );
     }
+
+    // DATE_OF_MONTH: if customFirst is Saturday shifted back from Sunday matching monthlyDayOfMonth,
+    // keep the nominal anchor on that Sunday's month & monthlyDayOfMonth so subsequent months stay on the configured day.
+    let anchorYear = customFirst.getUTCFullYear();
+    let anchorMonth = customFirst.getUTCMonth();
+    let anchorDay = customFirst.getUTCDate();
+    if (monthlyDayOfMonth !== undefined && monthlyDayOfMonth !== null && customFirst.getUTCDay() === 6) {
+      const domNum = Math.max(1, Number(monthlyDayOfMonth));
+      const nextDay = new Date(Date.UTC(customFirst.getUTCFullYear(), customFirst.getUTCMonth(), customFirst.getUTCDate() + 1, 12, 0, 0));
+      const daysInNextMonth = new Date(Date.UTC(nextDay.getUTCFullYear(), nextDay.getUTCMonth() + 1, 0)).getUTCDate();
+      if (nextDay.getUTCDay() === 0 && nextDay.getUTCDate() === Math.min(daysInNextMonth, domNum)) {
+        anchorYear = nextDay.getUTCFullYear();
+        anchorMonth = nextDay.getUTCMonth();
+        anchorDay = domNum;
+      }
+    }
+
+    const targetMonthIndex = anchorMonth + installmentIndex;
+    const targetYear = anchorYear + Math.floor(targetMonthIndex / 12);
+    const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
     const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-    const clampedDay = Math.min(daysInMonth, Math.max(1, customFirst.getUTCDate()));
-    return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0));
+    const clampedDay = Math.min(daysInMonth, Math.max(1, anchorDay));
+    return shiftSundayToSaturday(new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0)));
   }
 
   const start = new Date(loanDate);
@@ -155,11 +196,13 @@ export function calculateInstallmentDueDate(
   const targetMonth = ((targetMonthIndex % 12) + 12) % 12;
 
   if (monthlyScheduleType === 'DAY_OF_WEEK_PATTERN') {
-    return getNthWeekdayOfMonth(targetYear, targetMonth, monthlyWeekday || 'FRIDAY', monthlyWeekOrdinal || 2);
+    return shiftSundayToSaturday(
+      getNthWeekdayOfMonth(targetYear, targetMonth, monthlyWeekday || 'FRIDAY', monthlyWeekOrdinal || 2)
+    );
   } else {
     const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
     const clampedDay = Math.min(daysInMonth, Math.max(1, monthlyDayOfMonth || 5));
-    return new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0));
+    return shiftSundayToSaturday(new Date(Date.UTC(targetYear, targetMonth, clampedDay, 12, 0, 0)));
   }
 }
 

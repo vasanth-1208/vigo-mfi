@@ -54,10 +54,6 @@ const InstallmentSchema: Schema = new Schema(
 
 InstallmentSchema.index({ loanId: 1, installmentNumber: 1 }, { unique: true });
 InstallmentSchema.index({ branchId: 1, dueDate: 1, status: 1 });
-InstallmentSchema.index({ customerId: 1, status: 1 });
-InstallmentSchema.index({ groupId: 1, dueDate: 1 });
-InstallmentSchema.index({ status: 1, dueDate: 1, balanceAmount: 1 });
 InstallmentSchema.index({ loanId: 1, status: 1, balanceAmount: 1 });
-InstallmentSchema.index({ loanId: 1, status: 1, installmentNumber: 1 });
 
 export const Installment = createTenantModel('Installment', mongoose.model<IInstallment>('Installment', InstallmentSchema));

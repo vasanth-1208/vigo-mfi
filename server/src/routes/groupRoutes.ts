@@ -16,6 +16,7 @@ import {
 } from '../middleware/roles';
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
+import { validatePhone10 } from '../utils/phoneValidation';
 import { getIstTodayDateKey, isLastInstallmentCrossed, isOverdueLoanStatus } from '../utils/loanStatus';
 import { invalidateDashboardCache } from './dashboardRoutes';
 
@@ -28,7 +29,8 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
   try {
     const { collectionDay, status, branchId, search, staffId: queryStaffId } = req.query;
     const baseQuery: any = {};
-    const statusFilter = status && status !== 'ALL' ? String(status) : '';
+    const rawStatus = status ? String(status).trim().toUpperCase() : '';
+    const statusFilter = rawStatus && rawStatus !== 'ALL' ? rawStatus : '';
     const staffFilter = queryStaffId && queryStaffId !== 'ALL' ? String(queryStaffId) : '';
 
     if (collectionDay) baseQuery.collectionDay = collectionDay;
@@ -36,11 +38,15 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
       const searchStr = String(search).trim();
       const escapedSearch = searchStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const rx = new RegExp(escapedSearch, 'i');
-      const numericCode = /^\d+$/.test(searchStr) ? parseInt(searchStr, 10) : null;
+      const codeDigits = searchStr.replace(/^[#gGrRpP-]+/, '');
+      const numericCode = /^\d+$/.test(codeDigits) ? parseInt(codeDigits, 10) : null;
       baseQuery.$or = [
         { name: rx },
         { headName: rx },
+        { headPhone: rx },
         { area: rx },
+        { staffName: rx },
+        { collectionDay: rx },
         ...(numericCode !== null ? [{ groupCode: numericCode }] : [])
       ];
     }
@@ -106,36 +112,92 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
         .sort({ groupCode: 1 });
 
       const allGroupIds = allGroups.map(g => g._id);
+      const OPEN_GROUP_LOAN_STATUSES = new Set(['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT']);
+      const todayIstKey = getIstTodayDateKey();
 
-      const [activeLoanGroupIds, loanGroupIdsWithLoans] = allGroupIds.length > 0
-        ? await Promise.all([
-            Loan.find({
-              groupId: { $in: allGroupIds },
-              status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'] },
-              outstandingTotal: { $gt: 0 }
-            }).distinct('groupId'),
-            Loan.find({ groupId: { $in: allGroupIds } }).distinct('groupId')
+      const allGroupLoans = allGroupIds.length > 0
+        ? await Loan.find({ groupId: { $in: allGroupIds } })
+            .select('_id groupId status outstandingTotal')
+            .lean()
+        : [];
+
+      const openLoanIds = allGroupLoans
+        .filter((l: any) => OPEN_GROUP_LOAN_STATUSES.has(l.status) && Number(l.outstandingTotal || 0) > 0)
+        .map((l: any) => l._id);
+
+      const instLastDueStats = openLoanIds.length > 0
+        ? await Installment.aggregate([
+            { $match: { loanId: { $in: openLoanIds } } },
+            {
+              $group: {
+                _id: '$loanId',
+                lastDueDate: { $max: '$dueDate' }
+              }
+            }
           ])
-        : [[], []];
+        : [];
 
-      const activeGroupIdSet = new Set(activeLoanGroupIds.map(id => String(id)));
-      const hasLoansGroupIdSet = new Set(loanGroupIdsWithLoans.map(id => String(id)));
+      const lastDueByLoanId = new Map<string, Date | null>(
+        instLastDueStats.map((s: any) => [String(s._id), s.lastDueDate || null])
+      );
+
+      const loanStatsByGroupId = new Map<string, { total: number; live: number; overdue: number; closed: number }>();
+      for (const l of allGroupLoans as any[]) {
+        const gid = String(l.groupId);
+        let stats = loanStatsByGroupId.get(gid);
+        if (!stats) {
+          stats = { total: 0, live: 0, overdue: 0, closed: 0 };
+          loanStatsByGroupId.set(gid, stats);
+        }
+        stats.total += 1;
+
+        const isOpenUnpaid = OPEN_GROUP_LOAN_STATUSES.has(l.status) && Number(l.outstandingTotal || 0) > 0;
+        if (!isOpenUnpaid) {
+          stats.closed += 1;
+          continue;
+        }
+
+        const lastDueDate = lastDueByLoanId.get(String(l._id));
+        const isPostMaturity = lastDueDate
+          ? isLastInstallmentCrossed(lastDueDate, todayIstKey)
+          : l.status === 'CLOSED_OD';
+
+        if (isPostMaturity) {
+          stats.overdue += 1;
+        } else {
+          stats.live += 1;
+        }
+      }
 
       const groupsToUpdateClosed: any[] = [];
       const groupsToUpdateLive: any[] = [];
 
       const mapped = allGroups.map(g => {
-        const gObj = attachBranchRef(g, branch);
+        const gObj: any = attachBranchRef(g, branch);
         const gIdStr = String(g._id);
+        const stats = loanStatsByGroupId.get(gIdStr) || { total: 0, live: 0, overdue: 0, closed: 0 };
 
-        let effectiveStatus = g.status || 'LIVE';
-        if (hasLoansGroupIdSet.has(gIdStr)) {
-          effectiveStatus = activeGroupIdSet.has(gIdStr) ? 'LIVE' : 'CLOSED';
+        let effectiveStatus: 'LIVE' | 'OVERDUE' | 'CLOSED' = g.status === 'CLOSED' ? 'CLOSED' : 'LIVE';
+        if (stats.total > 0) {
+          if (stats.overdue > 0) {
+            effectiveStatus = 'OVERDUE';
+          } else if (stats.live > 0) {
+            effectiveStatus = 'LIVE';
+          } else {
+            effectiveStatus = 'CLOSED';
+          }
         }
 
+        const dbStatus: 'LIVE' | 'CLOSED' = effectiveStatus === 'CLOSED' ? 'CLOSED' : 'LIVE';
         gObj.status = effectiveStatus;
-        if (g.status !== effectiveStatus) {
-          if (effectiveStatus === 'CLOSED') groupsToUpdateClosed.push(g._id);
+        gObj.dbStatus = dbStatus;
+        gObj.liveLoanCount = stats.live;
+        gObj.overdueLoanCount = stats.overdue;
+        gObj.closedLoanCount = stats.closed;
+        gObj.totalLoanCount = stats.total;
+
+        if (g.status !== dbStatus) {
+          if (dbStatus === 'CLOSED') groupsToUpdateClosed.push(g._id);
           else groupsToUpdateLive.push(g._id);
         }
         return gObj;
@@ -148,20 +210,35 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
         Group.updateMany({ _id: { $in: groupsToUpdateLive } }, { status: 'LIVE' }).catch(() => { });
       }
 
-      return statusFilter ? mapped.filter((g: any) => g.status === statusFilter) : mapped;
+      return mapped;
     });
 
-    const groups = perBranchGroups
+    const allMatchedGroups = perBranchGroups
       .flat()
       .sort((a: any, b: any) => (Number(a.groupCode || 0) - Number(b.groupCode || 0)) || String(a.name || '').localeCompare(String(b.name || '')));
 
-    res.json({ success: true, groups });
+    const statusCounts = allMatchedGroups.reduce(
+      (acc: { live: number; overdue: number; closed: number; all: number }, g: any) => {
+        if (g.status === 'CLOSED') acc.closed += 1;
+        else if (g.status === 'OVERDUE') acc.overdue += 1;
+        else acc.live += 1;
+        acc.all += 1;
+        return acc;
+      },
+      { live: 0, overdue: 0, closed: 0, all: 0 }
+    );
+
+    const groups = statusFilter
+      ? allMatchedGroups.filter((g: any) => g.status === statusFilter)
+      : allMatchedGroups;
+
+    res.json({ success: true, groups, statusCounts });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-router.get('/:id', async (req: Request, res: Response) => {
+router.get('/:id', requirePagePermission('groups', 'VIEW'), async (req: Request, res: Response) => {
   try {
     const found = await findTenantForId<any>(() =>
       Group.findById(req.params.id)
@@ -236,7 +313,10 @@ router.get('/:id', async (req: Request, res: Response) => {
         const todayIstKey = getIstTodayDateKey();
         const enrichedLoans = lList.map((l: any) => {
           const stat = instStatMap.get(String(l._id));
-          const isClosed = l.status === 'CLOSED' || l.status === 'SETTLED' || (Number(l.outstandingTotal || 0) <= 0);
+          const isClosed = l.status === 'CLOSED' || l.status === 'SETTLED' || l.status === 'REJECTED' || (Number(l.outstandingTotal || 0) <= 0);
+          const isPostMaturityOverdue = !isClosed && (
+            stat?.maxDueDate ? isLastInstallmentCrossed(stat.maxDueDate, todayIstKey) : l.status === 'CLOSED_OD'
+          );
           const isOverdueLoan = !isClosed && (
             l.status === 'BAD_DEBT' ||
             isOverdueLoanStatus(l.status) ||
@@ -246,7 +326,8 @@ router.get('/:id', async (req: Request, res: Response) => {
             ...l,
             totalWeeks: stat?.totalWeeks ?? Number(l.tenureWeeks || 0),
             balanceWeeks: isClosed ? 0 : (stat?.balanceWeeks ?? 0),
-            isOverdueLoan
+            isOverdueLoan,
+            isPostMaturityOverdue
           };
         });
 
@@ -268,9 +349,19 @@ router.get('/:id', async (req: Request, res: Response) => {
 
     // Dynamic Group Status: Closed if all loans are closed/settled; Live if at least 1 loan is active/overdue/bad_debt with balance
     const hasLiveLoans = loans.some(l =>
-      (l.status === 'ACTIVE' || l.status === 'LIVE_OD' || l.status === 'CLOSED_OD' || l.status === 'BAD_DEBT') && (l.outstandingTotal > 0)
+      (l.status === 'ACTIVE' || l.status === 'OVERDUE' || l.status === 'LIVE_OD' || l.status === 'CLOSED_OD' || l.status === 'BAD_DEBT') && (l.outstandingTotal > 0)
     );
     const effectiveStatus = (loans.length > 0 && !hasLiveLoans) ? 'CLOSED' : 'LIVE';
+    const overdueLoanCount = loans.filter((l: any) =>
+      (l.status === 'ACTIVE' || l.status === 'OVERDUE' || l.status === 'LIVE_OD' || l.status === 'CLOSED_OD' || l.status === 'BAD_DEBT') &&
+      Number(l.outstandingTotal || 0) > 0 &&
+      Boolean(l.isPostMaturityOverdue)
+    ).length;
+    const liveLoanCount = loans.filter((l: any) =>
+      (l.status === 'ACTIVE' || l.status === 'OVERDUE' || l.status === 'LIVE_OD' || l.status === 'CLOSED_OD' || l.status === 'BAD_DEBT') &&
+      Number(l.outstandingTotal || 0) > 0 &&
+      !l.isPostMaturityOverdue
+    ).length;
 
     if (group.status !== effectiveStatus) {
       group.status = effectiveStatus;
@@ -279,6 +370,9 @@ router.get('/:id', async (req: Request, res: Response) => {
 
     const groupResponse: any = group.toObject ? group.toObject() : { ...group };
     if (branchObj) groupResponse.branchId = branchObj;
+    groupResponse.computedStatus = effectiveStatus === 'CLOSED' ? 'CLOSED' : (overdueLoanCount > 0 ? 'OVERDUE' : 'LIVE');
+    groupResponse.overdueLoanCount = overdueLoanCount;
+    groupResponse.liveLoanCount = liveLoanCount;
 
     res.json({
       success: true,
@@ -314,6 +408,11 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
     const { name, collectionDay, area, staffId, staffName, headCustomerId, headName, headPhone, cycle } = req.body;
     if (!name || !collectionDay) {
       res.status(400).json({ success: false, message: 'Name and collectionDay are required' });
+      return;
+    }
+    const headPhoneCheck = validatePhone10(headPhone, { fieldLabel: 'Group Head Phone' });
+    if (!headPhoneCheck.ok) {
+      res.status(400).json({ success: false, message: headPhoneCheck.message });
       return;
     }
 
@@ -361,7 +460,7 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       branchId,
       headCustomerId: headCustomerId || null,
       headName: headName || '',
-      headPhone: headPhone || '',
+      headPhone: headPhoneCheck.value,
       collectionDay,
       area: area || '',
       staffId: resolvedStaffId,
@@ -418,8 +517,17 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
         group.headName = headName;
       }
       if (req.body.headCustomerId !== undefined) group.headCustomerId = req.body.headCustomerId || null;
-      if (headPhone !== undefined) group.headPhone = headPhone;
-      if (status) group.status = status;
+      if (headPhone !== undefined) {
+        const headPhoneCheck = validatePhone10(headPhone, {
+          fieldLabel: 'Group Head Phone',
+          existingValue: group.headPhone
+        });
+        if (!headPhoneCheck.ok) {
+          return { errorStatus: 400, errorMessage: headPhoneCheck.message };
+        }
+        group.headPhone = headPhoneCheck.value;
+      }
+      if (status) group.status = status === 'CLOSED' ? 'CLOSED' : 'LIVE';
       if (cycle !== undefined) group.cycle = Number(cycle);
 
       await group.save();

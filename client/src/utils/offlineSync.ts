@@ -42,7 +42,7 @@ const PERSISTABLE_QUERY_ROOTS = new Set([
   'users'
 ]);
 
-const DAYS_OF_WEEK = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
+const DAYS_OF_WEEK = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
 export function getTodayLocalDateStr(): string {
   const now = new Date();

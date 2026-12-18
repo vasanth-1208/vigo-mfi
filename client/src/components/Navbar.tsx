@@ -195,7 +195,8 @@ export const Navbar: React.FC = () => {
   });
 
   return (
-    <header className="h-16 bg-[#ffffff] dark:bg-[#0d1d14] border-b border-[#cde0d3] dark:border-[#1e3d2b] px-2.5 sm:px-6 flex items-center justify-between no-print z-30 sticky top-0 shadow-xs transition-colors duration-200">
+    <header className="min-h-16 pt-safe shrink-0 bg-[#ffffff] dark:bg-[#0d1d14] border-b border-[#cde0d3] dark:border-[#1e3d2b] px-2.5 sm:px-6 flex items-center no-print z-30 shadow-xs transition-colors duration-200">
+      <div className="h-16 w-full flex items-center justify-between">
       <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
         {/* Mobile Hamburger Drawer Button */}
         <button
@@ -603,6 +604,7 @@ export const Navbar: React.FC = () => {
             {user?.name?.charAt(0) || <UserIcon className="w-4 h-4" />}
           </div>
         </div>
+      </div>
       </div>
     </header>
   );

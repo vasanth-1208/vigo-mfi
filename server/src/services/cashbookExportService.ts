@@ -1,4 +1,6 @@
 import ExcelJS from 'exceljs';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { formatIstDateTime, formatIstTime } from '../utils/dateUtils';
 
 interface CashbookExportData {
   branchName: string;
@@ -30,7 +32,14 @@ interface CashbookExportData {
     systemBalance: number;
     variance: number;
     isTallied: boolean;
+    vaultClosedAt?: Date | string | null;
+    vaultClosedByName?: string;
+    liveBranchCaBalance?: number;
+    pendingStaffCaTotal?: number;
+    postCloseVaultNet?: number;
+    afterAnyCloseTotal?: number;
   };
+  staffHandovers?: any[];
   payments: any[];
   disbursements: any[];
   expenses: any[];
@@ -49,6 +58,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     dateKey,
     ledger,
     denomination,
+    staffHandovers = [],
     payments,
     disbursements,
     expenses,
@@ -95,7 +105,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
 
   ws1.mergeCells('A3:F3');
   const subTitleCell = ws1.getCell('A3');
-  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}   |   Status: ${ledgerBalanced ? 'Double-Entry Balanced' : `Unbalanced Variance (₹${ledgerDiff.toLocaleString('en-IN')})`}`;
+  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}   |   Status: ${ledgerBalanced ? 'Double-Entry Balanced' : `Unbalanced Variance (₹${ledgerDiff.toLocaleString('en-IN')})`}   |   Exported: ${formatIstDateTime(new Date())}`;
   subTitleCell.font = { ...fontSans, size: 10, bold: true, color: { argb: 'FFF5E6D3' } };
   subTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF38251B' } };
   subTitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -219,20 +229,73 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   ws1.getCell('F11').alignment = { vertical: 'middle', horizontal: 'right' };
   ws1.getCell('F11').border = borderThin;
 
-  // Rows of Receipts: Opening balance + credit line items
-  const receiptRows: { label: string; sub: string; amount: number }[] = [
-    { label: 'OPENING BALANCE', sub: 'Brought forward cash in safe', amount: ledger.openingBalance },
-    ...(ledger.credits || []).map((c: any) => ({
-      label: c.particulars || c.category || 'INFLOW',
-      sub: c.details || c.category || '',
-      amount: c.amount || 0
-    }))
+  // Rows of Receipts: Opening balance + credit line items (incl. Yesterday Carryover / Today Collections / Direct CA split)
+  interface LedgerSideRow {
+    label: string;
+    sub: string;
+    amount: number | string;
+    isSubSplit?: boolean;
+    fillColor?: string;
+    textColor?: string;
+  }
+  const receiptRows: LedgerSideRow[] = [
+    { label: 'OPENING BALANCE', sub: 'Brought forward cash in safe', amount: ledger.openingBalance }
   ];
+  for (const c of (ledger.credits || [])) {
+    const isRouteCollection = c.category === 'ROUTE_COLLECTION' || c.entityType === 'COLLECTION';
+    const carriedAmt = Number(c.carriedOverFromPrevDayAmount || 0);
+    const carriedCnt = Number(c.carriedOverFromPrevDayCount || 0);
+    const directCaAmt = Number(c.directOfficeCaAmount || 0);
+    const directCaCnt = Number(c.directOfficeCaCount || 0);
+    const todayAmt = Number(c.todayCollectionsAmount ?? (c.amount || 0));
+    const todayCnt = Number(c.todayCollectionsCount ?? 0);
+
+    const vNoTag = c.vNo ? ` [${c.vNo}]` : '';
+    const badges: string[] = [];
+    if (isRouteCollection && carriedAmt > 0) badges.push(`Incl. ₹${carriedAmt.toLocaleString('en-IN')} Yesterday Carryover`);
+    if (isRouteCollection && directCaAmt > 0) badges.push(`Direct Office CA: ₹${directCaAmt.toLocaleString('en-IN')} (${directCaCnt})`);
+    const subParts = [c.details || c.category || '', ...badges].filter(Boolean);
+
+    receiptRows.push({
+      label: `${c.particulars || c.category || 'INFLOW'}${vNoTag}`,
+      sub: subParts.join('  •  '),
+      amount: c.amount || 0
+    });
+
+    if (isRouteCollection) {
+      receiptRows.push({
+        label: `  ↳ Yesterday After-Close / Unsubmitted (${carriedCnt} receipt${carriedCnt === 1 ? '' : 's'})`,
+        sub: `Included inside total collection inflow above: ₹${carriedAmt.toLocaleString('en-IN')}`,
+        amount: `Incl. ₹${carriedAmt.toLocaleString('en-IN')}`,
+        isSubSplit: true,
+        fillColor: 'FFFEF3C7',
+        textColor: 'FF92400E'
+      });
+      receiptRows.push({
+        label: `  ↳ Today Collections (${todayCnt} receipt${todayCnt === 1 ? '' : 's'})`,
+        sub: `Settled on-date collections: ₹${todayAmt.toLocaleString('en-IN')}`,
+        amount: `Incl. ₹${todayAmt.toLocaleString('en-IN')}`,
+        isSubSplit: true,
+        fillColor: 'FFECFDF5',
+        textColor: 'FF065F46'
+      });
+      if (directCaCnt > 0) {
+        receiptRows.push({
+          label: `  ↳ Direct Office CA — No Staff Handover (${directCaCnt} receipt${directCaCnt === 1 ? '' : 's'})`,
+          sub: `Direct bank receipts settled to Branch CA: ₹${directCaAmt.toLocaleString('en-IN')}`,
+          amount: `Incl. ₹${directCaAmt.toLocaleString('en-IN')}`,
+          isSubSplit: true,
+          fillColor: 'FFDBEAFE',
+          textColor: 'FF1E40AF'
+        });
+      }
+    }
+  }
 
   // Rows of Payments: debit line items + Closing balance
-  const paymentRows: { label: string; sub: string; amount: number }[] = [
+  const paymentRows: LedgerSideRow[] = [
     ...(ledger.debits || []).map((d: any) => ({
-      label: d.particulars || d.category || 'OUTFLOW',
+      label: `${d.particulars || d.category || 'OUTFLOW'}${d.vNo ? ` [${d.vNo}]` : ''}`,
       sub: d.details || d.category || '',
       amount: d.amount || 0
     })),
@@ -249,15 +312,34 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     // Left Side (Receipts)
     if (rc) {
       ws1.mergeCells(`A${curRow}:B${curRow}`);
-      ws1.getCell(`A${curRow}`).value = `${rc.label}\n${rc.sub}`;
-      ws1.getCell(`A${curRow}`).font = { ...fontSans, size: 9, bold: rc.label === 'OPENING BALANCE' };
+      ws1.getCell(`A${curRow}`).value = rc.sub ? `${rc.label}\n${rc.sub}` : rc.label;
+      ws1.getCell(`A${curRow}`).font = {
+        ...fontSans,
+        size: rc.isSubSplit ? 8.5 : 9,
+        italic: Boolean(rc.isSubSplit),
+        bold: rc.label === 'OPENING BALANCE' || Boolean(rc.isSubSplit),
+        color: rc.textColor ? { argb: rc.textColor } : undefined
+      };
       ws1.getCell(`A${curRow}`).alignment = { vertical: 'middle', wrapText: true };
+      if (rc.fillColor) {
+        ws1.getCell(`A${curRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rc.fillColor } };
+        ws1.getCell(`B${curRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rc.fillColor } };
+        ws1.getCell(`C${curRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rc.fillColor } };
+      }
       ws1.getCell(`A${curRow}`).border = borderThin;
       ws1.getCell(`B${curRow}`).border = borderThin;
 
       ws1.getCell(`C${curRow}`).value = rc.amount;
-      ws1.getCell(`C${curRow}`).numFmt = '₹#,##0';
-      ws1.getCell(`C${curRow}`).font = { ...fontSans, size: 10, bold: true, color: { argb: 'FF047857' } };
+      if (typeof rc.amount === 'number') {
+        ws1.getCell(`C${curRow}`).numFmt = '₹#,##0';
+      }
+      ws1.getCell(`C${curRow}`).font = {
+        ...fontSans,
+        size: rc.isSubSplit ? 9 : 10,
+        bold: !rc.isSubSplit,
+        italic: Boolean(rc.isSubSplit),
+        color: { argb: rc.textColor || 'FF047857' }
+      };
       ws1.getCell(`C${curRow}`).alignment = { vertical: 'middle', horizontal: 'right' };
       ws1.getCell(`C${curRow}`).border = borderThin;
     } else {
@@ -270,14 +352,16 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     // Right Side (Payments)
     if (pm) {
       ws1.mergeCells(`D${curRow}:E${curRow}`);
-      ws1.getCell(`D${curRow}`).value = `${pm.label}\n${pm.sub}`;
+      ws1.getCell(`D${curRow}`).value = pm.sub ? `${pm.label}\n${pm.sub}` : pm.label;
       ws1.getCell(`D${curRow}`).font = { ...fontSans, size: 9, bold: pm.label === 'CLOSING BALANCE' };
       ws1.getCell(`D${curRow}`).alignment = { vertical: 'middle', wrapText: true };
       ws1.getCell(`D${curRow}`).border = borderThin;
       ws1.getCell(`E${curRow}`).border = borderThin;
 
       ws1.getCell(`F${curRow}`).value = pm.amount;
-      ws1.getCell(`F${curRow}`).numFmt = '₹#,##0';
+      if (typeof pm.amount === 'number') {
+        ws1.getCell(`F${curRow}`).numFmt = '₹#,##0';
+      }
       ws1.getCell(`F${curRow}`).font = { ...fontSans, size: 10, bold: true, color: { argb: 'FFBE123C' } };
       ws1.getCell(`F${curRow}`).alignment = { vertical: 'middle', horizontal: 'right' };
       ws1.getCell(`F${curRow}`).border = borderThin;
@@ -288,7 +372,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       ws1.getCell(`F${curRow}`).border = borderThin;
     }
 
-    ws1.getRow(curRow).height = 24;
+    ws1.getRow(curRow).height = 26;
     curRow++;
   }
 
@@ -391,11 +475,14 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   });
 
   // Tally Verification Lines on Right Side
-  const tallyRows = [
+  const sysBalLabel = denomination.postCloseVaultNet && denomination.vaultClosedAt
+    ? 'System Balance (As of Vault Close)'
+    : 'System Ledger Cash Balance';
+  const tallyRows: Array<{ label: string; value: number | string; isBold: boolean; customColor?: string }> = [
     { label: 'Physical Vault Cash (Safe)', value: denomination.totalPhysicalCash, isBold: false },
     { label: 'Bank Accounts (SB + CA Balance)', value: denomination.sbAcc + denomination.caAcc, isBold: false },
     { label: 'Total Counted Cash & Accounts', value: denomination.totalCounted, isBold: true },
-    { label: 'System Ledger Cash Balance', value: denomination.systemBalance, isBold: true },
+    { label: sysBalLabel, value: denomination.systemBalance, isBold: true },
     {
       label: 'Variance / Difference',
       value: denomination.variance,
@@ -403,6 +490,23 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       customColor: denomination.isTallied ? 'FF047857' : 'FFDC2626'
     }
   ];
+  if (denomination.vaultClosedAt) {
+    const closedTimeStr = formatIstTime(denomination.vaultClosedAt);
+    tallyRows.push({
+      label: 'Vault Denomination Closed',
+      value: `${closedTimeStr}${denomination.vaultClosedByName ? ` • ${denomination.vaultClosedByName}` : ''}`,
+      isBold: true,
+      customColor: 'FF065F46'
+    });
+  }
+  if (Number(denomination.afterAnyCloseTotal || 0) > 0) {
+    tallyRows.push({
+      label: 'Collected After Close',
+      value: Number(denomination.afterAnyCloseTotal || 0),
+      isBold: true,
+      customColor: 'FFB45309'
+    });
+  }
 
   tallyRows.forEach((tr, idx) => {
     const rowNum = startDenomRow + idx;
@@ -413,7 +517,9 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     ws1.getCell(`E${rowNum}`).border = borderThin;
 
     ws1.getCell(`F${rowNum}`).value = tr.value;
-    ws1.getCell(`F${rowNum}`).numFmt = '₹#,##0';
+    if (typeof tr.value === 'number') {
+      ws1.getCell(`F${rowNum}`).numFmt = '₹#,##0';
+    }
     ws1.getCell(`F${rowNum}`).font = {
       ...fontSans,
       size: 9,
@@ -473,7 +579,16 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   // CA Acc
   const caRow = afterDenomRow + 2;
   ws1.mergeCells(`A${caRow}:B${caRow}`);
-  ws1.getCell(`A${caRow}`).value = 'CA Acc (Current Account Cash Balance)';
+  const caNotes: string[] = [];
+  if (denomination.liveBranchCaBalance !== undefined) {
+    caNotes.push(`Live Branch CA: ₹${Number(denomination.liveBranchCaBalance || 0).toLocaleString('en-IN')}`);
+  }
+  if (Number(denomination.pendingStaffCaTotal || 0) > 0) {
+    caNotes.push(`Pending Staff CA: ₹${Number(denomination.pendingStaffCaTotal || 0).toLocaleString('en-IN')}`);
+  }
+  ws1.getCell(`A${caRow}`).value = caNotes.length > 0
+    ? `CA Acc (Current Account Cash Balance) [${caNotes.join(' | ')}]`
+    : 'CA Acc (Current Account Cash Balance)';
   ws1.getCell(`A${caRow}`).font = { ...fontSans, size: 9 };
   ws1.getCell(`A${caRow}`).border = borderThin;
   ws1.getCell(`B${caRow}`).border = borderThin;
@@ -483,6 +598,98 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   ws1.getCell(`C${caRow}`).font = { ...fontSans, size: 9, bold: true };
   ws1.getCell(`C${caRow}`).alignment = { horizontal: 'right' };
   ws1.getCell(`C${caRow}`).border = borderThin;
+
+  const totalCountedRow = afterDenomRow + 3;
+  const computedTotalCounted =
+    (Number(denomination.totalPhysicalCash) || 0) +
+    (Number(denomination.sbAcc) || 0) +
+    (Number(denomination.caAcc) || 0);
+  ws1.mergeCells(`A${totalCountedRow}:B${totalCountedRow}`);
+  ws1.getCell(`A${totalCountedRow}`).value = 'TOTAL COUNTED (Physical Cash + SB + CA)';
+  ws1.getCell(`A${totalCountedRow}`).font = { ...fontSans, size: 9, bold: true, color: { argb: 'FF065F46' } };
+  ws1.getCell(`A${totalCountedRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
+  ws1.getCell(`A${totalCountedRow}`).border = borderThin;
+  ws1.getCell(`B${totalCountedRow}`).border = borderThin;
+
+  ws1.getCell(`C${totalCountedRow}`).value = computedTotalCounted;
+  ws1.getCell(`C${totalCountedRow}`).numFmt = '₹#,##0';
+  ws1.getCell(`C${totalCountedRow}`).font = { ...fontSans, size: 10, bold: true, color: { argb: 'FF065F46' } };
+  ws1.getCell(`C${totalCountedRow}`).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
+  ws1.getCell(`C${totalCountedRow}`).alignment = { horizontal: 'right' };
+  ws1.getCell(`C${totalCountedRow}`).border = borderThin;
+
+  // Staff Handovers & Post-Close Collections Section (below Denomination Tally on Sheet 1)
+  if (staffHandovers.length > 0) {
+    let shRow = Math.max(totalCountedRow, statusRowNum + 1) + 2;
+    ws1.mergeCells(`A${shRow}:F${shRow}`);
+    const shBanner = ws1.getCell(`A${shRow}`);
+    shBanner.value = `STAFF HANDOVERS (SESSION #1 & SESSION #2) — ${dateKey}`;
+    shBanner.font = { ...fontSans, size: 11, bold: true, color: { argb: 'FFECC26A' } };
+    shBanner.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F6337' } };
+    shBanner.alignment = { vertical: 'middle', horizontal: 'center' };
+    shRow++;
+
+    ws1.getRow(shRow).values = [
+      'Staff Name & Session',
+      'Status & Timing',
+      'Handover Due (₹)',
+      'Breakdown / CA / Prior Post-Close',
+      'Submitted By & Remarks',
+      'Submitted Tally (₹)'
+    ];
+    for (let c = 1; c <= 6; c++) {
+      const cell = ws1.getRow(shRow).getCell(c);
+      cell.font = { ...fontSans, size: 9, bold: true, color: { argb: 'FF14532D' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+      cell.alignment = { horizontal: c === 3 || c === 6 ? 'right' : 'left', vertical: 'middle' };
+      cell.border = borderThin;
+    }
+    shRow++;
+
+    for (const sh of staffHandovers) {
+      const notes: string[] = [];
+      if (Number(sh.savingsRefundDeduction || 0) > 0) {
+        notes.push(`Gross ₹${Number(sh.grossTotal || 0).toLocaleString('en-IN')} − Savings Refund ₹${Number(sh.savingsRefundDeduction || 0).toLocaleString('en-IN')} = Net ₹${Number(sh.expectedTotal || 0).toLocaleString('en-IN')}`);
+      }
+      if (Number(sh.carriedForwardTotal || 0) > 0) {
+        notes.push(`Includes Prior Post-Close: +₹${Number(sh.carriedForwardTotal).toLocaleString('en-IN')}`);
+      }
+      if (Number(sh.caExpected || 0) > 0 || Number(sh.caSubmitted || 0) > 0) {
+        notes.push(`CA (${sh.approvalStatus === 'APPROVED' ? 'Approved CA' : 'Pending CA'}: ₹${Number(sh.caExpected || 0).toLocaleString('en-IN')} | Submitted CA: ₹${Number(sh.caSubmitted || 0).toLocaleString('en-IN')})`);
+      }
+      const statusDetail = sh.closedAt
+        ? `${sh.approvalStatus} (Closed at ${formatIstTime(sh.closedAt)})`
+        : String(sh.approvalStatus || 'PENDING');
+      const byAndRem = [
+        sh.submittedByName ? `Submitted by: ${sh.submittedByName}` : '',
+        sh.remarks ? `Remarks: ${sh.remarks}` : ''
+      ].filter(Boolean).join(' | ') || '-';
+
+      const r = ws1.getRow(shRow);
+      r.values = [
+        `${sh.staffName} (Session #${sh.sessionNumber})`,
+        statusDetail,
+        Number(sh.expectedTotal || 0),
+        notes.join(' ; ') || 'Standard Session',
+        byAndRem,
+        Number(sh.submittedTotal || 0)
+      ];
+      r.getCell(1).font = { ...fontSans, size: 9, bold: true };
+      r.getCell(2).font = { ...fontSans, size: 9, bold: true, color: { argb: sh.approvalStatus === 'APPROVED' ? 'FF047857' : sh.approvalStatus === 'REJECTED' ? 'FFDC2626' : 'FFB45309' } };
+      r.getCell(3).numFmt = '₹#,##0';
+      r.getCell(3).font = { ...fontSans, size: 9, bold: true };
+      r.getCell(3).alignment = { horizontal: 'right' };
+      r.getCell(4).font = { ...fontSans, size: 8.5 };
+      r.getCell(5).font = { ...fontSans, size: 8.5 };
+      r.getCell(6).numFmt = '₹#,##0';
+      r.getCell(6).font = { ...fontSans, size: 9, bold: true, color: { argb: 'FF047857' } };
+      r.getCell(6).alignment = { horizontal: 'right' };
+      r.getCell(4).alignment = { wrapText: true, vertical: 'middle' };
+      r.getCell(5).alignment = { wrapText: true, vertical: 'middle' };
+      for (let c = 1; c <= 6; c++) r.getCell(c).border = borderThin;
+      shRow++;
+    }
+  }
 
   // =========================================================================
   // CONDITIONAL DETAIL SHEETS (ONLY CREATED IF DATA EXISTS)
@@ -508,17 +715,22 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     const wsColl = wb.addWorksheet(`Collections (${payments.length})`, { views: [{ showGridLines: true }] });
     wsColl.columns = [
       { key: 'sno', width: 8 },
+      { key: 'collectedAt', width: 22 },
       { key: 'receiptNumber', width: 22 },
-      { key: 'borrowerName', width: 28 },
-      { key: 'phone', width: 16 },
-      { key: 'group', width: 30 },
-      { key: 'routeDay', width: 16 },
+      { key: 'loanNumber', width: 16 },
+      { key: 'borrowerName', width: 26 },
+      { key: 'phone', width: 14 },
+      { key: 'group', width: 28 },
+      { key: 'routeDay', width: 20 },
+      { key: 'registerStatus', width: 24 },
       { key: 'collector', width: 20 },
-      { key: 'mode', width: 14 },
+      { key: 'mode', width: 15 },
+      { key: 'directCaRef', width: 24 },
+      { key: 'remarks', width: 26 },
       { key: 'amount', width: 18 }
     ];
 
-    wsColl.mergeCells('A1:I2');
+    wsColl.mergeCells('A1:N2');
     const h = wsColl.getCell('A1');
     h.value = `COLLECTIONS RECEIVED REGISTER — ${dateKey} (${branchName})`;
     h.font = { ...fontSans, size: 12, bold: true, color: { argb: 'FFFBBF24' } };
@@ -527,82 +739,135 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
 
     wsColl.getRow(4).values = [
       'S.No',
+      'Date & Time (IST)',
       'Receipt #',
+      'Loan Account',
       'Borrower Name',
       'Phone',
       'Group Name',
       'Route Day',
+      'Carryover / Close Status',
       'Collector Staff',
       'Mode',
+      'Direct Office CA / Ref #',
+      'Remarks',
       'Amount (₹)'
     ];
-    formatTableHeaders(wsColl, 4, 9, 'FF251B14');
+    formatTableHeaders(wsColl, 4, 14, 'FF251B14');
 
     let rIdx = 5;
     let totalColl = 0;
+    let totalCashColl = 0;
+    let totalDigitalColl = 0;
     payments.forEach((p, idx) => {
+      const collectedTs = formatIstDateTime(p.collectedAt || p.createdAt || p.paymentDate);
+      const rDay = p.groupId?.collectionDay || p.groupId?.dayOfWeek || p.groupId?.meetingDay || '-';
+      const dayLabel = p.isOffRoute ? `${rDay} • Off-Route` : rDay;
+      const carryLabel = p.isCarriedOverFromPrevDay
+        ? (p.carryoverReason === 'UNAPPROVED_HANDOVER'
+            ? 'Prev Day • Unapproved'
+            : p.carryoverReason === 'AFTER_S2_CLOSE'
+            ? 'Prev Day • After S2 Close'
+            : 'Prev Day • After Close')
+        : p.afterVaultClose
+        ? 'After Vault Close • Moved to Tomorrow'
+        : (p.sessionTag === 'POST_CLOSE' || (p.afterStaffClose && p.sessionTag !== 'SESSION_2'))
+        ? 'After Close • Moved to Tomorrow'
+        : p.sessionNumber === 2
+        ? 'Session #2 • In Denomination'
+        : 'Session #1 • In Denomination';
+      const caLabel = p.directToOfficeCa
+        ? `Direct Office CA${p.referenceNo ? ` (${p.referenceNo})` : ''}`
+        : (p.referenceNo || '-');
+      const amt = Number(p.amount || 0);
+      if ((p.paymentMethod || 'CASH').toUpperCase() === 'CASH') totalCashColl += amt;
+      else totalDigitalColl += amt;
+
       const r = wsColl.getRow(rIdx);
       r.values = [
         idx + 1,
+        collectedTs,
         p.receiptNumber || '-',
+        formatShortLoanNumber(p.loanId?.loanNumber) || '-',
         p.customerId?.name || '-',
         p.customerId?.phone || '-',
         p.groupId?.name || '-',
-        p.groupId?.collectionDay || p.groupId?.dayOfWeek || p.groupId?.meetingDay || '-',
-        p.collectorId?.name || (p as any).collectedBy?.name || 'Manager',
+        dayLabel,
+        carryLabel,
+        p.collectorName || p.collectorId?.name || (p as any).collectedBy?.name || 'Manager',
         p.paymentMethod || 'CASH',
-        p.amount || 0
+        caLabel,
+        p.remarks || '',
+        amt
       ];
       r.getCell(1).alignment = { horizontal: 'center' };
-      r.getCell(9).numFmt = '₹#,##0';
-      r.getCell(9).font = { ...fontSans, bold: true, color: { argb: 'FF047857' } };
-      for (let c = 1; c <= 9; c++) r.getCell(c).border = borderThin;
-      totalColl += p.amount || 0;
+      r.getCell(14).numFmt = '₹#,##0';
+      r.getCell(14).font = { ...fontSans, bold: true, color: { argb: 'FF047857' } };
+      for (let c = 1; c <= 14; c++) r.getCell(c).border = borderThin;
+      totalColl += amt;
       rIdx++;
     });
 
     // Total Row
     const totRow = wsColl.getRow(rIdx);
-    totRow.values = ['TOTAL', '', '', '', '', '', '', `${payments.length} Collections`, totalColl];
+    totRow.values = [
+      'TOTAL',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      `${payments.length} Collections • Cash ₹${totalCashColl.toLocaleString('en-IN')} / Digital ₹${totalDigitalColl.toLocaleString('en-IN')}`,
+      totalColl
+    ];
     totRow.font = { ...fontSans, size: 10, bold: true };
-    totRow.getCell(9).numFmt = '₹#,##0';
-    totRow.getCell(9).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FF047857' } };
-    for (let c = 1; c <= 9; c++) {
+    totRow.getCell(14).numFmt = '₹#,##0';
+    totRow.getCell(14).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FF047857' } };
+    for (let c = 1; c <= 14; c++) {
       totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
       totRow.getCell(c).border = borderThin;
     }
   }
 
   // -------------------------------------------------------------------------
-  // SHEET 3: Disbursements (Only if disbursements.length > 0)
+  // SHEET 3: Disbursements (Group-Highlighted + Indented Members, Only if > 0)
   // -------------------------------------------------------------------------
   if (disbursements && disbursements.length > 0) {
-    const wsDisb = wb.addWorksheet(`Disbursements (${disbursements.length})`, { views: [{ showGridLines: true }] });
+    const wsDisb = wb.addWorksheet(`Disbursements (${disbursements.length})`, {
+      views: [{ showGridLines: true }],
+      properties: { outlineLevelRow: 1 }
+    });
     wsDisb.columns = [
-      { key: 'sno', width: 8 },
-      { key: 'loanNumber', width: 25 },
-      { key: 'borrowerName', width: 28 },
-      { key: 'phone', width: 16 },
+      { key: 'sno', width: 22 },
+      { key: 'loanNumber', width: 22 },
+      { key: 'borrowerName', width: 30 },
+      { key: 'phone', width: 18 },
       { key: 'groupName', width: 28 },
-      { key: 'principal', width: 18 },
-      { key: 'docCharges', width: 18 },
+      { key: 'principal', width: 16 },
+      { key: 'docCharges', width: 16 },
       { key: 'payable', width: 18 },
-      { key: 'status', width: 14 }
+      { key: 'status', width: 16 }
     ];
 
     wsDisb.mergeCells('A1:I2');
     const h = wsDisb.getCell('A1');
-    h.value = `LOANS DISBURSED REGISTER — ${dateKey} (${branchName})`;
+    h.value = `LOANS DISBURSED REGISTER (GROUP-WISE) — ${dateKey} (${branchName})`;
     h.font = { ...fontSans, size: 12, bold: true, color: { argb: 'FFFBBF24' } };
     h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
     h.alignment = { vertical: 'middle', horizontal: 'center' };
 
     wsDisb.getRow(4).values = [
-      'S.No',
-      'Account #',
-      'Borrower Name',
-      'Phone',
-      'Group Name',
+      'Grp / S.No',
+      'Account # / Members',
+      'Group / Borrower Name',
+      'Phone / Staff',
+      'Group / Tenure',
       'Principal (₹)',
       'Doc Charge (₹)',
       'Payable (₹)',
@@ -610,47 +875,98 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     ];
     formatTableHeaders(wsDisb, 4, 9, 'FF251B14');
 
+    const grpMap = new Map<string, { groupName: string; groupCode: string | number; staffName: string; principal: number; docCharges: number; payable: number; members: any[] }>();
+    for (const d of disbursements) {
+      const gKey = String(d.groupId?._id || d.groupId?.name || 'UNGROUPED');
+      let g = grpMap.get(gKey);
+      if (!g) {
+        g = {
+          groupName: d.groupId?.name || 'Ungrouped / Individual',
+          groupCode: d.groupId?.groupCode ?? '',
+          staffName: d.groupId?.staffName || d.assignedStaffName || '-',
+          principal: 0,
+          docCharges: 0,
+          payable: 0,
+          members: []
+        };
+        grpMap.set(gKey, g);
+      }
+      g.members.push(d);
+      g.principal += Number(d.principal || 0);
+      g.docCharges += Number(d.docCharges || 0);
+      g.payable += Number(d.totalPayable || 0);
+    }
+
     let rIdx = 5;
     let totPrincipal = 0;
     let totDocCharges = 0;
     let totPayable = 0;
+    const grpList = Array.from(grpMap.values());
 
-    disbursements.forEach((d, idx) => {
-      const r = wsDisb.getRow(rIdx);
-      r.values = [
-        idx + 1,
-        d.loanNumber || '-',
-        d.customerId?.name || '-',
-        d.customerId?.phone || '-',
-        d.groupId?.name || '-',
-        d.principal || 0,
-        d.docCharges || 0,
-        d.totalPayable || 0,
-        d.status || 'ACTIVE'
+    grpList.forEach((g, gIdx) => {
+      const gr = wsDisb.getRow(rIdx);
+      gr.values = [
+        `GRP ${gIdx + 1}`,
+        `${g.members.length} ${g.members.length === 1 ? 'Member' : 'Members'}`,
+        `${g.groupName}${g.groupCode !== '' ? ` (${g.groupCode})` : ''}`,
+        `Staff: ${g.staffName}`,
+        g.groupName,
+        g.principal,
+        g.docCharges,
+        g.payable,
+        'GROUP TOTAL'
       ];
-      r.getCell(1).alignment = { horizontal: 'center' };
-      r.getCell(6).numFmt = '₹#,##0';
-      r.getCell(6).font = { ...fontSans, bold: true };
-      r.getCell(7).numFmt = '₹#,##0';
-      r.getCell(7).font = { ...fontSans, bold: true, color: { argb: 'FFD97706' } };
-      r.getCell(8).numFmt = '₹#,##0';
-      for (let c = 1; c <= 9; c++) r.getCell(c).border = borderThin;
-
-      totPrincipal += d.principal || 0;
-      totDocCharges += d.docCharges || 0;
-      totPayable += d.totalPayable || 0;
+      gr.getCell(1).alignment = { horizontal: 'center' };
+      gr.getCell(6).numFmt = '₹#,##0';
+      gr.getCell(7).numFmt = '₹#,##0';
+      gr.getCell(8).numFmt = '₹#,##0';
+      for (let c = 1; c <= 9; c++) {
+        gr.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+        gr.getCell(c).font = { ...fontSans, bold: true, color: { argb: 'FF78350F' } };
+        gr.getCell(c).border = borderThin;
+      }
       rIdx++;
+
+      g.members.forEach((d, mIdx) => {
+        const isMon = String(d.repaymentFrequency || '').toUpperCase() === 'MONTHLY' || String(d.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+        const tVal = Number(d.tenureWeeks || d.tenure || 0);
+        const r = wsDisb.getRow(rIdx);
+        r.outlineLevel = 1;
+        r.values = [
+          `  ↳ ${mIdx + 1}`,
+          formatShortLoanNumber(d.loanNumber) || '-',
+          `  ${d.customerId?.name || '-'}`,
+          `${d.customerId?.phone || '-'}${d.assignedStaffId?.name || d.assignedStaffName ? ` (${d.assignedStaffId?.name || d.assignedStaffName})` : ''}`,
+          tVal > 0 ? `${tVal}${isMon ? 'M' : 'W'}` : (d.groupId?.name || '-'),
+          d.principal || 0,
+          d.docCharges || 0,
+          d.totalPayable || 0,
+          String(d.status || 'ACTIVE') === 'BAD_DEBT' ? 'BAD DEBTS' : (d.status || 'ACTIVE')
+        ];
+        r.getCell(1).alignment = { horizontal: 'center' };
+        r.getCell(6).numFmt = '₹#,##0';
+        r.getCell(6).font = { ...fontSans, bold: true };
+        r.getCell(7).numFmt = '₹#,##0';
+        r.getCell(7).font = { ...fontSans, bold: true, color: { argb: 'FFD97706' } };
+        r.getCell(8).numFmt = '₹#,##0';
+        for (let c = 1; c <= 9; c++) r.getCell(c).border = borderThin;
+        rIdx++;
+      });
+
+      totPrincipal += g.principal;
+      totDocCharges += g.docCharges;
+      totPayable += g.payable;
     });
 
     // Total Row
     const totRow = wsDisb.getRow(rIdx);
-    totRow.values = ['TOTAL', '', '', '', `${disbursements.length} Loans`, totPrincipal, totDocCharges, totPayable, ''];
+    totRow.values = ['TOTAL', '', `${grpList.length} Groups`, '', `${disbursements.length} Loans`, totPrincipal, totDocCharges, totPayable, ''];
     totRow.font = { ...fontSans, size: 10, bold: true };
     totRow.getCell(6).numFmt = '₹#,##0';
     totRow.getCell(7).numFmt = '₹#,##0';
     totRow.getCell(8).numFmt = '₹#,##0';
     for (let c = 1; c <= 9; c++) {
-      totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+      totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE68A' } };
       totRow.getCell(c).border = borderThin;
     }
   }
@@ -662,15 +978,18 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     const wsExp = wb.addWorksheet(`Expenses (${expenses.length})`, { views: [{ showGridLines: true }] });
     wsExp.columns = [
       { key: 'sno', width: 8 },
+      { key: 'dateTime', width: 20 },
       { key: 'voucherNumber', width: 18 },
-      { key: 'category', width: 26 },
-      { key: 'description', width: 34 },
+      { key: 'type', width: 10 },
+      { key: 'category', width: 24 },
+      { key: 'description', width: 32 },
       { key: 'staffName', width: 22 },
       { key: 'mode', width: 14 },
+      { key: 'status', width: 12 },
       { key: 'amount', width: 18 }
     ];
 
-    wsExp.mergeCells('A1:G2');
+    wsExp.mergeCells('A1:J2');
     const h = wsExp.getCell('A1');
     h.value = `OPERATING EXPENSES REGISTER — ${dateKey} (${branchName})`;
     h.font = { ...fontSans, size: 12, bold: true, color: { argb: 'FFFBBF24' } };
@@ -679,42 +998,50 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
 
     wsExp.getRow(4).values = [
       'S.No',
+      'Date & Time (IST)',
       'Voucher / Ref #',
+      'DR / CR',
       'Category',
       'Description / Purpose',
       'Claimed Staff / Beneficiary',
       'Payment Method',
+      'Status',
       'Amount (₹)'
     ];
-    formatTableHeaders(wsExp, 4, 7, 'FF251B14');
+    formatTableHeaders(wsExp, 4, 10, 'FF251B14');
 
     let rIdx = 5;
     let totExp = 0;
     expenses.forEach((e, idx) => {
       const r = wsExp.getRow(rIdx);
+      const vType = (e.amount || 0) < 0 ? 'CR' : (e.voucherType || 'DR');
       r.values = [
         idx + 1,
+        formatIstDateTime(e.createdAt || e.expenseDate),
         e.voucherNumber || e.billRef || '-',
+        vType,
         e.category || 'EXPENSE',
         e.description || '-',
         e.staffName || (e.staffId as any)?.name || e.paidTo || '-',
         e.paymentMethod || 'CASH',
+        e.status || 'APPROVED',
         e.amount || 0
       ];
       r.getCell(1).alignment = { horizontal: 'center' };
-      r.getCell(7).numFmt = '₹#,##0';
-      r.getCell(7).font = { ...fontSans, bold: true, color: { argb: (e.amount || 0) < 0 ? 'FF047857' : 'FFBE123C' } };
-      for (let c = 1; c <= 7; c++) r.getCell(c).border = borderThin;
+      r.getCell(4).alignment = { horizontal: 'center' };
+      r.getCell(10).numFmt = '₹#,##0';
+      r.getCell(10).font = { ...fontSans, bold: true, color: { argb: (e.amount || 0) < 0 ? 'FF047857' : 'FFBE123C' } };
+      for (let c = 1; c <= 10; c++) r.getCell(c).border = borderThin;
       totExp += e.amount || 0;
       rIdx++;
     });
 
     const totRow = wsExp.getRow(rIdx);
-    totRow.values = ['TOTAL', '', '', '', '', `${expenses.length} Vouchers`, totExp];
+    totRow.values = ['TOTAL', '', '', '', '', '', '', '', `${expenses.length} Vouchers`, totExp];
     totRow.font = { ...fontSans, size: 10, bold: true };
-    totRow.getCell(7).numFmt = '₹#,##0';
-    totRow.getCell(7).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FFBE123C' } };
-    for (let c = 1; c <= 7; c++) {
+    totRow.getCell(10).numFmt = '₹#,##0';
+    totRow.getCell(10).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FFBE123C' } };
+    for (let c = 1; c <= 10; c++) {
       totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
       totRow.getCell(c).border = borderThin;
     }

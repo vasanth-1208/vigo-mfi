@@ -41,3 +41,22 @@ export function buildLoanNumberSearchRegex(rawSearch: string): RegExp {
 
   return new RegExp(patterns.join('|'), 'i');
 }
+
+const CANONICAL_LOAN_NUMBER_RE =
+  /^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?LN-(\d+)-(?:(?:ATH|VIGO)-[A-Z0-9]+-)?CUST-(\d+)((?:-[A-Z0-9]+)*)$/i;
+const PREFIX_STRIP_LOAN_RE = /^(?:ATH|VIGO)-[A-Z0-9]+-(LN-\d+(?:-[A-Z0-9]+)*)$/i;
+
+/** Formats canonical loan numbers (e.g. VIGO-PP-LN-26-VIGO-PP-CUST-0042 -> LN-26-C0042). */
+export function formatShortLoanNumber(loanNumber?: string | null): string {
+  const raw = String(loanNumber || '').trim();
+  if (!raw) return '';
+  const match = raw.match(CANONICAL_LOAN_NUMBER_RE);
+  if (match) {
+    return `LN-${match[1]}-C${match[2]}${(match[3] || '').toUpperCase()}`;
+  }
+  const stripped = raw.match(PREFIX_STRIP_LOAN_RE);
+  if (stripped) {
+    return stripped[1].toUpperCase();
+  }
+  return raw;
+}

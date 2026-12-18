@@ -302,6 +302,10 @@ export const api = {
   saveDenominations: (data: any) => apiRequest('/cashbook/denominations', { method: 'POST', body: JSON.stringify(data) }),
   reviewStaffDenomination: (data: any) => apiRequest('/cashbook/denominations/review', { method: 'POST', body: JSON.stringify(data) }),
   createCashbookEntry: (data: any) => apiRequest('/cashbook/entry', { method: 'POST', body: JSON.stringify(data) }),
+  getTakeToCover: (params?: any) => apiRequest(`/cashbook/take-to-cover${cleanQuery(params)}`),
+  createTakeToCover: (data: any) => apiRequest('/cashbook/take-to-cover', { method: 'POST', body: JSON.stringify(data) }),
+  updateTakeToCover: (id: string, data: any) => apiRequest(`/cashbook/take-to-cover/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteTakeToCover: (id: string, params?: any) => apiRequest(`/cashbook/take-to-cover/${id}${cleanQuery(params)}`, { method: 'DELETE' }),
 
   // Expenses
   getExpenses: (params?: any) => apiRequest(`/expenses${cleanQuery(params)}`),
@@ -337,7 +341,8 @@ export const api = {
   getMasterDataStats: (params?: any) => apiRequest(`/master-data/stats${cleanQuery(params)}`),
   getMasterCustomers: (params?: any) => apiRequest(`/master-data/customers${cleanQuery(params)}`),
   updateMasterCustomer: (id: string, data: any) => apiRequest(`/master-data/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-  mergeCustomers: (data: { sourceCustomerId: string; targetCustomerId: string }) => apiRequest('/master-data/customers/merge', { method: 'POST', body: JSON.stringify(data) }),
+  mergeCustomers: (data: { sourceCustomerId: string; targetCustomerId: string }) => apiRequest('/customers/merge', { method: 'POST', body: JSON.stringify(data) }),
+  mergeMasterCustomers: (data: { sourceCustomerId: string; targetCustomerId: string }) => apiRequest('/master-data/customers/merge', { method: 'POST', body: JSON.stringify(data) }),
   autoDeduplicateCustomers: () => apiRequest('/master-data/customers/auto-deduplicate', { method: 'POST' }),
   getMasterLoans: (params?: any) => apiRequest(`/master-data/loans${cleanQuery(params)}`),
   updateMasterLoan: (id: string, data: any) => apiRequest(`/master-data/loans/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -360,6 +365,8 @@ export const api = {
   createKmLog: (data: any) => apiRequest('/km-logs', { method: 'POST', body: JSON.stringify(data) }),
   reviewKmLog: (id: string, data: { action: 'APPROVE' | 'REJECT'; rejectionReason?: string }) =>
     apiRequest(`/km-logs/${id}/review`, { method: 'POST', body: JSON.stringify(data) }),
+  approveStaffKmLogs: (data: { branchId?: string; staffId: string; date?: string }) =>
+    apiRequest('/km-logs/approve-staff', { method: 'POST', body: JSON.stringify(data) }),
   payKmLogs: (data: { logIds: string[]; ratePerKm: number; paymentMethod?: 'CASH' | 'BANK'; paymentDate?: string }) =>
     apiRequest('/km-logs/pay', { method: 'POST', body: JSON.stringify(data) }),
   requestDeleteKmLog: (id: string, reason?: string) =>

@@ -35,6 +35,7 @@ import {
   resolveOverdueLoanStatus
 } from '../utils/loanStatus';
 import { doesMonthlyScheduleMatchDate, getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -564,9 +565,16 @@ function buildRouteMemberRows(
       return d >= startOfDay.getTime() && d <= endOfDay.getTime();
     });
     const scheduledThisWeek = scheduledOnRouteList[0];
-    const routeAssignedExpected = scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.expectedAmount) || 0), 0);
+    const getEffectiveRouteInstExpected = (i: any): number => {
+      const rawExp = Math.max(0, Number(i.expectedAmount) || 0);
+      if (i.status === 'WAIVED' || i.status === 'DISCOUNT') {
+        return Math.min(rawExp, Math.max(0, Number(i.paidAmount) || 0));
+      }
+      return rawExp;
+    };
+    const routeAssignedExpected = scheduledOnRouteList.reduce((sum, i) => sum + getEffectiveRouteInstExpected(i), 0);
     const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => {
-      const instExp = Math.max(0, Number(i.expectedAmount) || 0);
+      const instExp = getEffectiveRouteInstExpected(i);
       const curPaid = Math.max(0, Number(i.paidAmount) || 0);
       const allocs = paymentAllocsByInstId?.get(String(i._id));
       let paidAsOfEnd = 0;
@@ -592,8 +600,13 @@ function buildRouteMemberRows(
     const routeLiveRemaining = isLoanClosedOrSettled
       ? 0
       : scheduledOnRouteList.reduce((sum, i) => sum + Math.max(0, Number(i.balanceAmount) || 0), 0);
+    const closedOnOrBeforeRouteEnd = Boolean(
+      isLoanClosedOrSettled &&
+      l.closedDate &&
+      new Date(l.closedDate).getTime() <= endOfDay.getTime()
+    );
     const paidAfterRouteDateAmt = isLoanClosedOrSettled
-      ? Math.max(0, routeAssignedRemaining)
+      ? (closedOnOrBeforeRouteEnd ? 0 : Math.max(0, routeAssignedRemaining))
       : Math.max(0, routeAssignedRemaining - routeLiveRemaining);
     let paidAfterRouteAt: Date | null = null;
     if (paidAfterRouteDateAmt > 0) {
@@ -1003,7 +1016,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       if (branch._id) collPayQuery.branchId = branch._id;
       const [dayMarkedPayments, dayLedgerInsts] = await Promise.all([
         Payment.find(collPayQuery)
-          .select('amount receiptNumber paymentMethod paymentDate createdAt collectorId loanId groupId customerId installmentNumbers')
+          .select('amount receiptNumber paymentMethod currentAccountId directToOfficeCa referenceNo paymentDate createdAt collectorId loanId groupId customerId installmentNumbers')
           .populate('customerId', 'name phone customerId')
           .populate({
             path: 'loanId',
@@ -1073,6 +1086,8 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           staffName: p.collectorId?.name || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Branch Staff',
           installmentNumbers: Array.isArray(p.installmentNumbers) ? p.installmentNumbers : [],
           paymentMethod: String(p.paymentMethod || 'CASH').toUpperCase(),
+          directToOfficeCa: Boolean(p.directToOfficeCa),
+          referenceNo: p.referenceNo || '',
           paymentDate: p.paymentDate || p.createdAt,
           recordedAt: p.createdAt || p.paymentDate,
           amount: Number(p.amount || 0)
@@ -1839,7 +1854,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     return {
       status: checkConflicts ? 'CONFLICT' : 'FAILED',
       conflictReason: 'LOAN_CLOSED',
-      message: `Cannot record collection on ${loan.status.toLowerCase()} loan (${loan.loanNumber})`
+      message: `Cannot record collection on ${loan.status.toLowerCase()} loan (${formatShortLoanNumber(loan.loanNumber)})`
     };
   }
 
@@ -2053,6 +2068,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
         amount: payAmt,
         paymentMethod,
         ...(currentAccountId ? { currentAccountId } : {}),
+        directToOfficeCa: false,
         referenceNo,
         remarks,
         allocations
@@ -2113,20 +2129,22 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
   }
   await loan.save();
 
-  // Record cashbook inflow
-  await recordCashbookEntry({
-    branchId: loan.branchId,
-    transactionDate: paymentDate,
-    type: 'CREDIT',
-    accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
-    category: `${(loan.groupId as any)?.name || 'LOAN'} COLLECTION RECEIVED`,
-    amount: payAmt,
-    vNo: payment.receiptNumber,
-    relatedEntityType: 'COLLECTION',
-    relatedEntityId: payment._id,
-    description: `Collection receipt ${payment.receiptNumber} (${paymentMethod}). Remarks: ${remarks}`,
-    createdById: user?.id
-  });
+  // Record cashbook inflow immediately for CASH & UPI; BANK_TRANSFER (CA) credits Bank/CA only upon Manager S1/S2 approval
+  if (paymentMethod !== 'BANK_TRANSFER') {
+    await recordCashbookEntry({
+      branchId: loan.branchId,
+      transactionDate: paymentDate,
+      type: 'CREDIT',
+      accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+      category: `${(loan.groupId as any)?.name || 'LOAN'} COLLECTION RECEIVED`,
+      amount: payAmt,
+      vNo: payment.receiptNumber,
+      relatedEntityType: 'COLLECTION',
+      relatedEntityId: payment._id,
+      description: `Collection receipt ${payment.receiptNumber} (${paymentMethod}). Remarks: ${remarks}`,
+      createdById: user?.id
+    });
+  }
 
   // Record savings return refund outflow when normal weekly/monthly installments finish and close the loan
   const savingsAmt = Number(loan.savingsAmount) || 0;
@@ -2164,15 +2182,6 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
         await loan.save();
       }
     }
-  }
-
-  if (paymentMethod === 'BANK_TRANSFER') {
-    await adjustBranchCurrentAccountBalance(loan.branchId, {
-      currentAccountId,
-      referenceNo,
-      delta: payAmt,
-      fallbackSingleCa: true
-    });
   }
 
   // Resolve or reduce any active follow-up specifically for this loan
@@ -2510,6 +2519,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
             amount: payAmt,
             paymentMethod,
             ...(currentAccountId ? { currentAccountId } : {}),
+            directToOfficeCa: false,
             referenceNo: referenceNo || '',
             remarks: `${remarks} - W${instsToPay[0].installmentNumber}`,
             allocations
@@ -2558,19 +2568,21 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
         { $set: { actualPending: 0, balancePending: 0, status: 'RESOLVED' } }
       );
 
-      await recordCashbookEntry({
-        branchId: loan.branchId,
-        transactionDate: paymentDate,
-        type: 'CREDIT',
-        accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
-        category: `${grp.name} COLLECTION RECEIVED`,
-        amount: payAmt,
-        vNo: payment.receiptNumber,
-        relatedEntityType: 'COLLECTION',
-        relatedEntityId: payment._id,
-        description: `Group collection receipt ${payment.receiptNumber} (${paymentMethod})`,
-        createdById: req.user?.id
-      });
+      if (paymentMethod !== 'BANK_TRANSFER') {
+        await recordCashbookEntry({
+          branchId: loan.branchId,
+          transactionDate: paymentDate,
+          type: 'CREDIT',
+          accountType: paymentMethod === 'CASH' ? 'CASH' : 'BANK',
+          category: `${grp.name} COLLECTION RECEIVED`,
+          amount: payAmt,
+          vNo: payment.receiptNumber,
+          relatedEntityType: 'COLLECTION',
+          relatedEntityId: payment._id,
+          description: `Group collection receipt ${payment.receiptNumber} (${paymentMethod})`,
+          createdById: req.user?.id
+        });
+      }
 
       const savingsAmt = Number(loan.savingsAmount) || 0;
       if (!wasAlreadyClosed && loan.status === 'CLOSED' && savingsAmt > 0) {
@@ -2625,14 +2637,6 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
       return;
     }
 
-    if (paymentMethod === 'BANK_TRANSFER') {
-      await adjustBranchCurrentAccountBalance(grp.branchId, {
-        currentAccountId,
-        referenceNo,
-        delta: groupTotalCollected,
-        fallbackSingleCa: true
-      });
-    }
     await invalidateLedgerCache(grp.branchId, paymentDate);
 
     res.status(201).json({
@@ -2827,6 +2831,25 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
     }
   }
 
+  // Check whether a BANK_TRANSFER payment was already credited to Bank/CA (approved S1/S2 or legacy) before deleting CashTransactions
+  let hasCreditedBankTx = true;
+  if (payment.paymentMethod === 'BANK_TRANSFER') {
+    const existingBankCreditTx = await CashTransaction.findOne({
+      branchId: payment.branchId,
+      type: 'CREDIT',
+      accountType: 'BANK',
+      $or: [
+        { relatedEntityId: payment._id },
+        ...(payment.receiptNumber
+          ? [{ vNo: payment.receiptNumber, relatedEntityType: { $in: ['COLLECTION', 'SETTLEMENT'] } }]
+          : [])
+      ]
+    })
+      .select('_id')
+      .lean();
+    hasCreditedBankTx = Boolean(existingBankCreditTx);
+  }
+
   // Cleanly delete matching CashTransaction(s) by entity ID or exact voucher number (avoid substring regex false matches)
   await CashTransaction.deleteMany({
     branchId: payment.branchId,
@@ -2905,11 +2928,17 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
         branch.bankBalance = (branch.bankBalance || 0) + reversedSavingsRefundBank;
       }
     } else {
-      branch.bankBalance = (branch.bankBalance || 0) - netBranchDelta + reversedSavingsRefundBank;
+      const shouldRevertBankCollection = payment.paymentMethod !== 'BANK_TRANSFER' || hasCreditedBankTx;
+      if (shouldRevertBankCollection) {
+        branch.bankBalance = (branch.bankBalance || 0) - netBranchDelta + reversedSavingsRefundBank;
+      } else if (reversedSavingsRefundBank > 0) {
+        branch.bankBalance = (branch.bankBalance || 0) + reversedSavingsRefundBank;
+      }
       if (reversedSavingsRefundCash > 0) {
         branch.cashBalance = (branch.cashBalance || 0) + reversedSavingsRefundCash;
       }
       if (
+        shouldRevertBankCollection &&
         payment.paymentMethod === 'BANK_TRANSFER' &&
         Array.isArray(branch.currentAccounts) &&
         branch.currentAccounts.length > 0
@@ -3094,7 +3123,7 @@ router.post('/reversal-requests', requirePagePermission('collections', 'EDIT'), 
       recipientBranchId: payment.branchId,
       type: 'REVERSAL_REQUESTED',
       title: `Collection Deletion Request (${doc.receiptNumber})`,
-      message: `${req.user!.name} requested deletion of ₹${Number(payment.amount || 0).toLocaleString('en-IN')} collection for ${doc.customerName} (${doc.loanNumber}). Reason: ${cleanReason}`,
+      message: `${req.user!.name} requested deletion of ₹${Number(payment.amount || 0).toLocaleString('en-IN')} collection for ${doc.customerName} (${formatShortLoanNumber(doc.loanNumber)}). Reason: ${cleanReason}`,
       link: '/logs',
       relatedEntityId: String(doc._id),
       actorId: req.user!.id || req.user!._id,
@@ -3245,7 +3274,7 @@ router.post('/reversal-requests/:id/approve', async (req: Request, res: Response
       recipientUserId: delReq.requestedById,
       type: 'REVERSAL_APPROVED',
       title: `Deletion Approved: ${delReq.receiptNumber}`,
-      message: `${req.user!.name} approved deletion of ₹${Number(delReq.amount || 0).toLocaleString('en-IN')} receipt for ${delReq.customerName} (${delReq.loanNumber}). Receipt removed & installment restored.`,
+      message: `${req.user!.name} approved deletion of ₹${Number(delReq.amount || 0).toLocaleString('en-IN')} receipt for ${delReq.customerName} (${formatShortLoanNumber(delReq.loanNumber)}). Receipt removed & installment restored.`,
       link: '/logs',
       relatedEntityId: String(auditPayload.logDoc._id),
       actorId: req.user!.id || req.user!._id,

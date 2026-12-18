@@ -11,7 +11,6 @@ import {
   EyeOff,
   RotateCcw,
   HandCoins,
-  FilePlus2,
   AlertTriangle,
   ShieldCheck,
   X,
@@ -28,7 +27,7 @@ import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { useScopedState } from '../hooks/useScopedState';
 import { usePagePermission } from '../hooks/usePagePermission';
-import { hasPageAccess } from '../utils/permissions';
+import { getPageCapabilities } from '../utils/permissions';
 import { useDebounce } from '../hooks/useDebounce';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
@@ -39,7 +38,7 @@ import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 
-const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
+const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 const WEEK_WINDOWS = [2, 4, 6, 10, 12];
 const MANAGER_ROLES = new Set(['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER']);
 
@@ -94,9 +93,10 @@ export const ReloanEligible: React.FC = () => {
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
 
   const { canEdit: canEditReloans } = usePagePermission('reloans');
+  const isConsolidated = !selectedBranchId || selectedBranchId === 'ALL' || isReadOnlyBranch;
   const canManageNoReloan = MANAGER_ROLES.has(user?.role || '') && !isReadOnlyBranch && canEditReloans;
-  const canCreateLoan = hasPageAccess(user, 'loans', selectedBranchId);
-  const canCreateEnquiry = hasPageAccess(user, 'enquiries', selectedBranchId);
+  const loanCaps = getPageCapabilities(user, 'loans', selectedBranchId);
+  const canCreateLoan = loanCaps.canCreate && !isConsolidated;
 
   const selectedGroupKey = searchParams.get('groupId') || '';
 
@@ -908,17 +908,6 @@ export const ReloanEligible: React.FC = () => {
                                   >
                                     <HandCoins className="w-3 h-3" />
                                     <span>Create Loan</span>
-                                  </button>
-                                )}
-                                {!canCreateLoan && canCreateEnquiry && (
-                                  <button
-                                    type="button"
-                                    onClick={() => navigate(`/enquiries?customerId=${cust._id}`)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer shadow-xs"
-                                    title="Start Reloan Enquiry"
-                                  >
-                                    <FilePlus2 className="w-3 h-3" />
-                                    <span>Start Enquiry</span>
                                   </button>
                                 )}
                                 {canManageNoReloan && (

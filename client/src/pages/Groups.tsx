@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, Eye, EyeOff, ChevronDown, ChevronUp } from 'lucide-react';
+import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
@@ -9,8 +9,9 @@ import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
-const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
+const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 
 export const Groups: React.FC = () => {
   const { user, isStaff } = useAuth();
@@ -21,7 +22,7 @@ export const Groups: React.FC = () => {
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [search, setSearch] = useState('');
   const [staffFilter, setStaffFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'LIVE' | 'CLOSED' | 'ALL'>('LIVE');
+  const [statusFilter, setStatusFilter] = useState<'LIVE' | 'OVERDUE' | 'CLOSED' | 'ALL'>('LIVE');
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -109,7 +110,7 @@ export const Groups: React.FC = () => {
       staffId: g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : ''),
       staffName: g.staffName || '',
       cycle: g.cycle || 1,
-      status: g.status || 'LIVE'
+      status: g.status === 'CLOSED' ? 'CLOSED' : 'LIVE'
     });
     setEditGroupError('');
   };
@@ -118,6 +119,11 @@ export const Groups: React.FC = () => {
     e.preventDefault();
     if (!editGroupForm.name) {
       setEditGroupError('Group name is required');
+      return;
+    }
+    const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', editingGroup?.headPhone || '');
+    if (phErr) {
+      setEditGroupError(phErr);
       return;
     }
     updateGroupMutation.mutate({
@@ -137,6 +143,11 @@ export const Groups: React.FC = () => {
       setCreateGroupError('Select a specific branch (not Consolidated) before creating a group.');
       return;
     }
+    const phErr = validateOptionalPhone10(formData.headPhone, 'Head Phone');
+    if (phErr) {
+      setCreateGroupError(phErr);
+      return;
+    }
     createGroupMutation.mutate({
       ...formData,
       name: formData.name.trim(),
@@ -147,30 +158,34 @@ export const Groups: React.FC = () => {
 
   const rawGroups = data?.groups || [];
 
-  const [showClosed, setShowClosed] = useState(false);
-
   // Filter groups: backend already scopes staff & assigned loan groups; client hides CLOSED in staff view
   const filteredGroups = rawGroups.filter((g: any) => {
     if (isStaff && g.status === 'CLOSED') return false;
     return true;
   });
 
-  const { totalClosedCount, groups } = useMemo(() => {
-    const closedCount = filteredGroups.filter((g: any) => g.status === 'CLOSED').length;
-    let list = [...filteredGroups];
-    if (statusFilter === 'CLOSED') {
-      list = list.filter((g: any) => g.status === 'CLOSED');
-    } else if (statusFilter === 'LIVE') {
-      list = list.filter((g: any) => g.status !== 'CLOSED');
-    } else if (showClosed) {
-      list.sort((a: any, b: any) => {
-        const aClosed = a.status === 'CLOSED' ? 1 : 0;
-        const bClosed = b.status === 'CLOSED' ? 1 : 0;
-        return bClosed - aClosed;
-      });
+  const { statusCounts, groups } = useMemo(() => {
+    let live = 0;
+    let overdue = 0;
+    let closed = 0;
+    for (const g of filteredGroups) {
+      if (g.status === 'CLOSED') closed++;
+      else if (g.status === 'OVERDUE') overdue++;
+      else live++;
     }
-    return { totalClosedCount: closedCount, groups: list };
-  }, [filteredGroups, showClosed, statusFilter]);
+    const list = statusFilter === 'ALL'
+      ? [...filteredGroups]
+      : filteredGroups.filter((g: any) => g.status === statusFilter);
+    return {
+      statusCounts: {
+        live,
+        overdue,
+        closed,
+        all: filteredGroups.length
+      },
+      groups: list
+    };
+  }, [filteredGroups, statusFilter]);
 
   const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
   const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
@@ -203,7 +218,7 @@ export const Groups: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-2xl font-black text-stone-900 tracking-tight">
-            {isStaff ? 'My Assigned Groups & Routes' : 'Customer Groups & Routes'}
+            {isStaff ? 'My Assigned Group Details' : 'Group Details'}
           </h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
             {isStaff
@@ -212,33 +227,8 @@ export const Groups: React.FC = () => {
           </p>
         </div>
 
-        {/* Action Buttons: Settled Groups Toggle + Create Group */}
+        {/* Action Buttons: Create Group */}
         <div className="flex items-center gap-2">
-          {!isStaff && (
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showClosed;
-                setShowClosed(next);
-                setStatusFilter(next ? 'ALL' : 'LIVE');
-              }}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer shadow-xs border shrink-0 ${
-                showClosed || statusFilter === 'CLOSED' || statusFilter === 'ALL'
-                  ? 'bg-[#1f6337] text-white border-emerald-800/60'
-                  : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#edf5ef]'
-              }`}
-              title={showClosed ? "Hide closed groups (Closed shown at top)" : "Show closed groups (Closed currently hidden)"}
-            >
-              {showClosed ? <Eye className="w-3.5 h-3.5 text-amber-400" /> : <EyeOff className="w-3.5 h-3.5 text-stone-500" />}
-              <span>{showClosed ? 'Closed Groups (Shown)' : 'Closed Groups (Hidden)'}</span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${
-                showClosed ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-700 dark:!text-emerald-100'
-              }`}>
-                {totalClosedCount}
-              </span>
-            </button>
-          )}
-
           {/* Create Group Button (Requires DELETE permission - creating comes under DELETE) */}
           {canCreate && !isConsolidated && (
             <button
@@ -298,17 +288,78 @@ export const Groups: React.FC = () => {
           staffList={!isStaff ? (staffUsersData?.users || []) : undefined}
           staffValue={staffFilter}
           onStaffChange={!isStaff ? setStaffFilter : undefined}
-          statusValue={statusFilter}
-          onStatusChange={(val) => {
-            const v = val as 'LIVE' | 'CLOSED' | 'ALL';
-            setStatusFilter(v);
-            setShowClosed(v !== 'LIVE');
-          }}
-          statusOptions={[
-            { value: 'LIVE', label: 'LIVE Groups' },
-            { value: 'CLOSED', label: 'CLOSED Groups' },
-            { value: 'ALL', label: 'All Statuses' }
-          ]}
+          extraSlot={
+            <div className="flex items-center gap-1.5 bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] shadow-xs w-fit flex-wrap">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('LIVE')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 border ${
+                  statusFilter === 'LIVE'
+                    ? 'bg-[#1f6337] text-white border-emerald-800 shadow-sm'
+                    : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#0d1d14] dark:text-stone-200 dark:border-[#244733]'
+                }`}
+                title="Ongoing groups whose loans have not crossed their last installment date"
+              >
+                <span>LIVE</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  statusFilter === 'LIVE' ? 'bg-amber-400 text-stone-950 dark:!text-[#0c2215]' : 'bg-emerald-100 text-emerald-800'
+                }`}>
+                  {statusCounts.live}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('OVERDUE')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 border ${
+                  statusFilter === 'OVERDUE'
+                    ? 'bg-rose-800 text-white border-rose-900 shadow-sm'
+                    : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-50 dark:bg-[#0d1d14] dark:text-rose-300 dark:border-rose-900/50'
+                }`}
+                title="Groups with at least one unpaid loan past its last installment date"
+              >
+                <span>OVERDUE</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  statusFilter === 'OVERDUE' ? 'bg-rose-200 text-rose-950' : 'bg-rose-100 text-rose-800'
+                }`}>
+                  {statusCounts.overdue}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('CLOSED')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 border ${
+                  statusFilter === 'CLOSED'
+                    ? 'bg-stone-700 text-white border-stone-800 shadow-sm'
+                    : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-stone-50 dark:bg-[#0d1d14] dark:text-stone-300 dark:border-[#244733]'
+                }`}
+                title="Groups where all loans are closed, settled, or rejected"
+              >
+                <span>CLOSED</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  statusFilter === 'CLOSED' ? 'bg-stone-200 text-stone-900' : 'bg-stone-100 text-stone-700'
+                }`}>
+                  {statusCounts.closed}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 border ${
+                  statusFilter === 'ALL'
+                    ? 'bg-[#1f6337] text-white border-[#164b29] shadow-sm'
+                    : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] dark:bg-[#0d1d14] dark:text-stone-200 dark:border-[#244733]'
+                }`}
+                title="All groups across LIVE, OVERDUE, and CLOSED"
+              >
+                <span>ALL</span>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  statusFilter === 'ALL' ? 'bg-[#ecc26a] text-[#0c2215] dark:!text-[#0c2215]' : 'bg-[#dcebe0] text-stone-900 dark:!text-emerald-100'
+                }`}>
+                  {statusCounts.all}
+                </span>
+              </button>
+            </div>
+          }
         />
       </div>
 
@@ -369,10 +420,33 @@ export const Groups: React.FC = () => {
                     </span>
                   </span>
                   <h3 className="text-base font-black text-stone-900 mt-2">{g.name}</h3>
+                  {Number(g.totalLoanCount || 0) > 0 && (
+                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                      {Number(g.overdueLoanCount || 0) > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-800 border border-rose-200">
+                          {g.overdueLoanCount} Overdue
+                        </span>
+                      )}
+                      {Number(g.liveLoanCount || 0) > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          {g.liveLoanCount} Live
+                        </span>
+                      )}
+                      {Number(g.closedLoanCount || 0) > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-stone-100 text-stone-600 border border-stone-200">
+                          {g.closedLoanCount} Closed
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full ${
-                    g.status === 'LIVE' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-stone-100 text-stone-700 border border-stone-300'
+                    g.status === 'OVERDUE'
+                      ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                      : g.status === 'LIVE'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-stone-100 text-stone-700 border border-stone-300'
                   }`}>
                     {g.status}
                   </span>
@@ -453,7 +527,7 @@ export const Groups: React.FC = () => {
                         <ArrowUpRight className="w-3.5 h-3.5 text-amber-700" />
                       </Link>
 
-                      {getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canEdit && (
+                      {!isConsolidated && getPageCapabilities(user, 'groups', extractBranchId(g.branchId) || selectedBranchId).canEdit && (
                         <button
                           onClick={() => handleOpenEdit(g)}
                           className="inline-flex items-center gap-1 px-2 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
@@ -538,7 +612,6 @@ export const Groups: React.FC = () => {
                     <option value="THURSDAY">THURSDAY</option>
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
-                    <option value="SUNDAY">SUNDAY</option>
                     <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
@@ -606,9 +679,12 @@ export const Groups: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Head Phone</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={formData.headPhone}
-                    onChange={(e) => setFormData({ ...formData, headPhone: e.target.value })}
+                    onChange={(e) => setFormData({ ...formData, headPhone: sanitizePhoneInput(e.target.value) })}
                     placeholder="10-digit number"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
@@ -643,7 +719,7 @@ export const Groups: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <FolderTree className="w-5 h-5 text-amber-700" />
-                  <span>Edit Group #{editingGroup.groupCode}: {editingGroup.name}</span>
+                  <span>Edit Group {editingGroup.groupCode}: {editingGroup.name}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update group details, route day, area, staff collector, head details, and status.
@@ -705,7 +781,6 @@ export const Groups: React.FC = () => {
                     <option value="THURSDAY">THURSDAY</option>
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
-                    <option value="SUNDAY">SUNDAY</option>
                     <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
@@ -760,9 +835,12 @@ export const Groups: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Group Head Phone</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={editGroupForm.headPhone}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: e.target.value })}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: sanitizePhoneInput(e.target.value) })}
                     placeholder="10-digit number"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                   />

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Coins,
   HandCoins,
@@ -8,7 +9,10 @@ import {
   X,
   Wallet,
   Banknote,
-  TrendingUp
+  TrendingUp,
+  ChevronRight,
+  ChevronDown,
+  Users
 } from 'lucide-react';
 import { SortableTh } from './SortableTh';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
@@ -271,7 +275,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-semibold text-stone-800 block">
-                      {p.groupId ? `${p.groupId.groupCode ? `#${p.groupId.groupCode} ` : ''}${p.groupId.name}` : '-'}
+                      {p.groupId ? p.groupId.name : '-'}
                     </span>
                     <span className="text-[10px] font-bold uppercase text-[#1f6337] dark:text-[#ecc26a]">{p.groupId?.collectionDay || '-'}</span>
                   </td>
@@ -293,7 +297,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
             )}
           </tbody>
           {filtered.length > 0 && (
-            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+            <tfoot className="sticky bottom-0 z-10 bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
               <tr>
                 <td colSpan={colSpan - 1} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
                   Total ({filtered.length} Receipts • Cash {formatInr(filteredCash)} / Digital {formatInr(filteredTotal - filteredCash)}):
@@ -435,7 +439,7 @@ export const PendingCollectionsDetailTable: React.FC<PendingCollectionsDetailTab
         <table className="w-full text-left text-xs">
           <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3] sticky top-0 z-10">
             <tr>
-              <SortableTh label="Loan #" sortKey="loanNumber" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Loan Account" sortKey="loanNumber" sortState={sortState} onSort={toggleSort} />
               {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
               <SortableTh label="Customer / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Group & Day" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
@@ -463,7 +467,7 @@ export const PendingCollectionsDetailTable: React.FC<PendingCollectionsDetailTab
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-semibold text-stone-800 block">
-                      {item.groupId ? `${item.groupId.groupCode ? `#${item.groupId.groupCode} ` : ''}${item.groupId.name}` : '-'}
+                      {item.groupId ? item.groupId.name : '-'}
                     </span>
                     <span className="text-[10px] font-bold uppercase text-[#1f6337] dark:text-[#ecc26a]">{item.groupId?.collectionDay || '-'}</span>
                   </td>
@@ -487,7 +491,7 @@ export const PendingCollectionsDetailTable: React.FC<PendingCollectionsDetailTab
             )}
           </tbody>
           {filtered.length > 0 && (
-            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+            <tfoot className="sticky bottom-0 z-10 bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
               <tr>
                 <td colSpan={colSpan - 2} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
                   Total ({filtered.length} Pending):
@@ -540,6 +544,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
   emptyText = 'No loans disbursed in this period.'
 }) => {
   const [search, setSearch] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -548,22 +553,128 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
       matchesLoanNumberSearch(d.loanNumber, term) ||
       (d.customerId?.name || '').toLowerCase().includes(term) ||
       (d.customerId?.phone || '').includes(term) ||
-      (d.groupId?.name || '').toLowerCase().includes(term)
+      (d.groupId?.name || '').toLowerCase().includes(term) ||
+      String(d.groupId?.groupCode || '').toLowerCase().includes(term)
     );
   }, [disbursements, search]);
 
-  const { sortState, toggleSort, sortedRows: sortedDisb } = useTableSort(filtered, {
-    loanNumber: (d: any) => d.loanNumber || '',
-    disbursedDate: (d: any) => d.disbursedDate || '',
-    branchName: (d: any) => d.branchId?.name || '',
-    customerName: (d: any) => d.customerId?.name || '',
-    groupName: (d: any) => d.groupId?.name || '',
-    principal: (d: any) => Number(d.principal || 0),
-    interestAmount: (d: any) => Number(d.interestAmount || 0),
-    docCharges: (d: any) => Number(d.docCharges || 0),
-    totalPayable: (d: any) => Number(d.totalPayable || 0),
-    status: (d: any) => d.status || ''
+  const groupedDisb = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const map = new Map<
+      string,
+      {
+        key: string;
+        groupId: string | null;
+        groupName: string;
+        groupCode: string | number;
+        collectionDay: string;
+        staffName: string;
+        branchName: string;
+        disbursedDate: string;
+        dateEnd: string;
+        memberCount: number;
+        principal: number;
+        interestAmount: number;
+        docCharges: number;
+        savingsAmount: number;
+        totalPayable: number;
+        hasDirectMemberMatch: boolean;
+        members: any[];
+      }
+    >();
+
+    for (const d of filtered) {
+      const bId = String(d.branchId?._id || d.branchId || 'BR');
+      const gId = d.groupId?._id ? String(d.groupId._id) : null;
+      const gName = d.groupId?.name || 'Ungrouped / Individual';
+      const key = `${bId}::${gId || gName}`;
+      let grp = map.get(key);
+      if (!grp) {
+        grp = {
+          key,
+          groupId: gId,
+          groupName: gName,
+          groupCode: d.groupId?.groupCode ?? '',
+          collectionDay: d.groupId?.collectionDay || '',
+          staffName: d.groupId?.staffName || d.assignedStaffName || '-',
+          branchName: d.branchId?.name || '-',
+          disbursedDate: d.disbursedDate || '',
+          dateEnd: d.disbursedDate || '',
+          memberCount: 0,
+          principal: 0,
+          interestAmount: 0,
+          docCharges: 0,
+          savingsAmount: 0,
+          totalPayable: 0,
+          hasDirectMemberMatch: false,
+          members: []
+        };
+        map.set(key, grp);
+      }
+      grp.members.push(d);
+      grp.memberCount += 1;
+      grp.principal += Number(d.principal || 0);
+      grp.interestAmount += Number(d.interestAmount || 0);
+      grp.docCharges += Number(d.docCharges || 0);
+      grp.savingsAmount += Number(d.savingsAmount || 0);
+      grp.totalPayable += Number(d.totalPayable || 0);
+
+      if (d.disbursedDate) {
+        const curTs = new Date(d.disbursedDate).getTime();
+        const minTs = grp.disbursedDate ? new Date(grp.disbursedDate).getTime() : curTs;
+        const maxTs = grp.dateEnd ? new Date(grp.dateEnd).getTime() : curTs;
+        if (curTs < minTs) grp.disbursedDate = d.disbursedDate;
+        if (curTs > maxTs) grp.dateEnd = d.disbursedDate;
+      }
+
+      if (
+        term &&
+        (matchesLoanNumberSearch(d.loanNumber, term) ||
+          (d.customerId?.name || '').toLowerCase().includes(term) ||
+          (d.customerId?.phone || '').includes(term))
+      ) {
+        grp.hasDirectMemberMatch = true;
+      }
+    }
+
+    const list = Array.from(map.values());
+    for (const g of list) {
+      g.members.sort((a: any, b: any) =>
+        String(a.customerId?.name || '').localeCompare(String(b.customerId?.name || ''))
+      );
+    }
+    return list;
+  }, [filtered, search]);
+
+  const { sortState, toggleSort, sortedRows: sortedGroups } = useTableSort(groupedDisb, {
+    groupName: (g: any) => g.groupName || '',
+    disbursedDate: (g: any) => g.disbursedDate || '',
+    branchName: (g: any) => g.branchName || '',
+    memberCount: (g: any) => Number(g.memberCount || 0),
+    principal: (g: any) => Number(g.principal || 0),
+    interestAmount: (g: any) => Number(g.interestAmount || 0),
+    docCharges: (g: any) => Number(g.docCharges || 0),
+    totalPayable: (g: any) => Number(g.totalPayable || 0)
   });
+
+  const toggleGroupExpand = (key: string, currentExpanded: boolean) => {
+    setExpandedGroups((prev) => ({ ...prev, [key]: !currentExpanded }));
+  };
+
+  const allExpanded =
+    sortedGroups.length > 0 &&
+    sortedGroups.every((g: any) =>
+      Object.prototype.hasOwnProperty.call(expandedGroups, g.key)
+        ? expandedGroups[g.key]
+        : Boolean(search.trim() && g.hasDirectMemberMatch)
+    );
+
+  const handleToggleAllGroups = () => {
+    const nextVal = !allExpanded;
+    const nextMap: Record<string, boolean> = {};
+    for (const g of sortedGroups) nextMap[g.key] = nextVal;
+    setExpandedGroups(nextMap);
+  };
 
   const totalPrin = filtered.reduce((s, d) => s + (d.principal || 0), 0);
   const totalInt = filtered.reduce((s, d) => s + (d.interestAmount || 0), 0);
@@ -574,101 +685,211 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
   return (
     <div className="glass-card rounded-2xl overflow-hidden">
       <div className="p-4 bg-[#edf5ef] border-b border-[#cde0d3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <HandCoins className="w-4 h-4 text-[#1f6337] dark:text-[#ecc26a]" />
           <h3 className="text-sm font-black text-stone-900">
-            {title} ({filtered.length})
+            {title} ({groupedDisb.length} {groupedDisb.length === 1 ? 'Group' : 'Groups'} • {filtered.length} {filtered.length === 1 ? 'Loan' : 'Loans'})
           </h3>
           <span className="px-2 py-0.5 rounded-full text-[11px] font-black bg-[#fcf5dc] text-[#8c6118] border border-[#f1d483]">
             {formatInr(totalPrin)}
           </span>
         </div>
 
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search loan #, customer, group..."
-            className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-56"
-          />
-          {search && (
+        <div className="flex items-center gap-2 flex-wrap">
+          {sortedGroups.length > 0 && (
             <button
               type="button"
-              onClick={() => setSearch('')}
-              className="absolute right-2 top-2 text-stone-400 hover:text-stone-700 cursor-pointer"
+              onClick={handleToggleAllGroups}
+              className="px-2.5 py-1.5 bg-white hover:bg-[#f2f8f4] border border-[#cde0d3] rounded-xl text-[11px] font-bold text-[#164b29] transition cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              {allExpanded ? 'Collapse All' : 'Expand All'}
             </button>
           )}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-2.5 top-2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search group, customer, loan #..."
+              className="pl-8 pr-7 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 w-full sm:w-56"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute right-2 top-2 text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
+      <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
         <table className="w-full text-left text-xs">
           <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3] sticky top-0 z-10">
             <tr>
-              <SortableTh label="Account #" sortKey="loanNumber" sortState={sortState} onSort={toggleSort} />
+              <th className="px-3 py-2.5 w-10 text-center">#</th>
               {showDate && <SortableTh label="Date" sortKey="disbursedDate" sortState={sortState} onSort={toggleSort} />}
               {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
-              <SortableTh label="Customer / Phone" sortKey="customerName" sortState={sortState} onSort={toggleSort} />
-              <SortableTh label="Group Name" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Group Name & Staff" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Members" sortKey="memberCount" sortState={sortState} onSort={toggleSort} align="center" defaultDir="desc" />
               <SortableTh label="Principal (₹)" sortKey="principal" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Interest (₹)" sortKey="interestAmount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Doc Charge (₹)" sortKey="docCharges" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
               <SortableTh label="Contract Payable (₹)" sortKey="totalPayable" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
-              <SortableTh label="Status" sortKey="status" sortState={sortState} onSort={toggleSort} align="right" />
+              <th className="px-4 py-2.5 text-right">Details</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#d9e8de]">
             {isLoading ? (
               <GlassTableSkeleton rows={5} columns={colSpan} hasActionColumn={false} />
-            ) : sortedDisb.length > 0 ? (
-              sortedDisb.map((d: any) => (
-                <tr key={d._id} className="hover:bg-[#edf5ef] transition font-medium">
-                  <td title={d.loanNumber} className="px-4 py-3 font-mono font-bold text-stone-800 whitespace-nowrap">{formatShortLoanNumber(d.loanNumber)}</td>
-                  {showDate && (
-                    <td className="px-4 py-3 font-mono text-[11px] text-stone-600 whitespace-nowrap">
-                      {formatDisplayDate(d.disbursedDate)}
-                    </td>
-                  )}
-                  {showBranch && (
-                    <td className="px-4 py-3 text-xs font-semibold text-stone-700">{d.branchId?.name || '-'}</td>
-                  )}
-                  <td className="px-4 py-3">
-                    <span className="font-bold text-stone-900 block">{d.customerId?.name || '-'}</span>
-                    <span className="font-mono text-[11px] text-stone-500">{d.customerId?.phone || '-'}</span>
-                  </td>
-                  <td className="px-4 py-3 font-semibold"><span className="text-[#164b29] dark:!text-emerald-200">{d.groupId?.name || '-'}</span></td>
-                  <td className="px-4 py-3 text-right font-black text-stone-900 whitespace-nowrap">{formatInr(d.principal)}</td>
-                  <td className="px-4 py-3 text-right font-semibold text-stone-700 whitespace-nowrap">{formatInr(d.interestAmount)}</td>
-                  <td className="px-4 py-3 text-right font-bold whitespace-nowrap"><span className="text-[#8c6118] dark:!text-[#ecc26a]">{formatInr(d.docCharges)}</span></td>
-                  <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">{formatInr(d.totalPayable)}</td>
-                  <td className="px-4 py-3 text-right">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                      d.status === 'CLOSED_OD' || d.status === 'OVERDUE'
-                        ? 'bg-rose-100 text-rose-800 border-rose-300'
-                        : d.status === 'LIVE_OD'
-                        ? 'bg-amber-100 text-amber-900 border-amber-300'
-                        : d.status === 'BAD_DEBT'
-                        ? 'bg-purple-100 text-purple-900 border-purple-300'
-                        : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                    }`}>
-                      {formatLoanStatusLabel(d.status)}
-                    </span>
-                  </td>
-                </tr>
-              ))
+            ) : sortedGroups.length > 0 ? (
+              sortedGroups.map((g: any, gIdx: number) => {
+                const isExpanded = Object.prototype.hasOwnProperty.call(expandedGroups, g.key)
+                  ? Boolean(expandedGroups[g.key])
+                  : Boolean(search.trim() && g.hasDirectMemberMatch);
+                const d1 = formatDisplayDate(g.disbursedDate);
+                const d2 = formatDisplayDate(g.dateEnd);
+                const dateLabel = d1 === d2 || d2 === '-' ? d1 : `${d1} – ${d2}`;
+
+                return (
+                  <React.Fragment key={g.key}>
+                    <tr
+                      onClick={() => toggleGroupExpand(g.key, isExpanded)}
+                      className={`transition font-medium cursor-pointer ${
+                        isExpanded ? 'bg-emerald-50/70' : 'hover:bg-[#edf5ef]'
+                      }`}
+                    >
+                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 font-mono font-bold text-stone-700">
+                          {isExpanded ? (
+                            <ChevronDown className="w-4 h-4 text-[#164b29] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-stone-500 shrink-0" />
+                          )}
+                          <span>{gIdx + 1}</span>
+                        </span>
+                      </td>
+                      {showDate && (
+                        <td className="px-4 py-3 font-mono text-[11px] text-stone-600 whitespace-nowrap">
+                          {dateLabel}
+                        </td>
+                      )}
+                      {showBranch && (
+                        <td className="px-4 py-3 text-xs font-semibold text-stone-700">{g.branchName}</td>
+                      )}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-black text-[#164b29] dark:!text-emerald-200">{g.groupName}</span>
+                        </div>
+                        <span className="text-[11px] text-stone-500 font-semibold block mt-0.5">
+                          {g.collectionDay ? `${g.collectionDay} • ` : ''}Staff: {g.staffName}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black bg-[#edf5ef] text-[#164b29] border border-[#cde0d3]">
+                          <Users className="w-3 h-3 text-[#1f6337]" />
+                          <span>{g.memberCount}</span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right font-black text-stone-900 whitespace-nowrap">{formatInr(g.principal)}</td>
+                      <td className="px-4 py-3 text-right font-semibold text-stone-700 whitespace-nowrap">{formatInr(g.interestAmount)}</td>
+                      <td className="px-4 py-3 text-right font-bold whitespace-nowrap"><span className="text-[#8c6118] dark:!text-[#ecc26a]">{formatInr(g.docCharges)}</span></td>
+                      <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">{formatInr(g.totalPayable)}</td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#163322] text-amber-300 text-[10px] font-black">
+                          {isExpanded ? 'Hide Members' : 'View Members'}
+                        </span>
+                      </td>
+                    </tr>
+
+                    {isExpanded && (
+                      <tr className="bg-[#f7fbf8]">
+                        <td colSpan={colSpan} className="px-4 py-3 border-t border-[#cde0d3]">
+                          <div className="rounded-xl border border-[#cde0d3] bg-white overflow-x-auto shadow-2xs">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
+                                <tr>
+                                  <th className="px-3 py-2">S.No</th>
+                                  <th className="px-3 py-2">Account #</th>
+                                  {showDate && <th className="px-3 py-2">Date</th>}
+                                  <th className="px-3 py-2">Member Name &amp; Phone</th>
+                                  <th className="px-3 py-2">Tenure</th>
+                                  <th className="px-3 py-2 text-right">Principal (₹)</th>
+                                  <th className="px-3 py-2 text-right">Interest (₹)</th>
+                                  <th className="px-3 py-2 text-right">Doc Charge (₹)</th>
+                                  <th className="px-3 py-2 text-right">Savings (₹)</th>
+                                  <th className="px-3 py-2 text-right">Total Payable (₹)</th>
+                                  <th className="px-3 py-2 text-right">Status</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#e4f0e8]">
+                                {g.members.map((m: any, mIdx: number) => {
+                                  const isMon =
+                                    String(m.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
+                                    String(m.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';
+                                  const tVal = Number(m.tenureWeeks || m.tenure || 0);
+                                  const tenureLabel = tVal > 0 ? `${tVal}${isMon ? 'M' : 'W'}` : '-';
+                                  return (
+                                    <tr key={m._id} className="hover:bg-[#f2f8f4] transition">
+                                      <td className="px-3 py-2 font-mono text-stone-500">{mIdx + 1}</td>
+                                      <td className="px-3 py-2 font-mono font-bold whitespace-nowrap" title={m.loanNumber}>
+                                        <Link to={`/loans/${m._id}`} className="text-[#164b29] hover:underline">
+                                          {formatShortLoanNumber(m.loanNumber)}
+                                        </Link>
+                                      </td>
+                                      {showDate && (
+                                        <td className="px-3 py-2 font-mono text-stone-600 whitespace-nowrap">
+                                          {formatDisplayDate(m.disbursedDate)}
+                                        </td>
+                                      )}
+                                      <td className="px-3 py-2">
+                                        <span className="font-bold text-stone-900 block">{m.customerId?.name || '-'}</span>
+                                        <span className="font-mono text-[10px] text-stone-500">{m.customerId?.phone || '-'}</span>
+                                      </td>
+                                      <td className="px-3 py-2 font-mono font-semibold text-stone-700 whitespace-nowrap">{tenureLabel}</td>
+                                      <td className="px-3 py-2 text-right font-black text-stone-900 whitespace-nowrap">{formatInr(m.principal)}</td>
+                                      <td className="px-3 py-2 text-right font-semibold text-stone-700 whitespace-nowrap">{formatInr(m.interestAmount)}</td>
+                                      <td className="px-3 py-2 text-right font-bold text-[#8c6118] whitespace-nowrap">{formatInr(m.docCharges)}</td>
+                                      <td className="px-3 py-2 text-right font-semibold text-emerald-700 whitespace-nowrap">{formatInr(m.savingsAmount)}</td>
+                                      <td className="px-3 py-2 text-right font-bold text-stone-800 whitespace-nowrap">{formatInr(m.totalPayable)}</td>
+                                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                          m.status === 'CLOSED_OD' || m.status === 'OVERDUE'
+                                            ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                            : m.status === 'LIVE_OD'
+                                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                            : m.status === 'BAD_DEBT'
+                                            ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                            : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                        }`}>
+                                          {formatLoanStatusLabel(m.status)}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })
             ) : (
               <tr><td colSpan={colSpan} className="text-center py-8 text-stone-400 font-medium">{emptyText}</td></tr>
             )}
           </tbody>
           {filtered.length > 0 && (
-            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+            <tfoot className="sticky bottom-0 z-10 bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
               <tr>
                 <td colSpan={3 + (showDate ? 1 : 0) + (showBranch ? 1 : 0)} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
-                  Total ({filtered.length} Loans):
+                  Total ({groupedDisb.length} {groupedDisb.length === 1 ? 'Group' : 'Groups'} • {filtered.length} {filtered.length === 1 ? 'Loan' : 'Loans'}):
                 </td>
                 <td className="px-4 py-2.5 text-right whitespace-nowrap">{formatInr(totalPrin)}</td>
                 <td className="px-4 py-2.5 text-right whitespace-nowrap">{formatInr(totalInt)}</td>
@@ -772,7 +993,7 @@ export const ExpensesDetailTable: React.FC<ExpensesDetailTableProps> = ({
             )}
           </tbody>
           {expenses.length > 0 && (
-            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+            <tfoot className="sticky bottom-0 z-10 bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
               <tr>
                 <td colSpan={colSpan - 1} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
                   Total Approved Expenses ({expenses.length}):
@@ -858,7 +1079,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 flex-wrap">
-            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'].map((d) => (
+            {['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'].map((d) => (
               <button
                 key={d}
                 type="button"
@@ -902,7 +1123,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
             <tr>
               <SortableTh label="Route Day" sortKey="day" sortState={sortState} onSort={toggleSort} />
               {showBranch && <SortableTh label="Branch" sortKey="branchName" sortState={sortState} onSort={toggleSort} />}
-              <SortableTh label="Group # & Name" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
+              <SortableTh label="Group Name" sortKey="groupName" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Area" sortKey="area" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Collector" sortKey="collector" sortState={sortState} onSort={toggleSort} />
               <SortableTh label="Customers" sortKey="borrowersCount" sortState={sortState} onSort={toggleSort} align="right" defaultDir="desc" />
@@ -927,9 +1148,6 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
                   )}
                   <td className="px-4 py-3">
                     <span className="font-bold text-stone-900">{g.groupName}</span>
-                    {g.groupCode ? (
-                      <span className="ml-1.5 text-[10px] font-mono font-bold text-[#1f6337] dark:text-[#ecc26a]">#{g.groupCode}</span>
-                    ) : null}
                   </td>
                   <td className="px-4 py-3 text-stone-700">{g.area || '-'}</td>
                   <td className="px-4 py-3 text-stone-700">{g.collector || '-'}</td>
@@ -959,7 +1177,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
             )}
           </tbody>
           {filtered.length > 0 && (
-            <tfoot className="bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900">
+            <tfoot className="sticky bottom-0 z-10 bg-[#edf5ef] border-t-2 border-[#cde0d3] font-black text-stone-900 shadow-[0_-1px_4px_rgba(0,0,0,0.08)]">
               <tr>
                 <td colSpan={4 + (showBranch ? 1 : 0)} className="px-4 py-2.5 text-right text-xs uppercase tracking-wider">
                   Totals ({filtered.length} Groups):

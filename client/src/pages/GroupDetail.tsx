@@ -10,6 +10,7 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatShortLoanNumber } from '../utils/loanNumber';
+import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
 export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -85,6 +86,11 @@ export const GroupDetail: React.FC = () => {
     e.preventDefault();
     if (!editGroupForm.name) {
       setEditGroupError('Group name is required');
+      return;
+    }
+    const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', group?.headPhone || '');
+    if (phErr) {
+      setEditGroupError(phErr);
       return;
     }
     updateGroupMutation.mutate(editGroupForm);
@@ -236,7 +242,7 @@ export const GroupDetail: React.FC = () => {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white transition"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Groups & Routes</span>
+          <span>Back to Group Details</span>
         </Link>
 
         <div className="flex items-center gap-2">
@@ -504,7 +510,7 @@ export const GroupDetail: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Group #{group.groupCode}: {group.name}</span>
+                  <span>Edit Group {group.groupCode}: {group.name}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update group details, route day, area, staff collector, head details, and status.
@@ -566,7 +572,6 @@ export const GroupDetail: React.FC = () => {
                     <option value="THURSDAY">THURSDAY</option>
                     <option value="FRIDAY">FRIDAY</option>
                     <option value="SATURDAY">SATURDAY</option>
-                    <option value="SUNDAY">SUNDAY</option>
                     <option value="MONTHLY">MONTHLY</option>
                   </select>
                 </div>
@@ -623,9 +628,12 @@ export const GroupDetail: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Group Head Phone</label>
                   <input
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={editGroupForm.headPhone}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: e.target.value })}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: sanitizePhoneInput(e.target.value) })}
                     placeholder="10-digit number"
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                   />

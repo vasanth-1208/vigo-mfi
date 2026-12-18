@@ -9,7 +9,10 @@ import { Expense } from '../models/Expense';
 import { Denomination } from '../models/Denomination';
 import { BranchTransfer } from '../models/BranchTransfer';
 import { DailyLedgerSnapshot } from '../models/DailyLedgerSnapshot';
-import { recordCashbookEntry } from '../services/cashbookService';
+import { Group } from '../models/Group';
+import { Customer } from '../models/Customer';
+import { TakeToCover } from '../models/TakeToCover';
+import { adjustBranchCurrentAccountBalance, recordCashbookEntry } from '../services/cashbookService';
 import { generateCashbookExcel } from '../services/cashbookExportService';
 import { authenticate } from '../middleware/auth';
 import {
@@ -22,6 +25,7 @@ import { getSecondaryConnection, isSecondaryBranch, withTenant } from '../config
 import { attachBranchRef, mapAcrossBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
+import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 export const isTakeToCoverEntry = (item: any): boolean => {
   const s = `${item?.particulars || ''} ${item?.category || ''} ${item?.details || ''} ${item?.description || ''} ${item?.vNo || ''}`;
@@ -61,6 +65,301 @@ const getNextDateKey = (dateKey: string): string => {
   return d.toISOString().split('T')[0];
 };
 
+const IST_WEEKDAY_NAMES = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+
+const normalizeStaffNameKey = (name?: string) =>
+  String(name || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ');
+
+const classifyDenomPayMethod = (method?: string): 'CASH' | 'CA' | 'UPI' => {
+  const m = String(method || 'CASH').toUpperCase();
+  if (m === 'CASH') return 'CASH';
+  if (m === 'BANK_TRANSFER' || m === 'CA' || m === 'BANK') return 'CA';
+  return 'UPI';
+};
+
+function lookupUnambiguousStaffEntry<V>(
+  entries: Iterable<[string, V]>,
+  rawOrNormKey: string,
+  exactGet?: (key: string) => V | undefined
+): V | undefined {
+  const key = rawOrNormKey;
+  if (!key) return undefined;
+  if (exactGet) {
+    const exact = exactGet(key);
+    if (exact !== undefined) return exact;
+  }
+  const first = key.split(' ')[0];
+  const matches: Array<[string, V]> = [];
+  for (const [k, v] of entries) {
+    if (k === key) return v;
+    if (first && k.split(' ')[0] === first && (!k.includes(' ') || !key.includes(' '))) {
+      matches.push([k, v]);
+    }
+  }
+  return matches.length === 1 ? matches[0][1] : undefined;
+}
+
+function isSameOrUnambiguousSingleWordStaff(keyA: string, keyB: string): boolean {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  if (!keyA.includes(' ') || !keyB.includes(' ')) {
+    return keyA.split(' ')[0] === keyB.split(' ')[0];
+  }
+  return false;
+}
+
+interface BranchStaffResolver {
+  byId: Map<string, string>;
+  byNormName: Map<string, string>;
+  userNameMap: Map<string, string>;
+  staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }>;
+  resolveStaffKey: (loanObj: any, grpObj: any, collectorObj?: any) => string | null;
+}
+
+async function buildBranchStaffResolver(branchId: any): Promise<BranchStaffResolver> {
+  const staffUsers = await withTenant('PP', () =>
+    User.find({ ...(branchId ? { branchId } : {}), role: 'COLLECTION_STAFF', active: true })
+      .select('_id name username')
+      .lean()
+  );
+
+  const byId = new Map<string, string>();
+  const byNormName = new Map<string, string>();
+  const userNameMap = new Map<string, string>();
+  const staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }> = [];
+
+  for (const su of staffUsers as any[]) {
+    const disp = String(su.name || su.username || '').trim();
+    const nk = normalizeStaffNameKey(disp);
+    if (su?._id && disp) userNameMap.set(String(su._id), disp);
+    if (!nk) continue;
+    byId.set(String(su._id), nk);
+    byNormName.set(nk, nk);
+    const uname = normalizeStaffNameKey(su.username);
+    if (uname) byNormName.set(uname, nk);
+    staffMeta.push({ normKey: nk, firstToken: nk.split(' ')[0] || nk, displayName: disp });
+  }
+
+  const resolveStaffKey = (loanObj: any, grpObj: any, collectorObj?: any): string | null => {
+    const colId = collectorObj?._id || collectorObj;
+    if (colId && byId.has(String(colId))) return byId.get(String(colId))!;
+    const colNm = normalizeStaffNameKey(collectorObj?.name || (colId && userNameMap.get(String(colId))));
+    if (colNm) {
+      if (byNormName.has(colNm)) return byNormName.get(colNm)!;
+      const colFirst = colNm.split(' ')[0];
+      const colMatches = staffMeta.filter((m) => m.firstToken === colFirst);
+      if (colMatches.length === 1) return colMatches[0].normKey;
+    }
+
+    const candidatesId = [loanObj?.assignedStaffId, grpObj?.staffId];
+    for (const cid of candidatesId) {
+      if (cid && byId.has(String(cid))) return byId.get(String(cid))!;
+    }
+    const candidatesName = [loanObj?.assignedStaffName, grpObj?.staffName];
+    for (const nm of candidatesName) {
+      const nk = normalizeStaffNameKey(nm);
+      if (!nk) continue;
+      if (byNormName.has(nk)) return byNormName.get(nk)!;
+      const first = nk.split(' ')[0];
+      const matches = staffMeta.filter((m) => m.firstToken === first);
+      if (matches.length === 1) return matches[0].normKey;
+    }
+    const fallback = normalizeStaffNameKey(collectorObj?.name || loanObj?.assignedStaffName || grpObj?.staffName);
+    return fallback || null;
+  };
+
+  return { byId, byNormName, userNameMap, staffMeta, resolveStaffKey };
+}
+
+interface DayCloseMeta {
+  vaultClosedAt: Date | null;
+  s1ClosedAtMap: Map<string, Date>;
+  s2ClosedAtMap: Map<string, Date>;
+  s1ApprovedSet: Set<string>;
+  s2ApprovedSet: Set<string>;
+  hasRolloverTrigger: boolean;
+}
+
+const parseDayCloseMeta = (denomDoc: any, staffResolver?: BranchStaffResolver): DayCloseMeta => {
+  const vaultClosedAt = denomDoc?.vaultClosedAt ? new Date(denomDoc.vaultClosedAt) : null;
+  const s1ClosedAtMap = new Map<string, Date>();
+  const s2ClosedAtMap = new Map<string, Date>();
+  const s1ApprovedSet = new Set<string>();
+  const s2ApprovedSet = new Set<string>();
+
+  const toCanonKey = (rawName: string): string => {
+    const raw = normalizeStaffNameKey(rawName);
+    if (!raw || !staffResolver) return raw;
+    if (staffResolver.byNormName.has(raw)) return staffResolver.byNormName.get(raw)!;
+    const first = raw.split(' ')[0];
+    const matches = staffResolver.staffMeta.filter((m) => m.firstToken === first);
+    return matches.length === 1 ? matches[0].normKey : raw;
+  };
+
+  for (const sd of (denomDoc?.staffDenominations || [])) {
+    if (sd?.approvalStatus !== 'APPROVED') continue;
+    const sk = toCanonKey(sd.staffName);
+    if (!sk) continue;
+    const sessNum = Number(sd.sessionNumber || 1) === 2 ? 2 : 1;
+    if (sessNum === 2) {
+      s2ApprovedSet.add(sk);
+      if (sd.closedAt) s2ClosedAtMap.set(sk, new Date(sd.closedAt));
+    } else {
+      s1ApprovedSet.add(sk);
+      if (sd.closedAt) s1ClosedAtMap.set(sk, new Date(sd.closedAt));
+    }
+  }
+
+  return {
+    vaultClosedAt,
+    s1ClosedAtMap,
+    s2ClosedAtMap,
+    s1ApprovedSet,
+    s2ApprovedSet,
+    hasRolloverTrigger: Boolean(vaultClosedAt) || s2ClosedAtMap.size > 0
+  };
+};
+
+const isStaffKeyInSet = (set: Set<string>, sk: string): boolean => {
+  if (set.has(sk)) return true;
+  for (const entry of set) {
+    if (isSameOrUnambiguousSingleWordStaff(entry, sk)) return true;
+  }
+  return false;
+};
+
+const isSettlementPaymentDoc = (p: any, settlementIds?: Set<string>): boolean => {
+  if (settlementIds && settlementIds.has(String(p._id))) return true;
+  const method = String(p.paymentMethod || '').toUpperCase();
+  if (method === 'SETTLEMENT') return true;
+  const rcp = String(p.receiptNumber || '').toUpperCase();
+  if (rcp.startsWith('SETTLE')) return true;
+  return false;
+};
+
+type RolloverReason = 'AFTER_VAULT_CLOSE' | 'AFTER_S2_CLOSE' | 'UNAPPROVED_HANDOVER';
+
+const classifyPaymentRolloverOut = (
+  payment: any,
+  meta: DayCloseMeta,
+  resolver: BranchStaffResolver,
+  forceSession1Only = false
+): RolloverReason | null => {
+  if (!meta.hasRolloverTrigger) return null;
+  const recordedMs = new Date(payment.createdAt || payment.paymentDate).getTime();
+  if (meta.vaultClosedAt && recordedMs > meta.vaultClosedAt.getTime()) {
+    return 'AFTER_VAULT_CLOSE';
+  }
+  if (payment.directToOfficeCa) {
+    return null;
+  }
+  const sk = resolver.resolveStaffKey(payment.loanId, payment.groupId, payment.collectorId);
+  const isKnownCollectionStaff = Boolean(sk && resolver.byNormName.has(sk));
+  const isRegularBankTransfer = String(payment.paymentMethod || '').toUpperCase() === 'BANK_TRANSFER' && !payment.directToOfficeCa;
+  if (!sk && !isRegularBankTransfer) return null;
+
+  const s2ClosedAt = sk ? lookupUnambiguousStaffEntry(meta.s2ClosedAtMap.entries(), sk, (k) => meta.s2ClosedAtMap.get(k)) : undefined;
+  if (!forceSession1Only && s2ClosedAt && recordedMs > s2ClosedAt.getTime()) {
+    return 'AFTER_S2_CLOSE';
+  }
+  if (meta.vaultClosedAt && (isKnownCollectionStaff || isRegularBankTransfer)) {
+    if (!sk) return 'UNAPPROVED_HANDOVER';
+    if (forceSession1Only) {
+      if (!isStaffKeyInSet(meta.s1ApprovedSet, sk)) return 'UNAPPROVED_HANDOVER';
+    } else {
+      const s1ClosedAt = lookupUnambiguousStaffEntry(meta.s1ClosedAtMap.entries(), sk, (k) => meta.s1ClosedAtMap.get(k));
+      const belongsToS2 = Boolean(s1ClosedAt && recordedMs > s1ClosedAt.getTime());
+      const approved = belongsToS2
+        ? isStaffKeyInSet(meta.s2ApprovedSet, sk)
+        : isStaffKeyInSet(meta.s1ApprovedSet, sk);
+      if (!approved) return 'UNAPPROVED_HANDOVER';
+    }
+  }
+  return null;
+};
+
+async function getRolledInPaymentsForDate(
+  branchId: any,
+  dateKey: string,
+  summaryOnly = false,
+  preloadedResolver?: BranchStaffResolver
+): Promise<any[]> {
+  if (!branchId) return [];
+  const maxLookbackDays = 14;
+  const chain: Array<{ dateKey: string; doc: any }> = [];
+  let cursor = getPreviousDateKey(dateKey);
+
+  for (let i = 0; i < maxLookbackDays; i++) {
+    const dStart = new Date(`${cursor}T00:00:00.000Z`);
+    const dEnd = new Date(`${cursor}T23:59:59.999Z`);
+    const dDoc = await Denomination.findOne({ branchId, date: { $gte: dStart, $lte: dEnd } })
+      .select('vaultClosedAt staffDenominations')
+      .lean();
+    if (!dDoc) break;
+    const rawMeta = parseDayCloseMeta(dDoc);
+    if (!rawMeta.hasRolloverTrigger) break;
+    chain.unshift({ dateKey: cursor, doc: dDoc });
+    cursor = getPreviousDateKey(cursor);
+  }
+
+  if (chain.length === 0) return [];
+
+  const resolver = preloadedResolver || await buildBranchStaffResolver(branchId);
+  let carry: any[] = [];
+
+  for (const step of chain) {
+    const sStart = new Date(`${step.dateKey}T00:00:00.000Z`);
+    const sEnd = new Date(`${step.dateKey}T23:59:59.999Z`);
+    const stepMeta = parseDayCloseMeta(step.doc, resolver);
+
+    const [stepSettleTxs, stepRawPayments] = await Promise.all([
+      CashTransaction.find({
+        branchId,
+        transactionDate: { $gte: sStart, $lte: sEnd },
+        relatedEntityType: 'SETTLEMENT'
+      }).select('relatedEntityId').lean(),
+      summaryOnly
+        ? Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
+            .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
+            .populate('loanId', 'assignedStaffId assignedStaffName')
+            .populate('groupId', 'staffId staffName')
+            .lean()
+        : Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
+            .populate('customerId', 'name phone')
+            .populate('groupId', 'name groupCode collectionDay staffId staffName')
+            .populate('loanId', 'loanNumber status assignedStaffName assignedStaffId')
+            .sort({ createdAt: -1 })
+            .lean()
+    ]);
+
+    const settleIds = new Set(stepSettleTxs.map((t: any) => String(t.relatedEntityId || '')).filter(Boolean));
+    const nextCarry: any[] = [];
+
+    for (const cp of carry) {
+      if (classifyPaymentRolloverOut(cp, stepMeta, resolver, true) !== null) {
+        nextCarry.push(cp);
+      }
+    }
+
+    for (const p of stepRawPayments as any[]) {
+      if (isSettlementPaymentDoc(p, settleIds)) continue;
+      const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false);
+      if (reason) {
+        nextCarry.push({
+          ...p,
+          isCarriedOverFromPrevDay: true,
+          carriedFromDate: step.dateKey,
+          carryoverReason: reason
+        });
+      }
+    }
+
+    carry = nextCarry;
+  }
+
+  return carry;
+}
+
 // Helper to resolve a single concrete branchId (for single-branch writes)
 const getTargetBranchId = async (req: Request, branchIdParam?: any) => {
   if (branchIdParam && branchIdParam !== 'undefined' && branchIdParam !== 'null' && branchIdParam !== '' && branchIdParam !== 'ALL') {
@@ -94,7 +393,11 @@ const computeSingleDayTransactions = async (
     disbursedDate: { $gte: startOfDay, $lte: endOfDay }
   };
 
-  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses] = await Promise.all([
+  const prevDateKey = getPreviousDateKey(dateKey);
+  const prevStartOfDay = new Date(`${prevDateKey}T00:00:00.000Z`);
+  const prevEndOfDay = new Date(`${prevDateKey}T23:59:59.999Z`);
+
+  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, prevDenomDoc] = await Promise.all([
     summaryOnly
       ? CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
           .select(maxCreatedAt ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
@@ -104,12 +407,12 @@ const computeSingleDayTransactions = async (
           .lean(),
     summaryOnly
       ? Payment.find({ branchId, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
-          .select('amount paymentMethod remarks referenceNo receiptNumber createdAt')
+          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
           .lean()
       : Payment.find({ branchId, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
           .populate('customerId', 'name phone')
           .populate('groupId', 'name groupCode collectionDay staffId staffName')
-          .populate('loanId', 'status assignedStaffName assignedStaffId')
+          .populate('loanId', 'loanNumber status assignedStaffName assignedStaffId')
           .sort({ createdAt: -1 })
           .lean(),
     summaryOnly
@@ -125,7 +428,13 @@ const computeSingleDayTransactions = async (
           .lean()
       : Expense.find({ branchId, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: 'APPROVED' })
           .sort({ createdAt: -1 })
-          .lean()
+          .lean(),
+    Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } })
+      .select('vaultClosedAt staffDenominations')
+      .lean(),
+    Denomination.findOne({ branchId, date: { $gte: prevStartOfDay, $lte: prevEndOfDay } })
+      .select('vaultClosedAt staffDenominations')
+      .lean()
   ]);
 
   const txCreatedAtByLoanId = new Map<string, Date>();
@@ -218,17 +527,124 @@ const computeSingleDayTransactions = async (
       .filter((t) => t.relatedEntityType === 'SETTLEMENT' && t.relatedEntityId)
       .map((t) => String(t.relatedEntityId))
   );
-  const isSettlement = (p: any) => {
-    if (cashSettlementPaymentIds.has(String(p._id))) return true;
-    const method = String(p.paymentMethod || '').toUpperCase();
-    if (method === 'SETTLEMENT') return true;
-    const rcp = String(p.receiptNumber || '').toUpperCase();
-    if (rcp.startsWith('SETTLE')) return true;
-    return false;
+  const isSettlement = (p: any) => isSettlementPaymentDoc(p, cashSettlementPaymentIds);
+
+  const rawRoutePayments = payments.filter(p => !isSettlement(p));
+  const settlementPayments = payments.filter(p => isSettlement(p));
+
+  const todayRawMeta = parseDayCloseMeta(todayDenomDoc);
+  const prevRawMeta = parseDayCloseMeta(prevDenomDoc);
+
+  let settledTodayRoutePayments: any[] = rawRoutePayments;
+  let carriedInPayments: any[] = [];
+
+  if (todayRawMeta.hasRolloverTrigger || prevRawMeta.hasRolloverTrigger) {
+    const staffResolver = await buildBranchStaffResolver(branchId);
+    const todayMeta = parseDayCloseMeta(todayDenomDoc, staffResolver);
+
+    if (summaryOnly && rawRoutePayments.length > 0 && todayMeta.hasRolloverTrigger) {
+      const loanIdSet = new Set<string>();
+      const grpIdSet = new Set<string>();
+      for (const p of rawRoutePayments as any[]) {
+        if (p.loanId && typeof p.loanId !== 'object') loanIdSet.add(String(p.loanId));
+        if (p.groupId && typeof p.groupId !== 'object') grpIdSet.add(String(p.groupId));
+      }
+      const [loanMetaList, grpMetaList] = await Promise.all([
+        loanIdSet.size > 0 ? Loan.find({ _id: { $in: Array.from(loanIdSet) } }).select('assignedStaffId assignedStaffName').lean() : Promise.resolve([]),
+        grpIdSet.size > 0 ? Group.find({ _id: { $in: Array.from(grpIdSet) } }).select('staffId staffName').lean() : Promise.resolve([])
+      ]);
+      const loanMetaMap = new Map<string, any>((loanMetaList as any[]).map(l => [String(l._id), l]));
+      const grpMetaMap = new Map<string, any>((grpMetaList as any[]).map(g => [String(g._id), g]));
+      for (const p of rawRoutePayments as any[]) {
+        if (p.loanId && typeof p.loanId !== 'object') p.loanId = loanMetaMap.get(String(p.loanId)) || p.loanId;
+        if (p.groupId && typeof p.groupId !== 'object') p.groupId = grpMetaMap.get(String(p.groupId)) || p.groupId;
+      }
+    }
+
+    if (todayMeta.hasRolloverTrigger) {
+      settledTodayRoutePayments = rawRoutePayments.filter(
+        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false) === null
+      );
+    }
+
+    if (prevRawMeta.hasRolloverTrigger) {
+      const rawCarried = await getRolledInPaymentsForDate(branchId, dateKey, summaryOnly, staffResolver);
+      carriedInPayments = todayMeta.hasRolloverTrigger
+        ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true) === null)
+        : rawCarried;
+
+      if (!summaryOnly && carriedInPayments.length > 0) {
+        const carryUids = new Set<string>();
+        const addUid = (val: any) => {
+          const s = val ? String((val as any)._id || val).trim() : '';
+          if (/^[0-9a-fA-F]{24}$/.test(s)) carryUids.add(s);
+        };
+        for (const p of carriedInPayments) {
+          addUid(p.collectorId);
+          addUid(p.loanId?.assignedStaffId);
+          addUid(p.groupId?.staffId);
+        }
+        const carryUserNames = new Map<string, string>(staffResolver.userNameMap);
+        const missingUids = Array.from(carryUids).filter(id => !carryUserNames.has(id));
+        if (missingUids.length > 0) {
+          const uRows = await User.find({ _id: { $in: missingUids } }).select('name').lean();
+          for (const u of uRows as any[]) {
+            if (u?._id && u?.name) carryUserNames.set(String(u._id), u.name);
+          }
+        }
+        for (const p of carriedInPayments) {
+          const cidStr = p.collectorId ? String((p.collectorId as any)._id || p.collectorId) : '';
+          const loanStaffIdStr = p.loanId?.assignedStaffId ? String(p.loanId.assignedStaffId) : '';
+          const groupStaffIdStr = p.groupId?.staffId ? String(p.groupId.staffId) : '';
+          const resolvedName =
+            (cidStr && carryUserNames.get(cidStr)) ||
+            (loanStaffIdStr && carryUserNames.get(loanStaffIdStr)) ||
+            (groupStaffIdStr && carryUserNames.get(groupStaffIdStr)) ||
+            p.loanId?.assignedStaffName ||
+            p.groupId?.staffName ||
+            '';
+          if (resolvedName) {
+            p.collectorId = cidStr ? { _id: cidStr, name: resolvedName } : { name: resolvedName };
+            p.collectorName = resolvedName;
+          }
+        }
+      }
+    }
+  }
+
+  const ledgerWeekday = IST_WEEKDAY_NAMES[new Date(`${dateKey}T12:00:00.000Z`).getUTCDay()] || '';
+  const enrichPaymentMeta = (p: any, isCarried: boolean) => {
+    if (summaryOnly) return p;
+    const dt = p.createdAt ? new Date(p.createdAt) : (p.paymentDate ? new Date(p.paymentDate) : null);
+    const istDt = dt && !isNaN(dt.getTime()) ? new Date(dt.getTime() + 5.5 * 3600 * 1000) : null;
+    const collectedWeekday = istDt ? IST_WEEKDAY_NAMES[istDt.getUTCDay()] : '';
+    const groupDay = String((p.groupId as any)?.collectionDay || '').toUpperCase().trim();
+    const referenceDay = isCarried ? collectedWeekday : ledgerWeekday;
+    const isOffRoute = Boolean(groupDay && groupDay !== 'MONTHLY' && referenceDay && groupDay !== referenceDay);
+    return {
+      ...p,
+      collectedAt: p.createdAt || p.paymentDate,
+      collectedWeekday,
+      isOffRoute,
+      isCarriedOverFromPrevDay: isCarried,
+      carriedFromDate: isCarried ? (p.carriedFromDate || prevDateKey) : null,
+      carryoverReason: isCarried ? (p.carryoverReason || null) : null
+    };
   };
 
-  const routePayments = payments.filter(p => !isSettlement(p));
-  const collectionsTotal = routePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const finalTodayRoutePayments = settledTodayRoutePayments.map(p => enrichPaymentMeta(p, false));
+  const finalCarriedRoutePayments = carriedInPayments.map(p => enrichPaymentMeta(p, true));
+  const routePayments = [...finalCarriedRoutePayments, ...finalTodayRoutePayments];
+  const finalPayments = [...routePayments, ...settlementPayments.map(p => enrichPaymentMeta(p, false))];
+  if (!summaryOnly) {
+    finalPayments.sort((a: any, b: any) => new Date(b.createdAt || b.paymentDate || 0).getTime() - new Date(a.createdAt || a.paymentDate || 0).getTime());
+  }
+
+  const todayCollectionsTotal = finalTodayRoutePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const carriedCollectionsTotal = finalCarriedRoutePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const directOfficeCaPayments = routePayments.filter((p: any) => Boolean(p.directToOfficeCa));
+  const directOfficeCaAmount = directOfficeCaPayments.reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
+  const collectionsTotal = todayCollectionsTotal + carriedCollectionsTotal;
 
   const credits: any[] = [];
   const debits: any[] = [];
@@ -239,7 +655,13 @@ const computeSingleDayTransactions = async (
       category: 'ROUTE_COLLECTION',
       entityType: 'COLLECTION',
       amount: collectionsTotal,
-      details: summaryOnly ? '' : `${routePayments.length} Route Collections Received`
+      details: summaryOnly ? '' : `${routePayments.length} Route Collections Received`,
+      todayCollectionsCount: finalTodayRoutePayments.length,
+      todayCollectionsAmount: todayCollectionsTotal,
+      carriedOverFromPrevDayCount: finalCarriedRoutePayments.length,
+      carriedOverFromPrevDayAmount: carriedCollectionsTotal,
+      directOfficeCaCount: directOfficeCaPayments.length,
+      directOfficeCaAmount
     });
   }
 
@@ -256,7 +678,7 @@ const computeSingleDayTransactions = async (
           category: 'DOC_CHARGES',
           entityType: 'DOC_CHARGES',
           amount: d.docCharges,
-          details: summaryOnly ? '' : `Document charge for loan #${d.loanNumber} (${(d.customerId as any)?.name || 'Customer'})`
+          details: summaryOnly ? '' : `Document charge for loan ${formatShortLoanNumber(d.loanNumber)} (${(d.customerId as any)?.name || 'Customer'})`
         });
       }
     });
@@ -297,8 +719,8 @@ const computeSingleDayTransactions = async (
       const name = String(g?.name || '').trim();
       const code = g?.groupCode !== undefined && g?.groupCode !== null ? String(g.groupCode) : '';
       if (!name && !code) return '';
-      if (code && !name.includes(code)) return `${name} (#${code})`;
-      return name || `Group #${code}`;
+      if (code && !name.includes(code)) return `${name} (${code})`;
+      return name || `Group ${code}`;
     };
 
     for (const p of payments) {
@@ -426,7 +848,7 @@ const computeSingleDayTransactions = async (
         category: 'LOAN_DISBURSEMENT',
         entityType: 'LOAN_DISBURSEMENT',
         amount: d.principal,
-        details: summaryOnly ? '' : `Account #${d.loanNumber} Disbursed (${(d.customerId as any)?.name || 'Customer'})`
+        details: summaryOnly ? '' : `Account ${formatShortLoanNumber(d.loanNumber)} Disbursed (${(d.customerId as any)?.name || 'Customer'})`
       });
     });
   }
@@ -456,7 +878,7 @@ const computeSingleDayTransactions = async (
     debits,
     totalCredits,
     totalDebits,
-    payments: summaryOnly ? undefined : payments,
+    payments: summaryOnly ? undefined : finalPayments,
     disbursements: summaryOnly ? undefined : disbursements,
     expenses: summaryOnly ? undefined : expenses.filter(e => !isTakeToCoverEntry(e))
   };
@@ -658,7 +1080,11 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
       ? { [field]: { $gte: afterPrevStart, $lte: endOfPrev } }
       : { [field]: { $lte: endOfPrev } };
 
-  const [txDates, payDates, loanDates, expDates] = await Promise.all([
+  const denomFilter = anchorDateKey
+    ? { date: { $gte: new Date(`${anchorDateKey}T00:00:00.000Z`), $lte: endOfPrev } }
+    : { date: { $lte: endOfPrev } };
+
+  const [txDates, payDates, loanDates, expDates, closedDenomDates] = await Promise.all([
     CashTransaction.find({ branchId, ...dateFilter('transactionDate') }).select('transactionDate').lean(),
     Payment.find({ branchId, isReversed: false, ...dateFilter('paymentDate') }).select('paymentDate').lean(),
     Loan.find({
@@ -667,7 +1093,15 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
       status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
       ...dateFilter('disbursedDate')
     }).select('disbursedDate').lean(),
-    Expense.find({ branchId, status: 'APPROVED', ...dateFilter('expenseDate') }).select('expenseDate').lean()
+    Expense.find({ branchId, status: 'APPROVED', ...dateFilter('expenseDate') }).select('expenseDate').lean(),
+    Denomination.find({
+      branchId,
+      ...denomFilter,
+      $or: [
+        { vaultClosedAt: { $ne: null } },
+        { staffDenominations: { $elemMatch: { sessionNumber: 2, approvalStatus: 'APPROVED' } } }
+      ]
+    }).select('date').lean()
   ]);
 
   const toUtcKey = (dt: any): string | null => {
@@ -687,6 +1121,14 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
   for (const x of payDates) collectKey(x.paymentDate);
   for (const x of loanDates) collectKey(x.disbursedDate);
   for (const x of expDates) collectKey(x.expenseDate);
+  for (const x of closedDenomDates) {
+    const k = toUtcKey((x as any).date);
+    if (k) {
+      if (k <= upToDateKey && (!minKey || k >= minKey)) dateSet.add(k);
+      const nextK = getNextDateKey(k);
+      if (nextK <= upToDateKey && (!minKey || nextK >= minKey)) dateSet.add(nextK);
+    }
+  }
 
   const sortedDates = Array.from(dateSet).sort();
   const snapshotsToPersist: Array<{
@@ -1088,39 +1530,135 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         disbursedDate: { $gte: startOfDay, $lte: endOfDay },
         status: { $in: ['ACTIVE', 'DISBURSED', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] }
       };
-      const [denomDoc, payments, disbursements, rawExpenses] = await Promise.all([
+      const [denomDoc, disbursements, rawExpenses, breakdown, branchDoc] = await Promise.all([
         Denomination.findOne({ ...bQuery, date: { $gte: startOfDay, $lte: endOfDay } }).lean(),
-        Payment.find({ ...bQuery, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
-          .populate('customerId', 'name phone')
-          .populate('groupId', 'name dayOfWeek collectionDay meetingDay groupCode')
-          .populate('collectorId', 'name')
-          .sort({ createdAt: -1 })
-          .lean(),
         Loan.find(exportLoanQuery)
           .populate('customerId', 'name phone aadharNumber')
-          .populate('groupId', 'name dayOfWeek collectionDay meetingDay groupCode')
+          .populate('groupId', 'name dayOfWeek collectionDay meetingDay groupCode staffName')
+          .populate('assignedStaffId', 'name')
           .sort({ createdAt: -1 })
           .lean(),
         Expense.find({ ...bQuery, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: 'APPROVED' })
           .populate('staffId', 'name')
           .sort({ createdAt: -1 })
-          .lean()
+          .lean(),
+        branch._id ? computeStaffAndDayBreakdown(branch._id, startOfDay, endOfDay) : Promise.resolve(null),
+        branch._id
+          ? withTenant('PL', () =>
+              Branch.findById(branch._id)
+                .select('bankBalance currentAccounts caUpdatedAt manualCaUpdatedAt')
+                .lean()
+            )
+          : Promise.resolve(null)
       ]);
       const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
-      return { denomDoc, payments, disbursements, expenses };
+
+      const cas = Array.isArray((branchDoc as any)?.currentAccounts) ? (branchDoc as any).currentAccounts : [];
+      const liveBranchCaBalance =
+        cas.length > 0
+          ? cas.reduce((s: number, c: any) => s + (Number(c.balance) || 0), 0)
+          : Number((branchDoc as any)?.bankBalance || 0);
+
+      let effectiveVaultClosedAt: Date | null = (denomDoc as any)?.vaultClosedAt
+        ? new Date((denomDoc as any).vaultClosedAt)
+        : null;
+      if (
+        !effectiveVaultClosedAt &&
+        (denomDoc as any)?.isTallied &&
+        Number((denomDoc as any)?.totalCounted || 0) > 0 &&
+        Math.abs(Number((denomDoc as any).totalCounted) - ledger.closingBalance) >= 1 &&
+        (denomDoc as any)?.updatedAt
+      ) {
+        effectiveVaultClosedAt = new Date((denomDoc as any).updatedAt);
+      }
+      let postCloseVaultNet = 0;
+      if (effectiveVaultClosedAt && branch._id) {
+        const delta = await computePostCloseVaultDelta(branch._id, dateKey, branch.code, effectiveVaultClosedAt);
+        postCloseVaultNet = delta.postCloseVaultNet;
+      }
+
+      let pendingStaffCaTotal = 0;
+      const savedStaffDenoms = Array.isArray((denomDoc as any)?.staffDenominations) ? (denomDoc as any).staffDenominations : [];
+      const staffHandovers: any[] = [];
+      for (const [staffK, info] of Object.entries(breakdown?.staffTotals || {})) {
+        for (const sNum of [1, 2] as const) {
+          const sessInfo: any = sNum === 2 ? info.session2 : info.session1;
+          const sessExpected = Number(sessInfo?.total ?? (sNum === 1 ? info.total : 0) ?? 0);
+          const sessCa = Number(sessInfo?.caTotal || 0);
+          const savedEntry = savedStaffDenoms.find(
+            (sd: any) =>
+              isSameOrUnambiguousSingleWordStaff(normalizeStaffNameKey(sd.staffName), staffK) &&
+              (Number(sd.sessionNumber || 1) === 2 ? 2 : 1) === sNum
+          );
+          if (sessCa > 0 && savedEntry?.approvalStatus !== 'APPROVED') {
+            pendingStaffCaTotal += sessCa;
+          }
+          const sessClosedAt = sessInfo?.closedAt || (sNum === 1 ? info.s1ClosedAt : info.s2ClosedAt) || savedEntry?.closedAt || null;
+          staffHandovers.push({
+            branchName: branch?.name || '',
+            staffName: info.staffName,
+            sessionNumber: sNum,
+            approvalStatus: savedEntry?.approvalStatus || (sNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING'),
+            expectedTotal: sessExpected,
+            grossTotal: Number(sessInfo?.grossTotal ?? sessExpected),
+            savingsRefundDeduction: Number(sessInfo?.savingsRefundDeduction || 0),
+            carriedForwardTotal: sNum === 1 ? Number(info.carriedForwardTotal || 0) : 0,
+            submittedTotal: Number(savedEntry?.total || 0),
+            caExpected: sessCa,
+            caSubmitted: Number(savedEntry?.caAcc || 0),
+            submittedByName: savedEntry?.submittedByName || '',
+            closedAt: savedEntry?.approvalStatus === 'APPROVED' ? sessClosedAt : null,
+            remarks: savedEntry?.remarks || ''
+          });
+        }
+      }
+
+      const breakdownPaymentsMap = new Map<string, any>();
+      for (const bp of breakdown?.collectionBreakdown?.payments || []) {
+        if (bp.id) breakdownPaymentsMap.set(String(bp.id), bp);
+      }
+
+      return {
+        denomDoc,
+        disbursements,
+        expenses,
+        vaultClosedAt: effectiveVaultClosedAt,
+        vaultClosedByName: (denomDoc as any)?.vaultClosedByName || breakdown?.collectionBreakdown?.vaultClosedByName || '',
+        liveBranchCaBalance,
+        pendingStaffCaTotal,
+        postCloseVaultNet,
+        afterAnyCloseTotal: Number(breakdown?.collectionBreakdown?.afterAnyCloseTotal || 0),
+        staffHandovers,
+        breakdownPaymentsMap
+      };
     });
 
     const systemBalance = ledger.closingBalance;
     const denomDocs = perBranchDetails.map(d => d.denomDoc).filter(Boolean) as any[];
+    const totalPostCloseVaultNet = perBranchDetails.reduce((s, d) => s + (d.postCloseVaultNet || 0), 0);
+    const totalLiveBranchCaBalance = perBranchDetails.reduce((s, d) => s + (d.liveBranchCaBalance || 0), 0);
+    const totalPendingStaffCaTotal = perBranchDetails.reduce((s, d) => s + (d.pendingStaffCaTotal || 0), 0);
+    const totalAfterAnyClose = perBranchDetails.reduce((s, d) => s + (d.afterAnyCloseTotal || 0), 0);
+    const closedAtEntry = perBranchDetails.find(d => d.vaultClosedAt);
+
     let denom: any;
     if (denomDocs.length === 0) {
       denom = {
         notes500: 0, notes200: 0, notes100: 0, notes50: 0, notes20: 0, notes10: 0,
-        coins: 0, sbAcc: 0, caAcc: 0, totalPhysicalCash: 0, totalCounted: 0,
-        systemBalance, variance: -systemBalance, isTallied: false
+        coins: 0, sbAcc: 0, caAcc: totalLiveBranchCaBalance, totalPhysicalCash: 0, totalCounted: totalLiveBranchCaBalance,
+        systemBalance: systemBalance - totalPostCloseVaultNet,
+        variance: totalLiveBranchCaBalance - (systemBalance - totalPostCloseVaultNet),
+        isTallied: Math.abs(totalLiveBranchCaBalance - (systemBalance - totalPostCloseVaultNet)) < 1,
+        vaultClosedAt: null,
+        vaultClosedByName: '',
+        liveBranchCaBalance: totalLiveBranchCaBalance,
+        pendingStaffCaTotal: totalPendingStaffCaTotal,
+        postCloseVaultNet: totalPostCloseVaultNet,
+        afterAnyCloseTotal: totalAfterAnyClose
       };
     } else {
       const sumNum = (f: string) => denomDocs.reduce((s, d) => s + (Number(d[f]) || 0), 0);
+      const effectiveSysBal = systemBalance - totalPostCloseVaultNet;
       const totalCounted = sumNum('totalCounted');
       denom = {
         notes500: sumNum('notes500'),
@@ -1134,13 +1672,38 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         caAcc: sumNum('caAcc'),
         totalPhysicalCash: sumNum('totalPhysicalCash'),
         totalCounted,
-        systemBalance,
-        variance: totalCounted - systemBalance,
-        isTallied: Math.abs(totalCounted - systemBalance) < 1
+        systemBalance: effectiveSysBal,
+        variance: totalCounted - effectiveSysBal,
+        isTallied: Math.abs(totalCounted - effectiveSysBal) < 1,
+        vaultClosedAt: closedAtEntry?.vaultClosedAt || null,
+        vaultClosedByName: closedAtEntry?.vaultClosedByName || '',
+        liveBranchCaBalance: totalLiveBranchCaBalance,
+        pendingStaffCaTotal: totalPendingStaffCaTotal,
+        postCloseVaultNet: totalPostCloseVaultNet,
+        afterAnyCloseTotal: totalAfterAnyClose
       };
     }
 
-    const payments = perBranchDetails.flatMap(d => d.payments);
+    const mergedBreakdownMap = new Map<string, any>();
+    for (const d of perBranchDetails) {
+      for (const [k, v] of d.breakdownPaymentsMap.entries()) {
+        mergedBreakdownMap.set(k, v);
+      }
+    }
+    const payments = (ledger.payments || []).map((p: any) => {
+      const bp = p?._id ? mergedBreakdownMap.get(String(p._id)) : undefined;
+      return bp
+        ? {
+            ...p,
+            sessionNumber: bp.sessionNumber,
+            sessionTag: bp.sessionTag,
+            afterStaffClose: bp.afterStaffClose,
+            afterVaultClose: bp.afterVaultClose,
+            isAfterAnyClose: bp.isAfterAnyClose
+          }
+        : p;
+    });
+    const staffHandovers = perBranchDetails.flatMap(d => d.staffHandovers || []);
     const disbursements = perBranchDetails.flatMap(d => d.disbursements);
     const expenses = perBranchDetails.flatMap(d => d.expenses);
 
@@ -1182,6 +1745,7 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         isTallied
       },
       denomination: denom,
+      staffHandovers,
       payments,
       disbursements,
       expenses,
@@ -1197,17 +1761,6 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
     res.status(500).json({ success: false, message: error.message });
   }
 });
-
-// Helper to compute exact collected totals per collection staff for a specific branch + IST date
-const normalizeStaffNameKey = (name?: string) =>
-  String(name || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ');
-
-const classifyDenomPayMethod = (method?: string): 'CASH' | 'CA' | 'UPI' => {
-  const m = String(method || 'CASH').toUpperCase();
-  if (m === 'CASH') return 'CASH';
-  if (m === 'BANK_TRANSFER' || m === 'CA' || m === 'BANK') return 'CA';
-  return 'UPI';
-};
 
 async function computePostCloseVaultDelta(
   branchId: any,
@@ -1241,6 +1794,9 @@ interface DenomPaymentEntry {
   staffName: string;
   staffKey: string;
   paymentMethod: string;
+  directToOfficeCa?: boolean;
+  referenceNo?: string;
+  currentAccountId?: string | null;
   amount: number;
   paymentDate: Date;
   recordedAt: Date;
@@ -1250,12 +1806,14 @@ interface DenomPaymentEntry {
   staffClosedAt: Date | null;
   vaultClosedAt: Date | null;
   sessionNumber: 1 | 2;
-  sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE';
+  sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' | 'CARRIED_IN';
 }
 
 export interface StaffSessionBreakdown {
   sessionNumber: 1 | 2;
   unlocked: boolean;
+  grossTotal: number;
+  savingsRefundDeduction: number;
   total: number;
   todayCollectedTotal: number;
   carriedForwardTotal: number;
@@ -1277,39 +1835,10 @@ function parseStrictSessionNumber(rawVal: any): 1 | 2 {
   return num;
 }
 
-function lookupUnambiguousStaffEntry<V>(
-  entries: Iterable<[string, V]>,
-  rawOrNormKey: string,
-  exactGet?: (key: string) => V | undefined
-): V | undefined {
-  const key = rawOrNormKey;
-  if (!key) return undefined;
-  if (exactGet) {
-    const exact = exactGet(key);
-    if (exact !== undefined) return exact;
-  }
-  const first = key.split(' ')[0];
-  const matches: Array<[string, V]> = [];
-  for (const [k, v] of entries) {
-    if (k === key) return v;
-    if (first && k.split(' ')[0] === first && (!k.includes(' ') || !key.includes(' '))) {
-      matches.push([k, v]);
-    }
-  }
-  return matches.length === 1 ? matches[0][1] : undefined;
-}
-
-function isSameOrUnambiguousSingleWordStaff(keyA: string, keyB: string): boolean {
-  if (!keyA || !keyB) return false;
-  if (keyA === keyB) return true;
-  if (!keyA.includes(' ') || !keyB.includes(' ')) {
-    return keyA.split(' ')[0] === keyB.split(' ')[0];
-  }
-  return false;
-}
-
 export interface StaffDaySummary {
   staffName: string;
+  grossTotal: number;
+  savingsRefundDeduction: number;
   total: number;
   todayCollectedTotal: number;
   carriedForwardTotal: number;
@@ -1453,17 +1982,17 @@ async function computeStaffAndDayBreakdown(
   const vaultClosedAtRaw = (todayDenomDoc as any)?.vaultClosedAt ? new Date((todayDenomDoc as any).vaultClosedAt) : null;
   const vaultClosedByName = String((todayDenomDoc as any)?.vaultClosedByName || '');
 
-  const [dayPayments, dayLedgerInsts, prevDayPayments] = await Promise.all([
+  const [dayPayments, dayLedgerInsts, prevDayPayments, sameDaySettlementTxs] = await Promise.all([
     Payment.find({
       ...(branchId ? { branchId } : {}),
       paymentDate: { $gte: startOfDay, $lte: endOfDay },
       isReversed: false
     })
-      .select('amount receiptNumber paymentMethod loanId groupId customerId collectorId createdAt paymentDate')
+      .select('amount receiptNumber paymentMethod remarks currentAccountId directToOfficeCa referenceNo loanId groupId customerId collectorId createdAt paymentDate')
       .populate('customerId', 'name phone')
       .populate({
         path: 'loanId',
-        select: 'loanNumber assignedStaffId assignedStaffName customerId',
+        select: 'loanNumber assignedStaffId assignedStaffName customerId savingsReturnedBy',
         populate: { path: 'customerId', select: 'name phone' }
       })
       .populate('groupId', 'name groupCode staffId staffName')
@@ -1478,7 +2007,7 @@ async function computeStaffAndDayBreakdown(
       .select('paidAmount paidDate installmentNumber loanId groupId')
       .populate({
         path: 'loanId',
-        select: 'loanNumber assignedStaffId assignedStaffName customerId',
+        select: 'loanNumber assignedStaffId assignedStaffName customerId savingsReturnedBy',
         populate: { path: 'customerId', select: 'name phone' }
       })
       .populate('groupId', 'name groupCode staffId staffName')
@@ -1489,12 +2018,24 @@ async function computeStaffAndDayBreakdown(
           paymentDate: { $gte: minPrevStart, $lte: maxPrevEnd },
           isReversed: false
         })
-          .select('amount paymentMethod loanId groupId collectorId createdAt paymentDate')
+          .select('amount paymentMethod directToOfficeCa receiptNumber currentAccountId referenceNo loanId groupId collectorId createdAt paymentDate')
           .populate('loanId', 'assignedStaffId assignedStaffName')
-          .populate('groupId', 'staffId staffName')
+          .populate('groupId', 'name staffId staffName')
           .populate('collectorId', '_id name username')
           .lean()
-      : Promise.resolve([])
+      : Promise.resolve([]),
+    CashTransaction.find({
+      ...(branchId ? { branchId } : {}),
+      transactionDate: { $gte: startOfDay, $lte: endOfDay },
+      accountType: 'CASH',
+      relatedEntityType: 'SETTLEMENT',
+      $or: [
+        { type: 'DEBIT', category: /^SAVINGS RETURN REFUND/i },
+        { type: 'CREDIT', category: /^EARLY LOAN SETTLEMENT/i }
+      ]
+    })
+      .select('type amount category relatedEntityId')
+      .lean()
   ]);
 
   const getClosedAtForKey = (map: Map<string, Date>, key: string): Date | undefined =>
@@ -1507,6 +2048,8 @@ async function computeStaffAndDayBreakdown(
       const s2ClosedAt = getClosedAtForKey(todaySession2ClosedAtMap, key) || null;
       result[key] = {
         staffName: displayName,
+        grossTotal: 0,
+        savingsRefundDeduction: 0,
         total: 0,
         todayCollectedTotal: 0,
         carriedForwardTotal: 0,
@@ -1521,6 +2064,8 @@ async function computeStaffAndDayBreakdown(
         session1: {
           sessionNumber: 1,
           unlocked: true,
+          grossTotal: 0,
+          savingsRefundDeduction: 0,
           total: 0,
           todayCollectedTotal: 0,
           carriedForwardTotal: 0,
@@ -1533,6 +2078,8 @@ async function computeStaffAndDayBreakdown(
         session2: {
           sessionNumber: 2,
           unlocked: Boolean(s1ClosedAt),
+          grossTotal: 0,
+          savingsRefundDeduction: 0,
           total: 0,
           todayCollectedTotal: 0,
           carriedForwardTotal: 0,
@@ -1556,6 +2103,7 @@ async function computeStaffAndDayBreakdown(
   const addToSessionTotals = (sess: StaffSessionBreakdown, amt: number, methodKind: 'CASH' | 'CA' | 'UPI', isCarried = false) => {
     if (isCarried) sess.carriedForwardTotal += amt;
     else sess.todayCollectedTotal += amt;
+    sess.grossTotal += amt;
     sess.total += amt;
     if (methodKind === 'CASH') sess.cashTotal += amt;
     else {
@@ -1565,7 +2113,38 @@ async function computeStaffAndDayBreakdown(
     }
   };
 
+  const sessionCaPayments: Record<string, Array<{
+    _id: any;
+    amount: number;
+    receiptNumber: string;
+    currentAccountId: any;
+    referenceNo: string;
+    paymentDate: Date;
+    groupName: string;
+    isRolledIn: boolean;
+  }>> = {};
+  const pushSessionCaPayment = (staffKey: string, sessNum: 1 | 2, payObj: any, isRolledIn: boolean) => {
+    const sk = `${staffKey}::${sessNum}`;
+    if (!sessionCaPayments[sk]) sessionCaPayments[sk] = [];
+    sessionCaPayments[sk].push({
+      _id: payObj._id,
+      amount: Number(payObj.amount || 0),
+      receiptNumber: String(payObj.receiptNumber || ''),
+      currentAccountId: payObj.currentAccountId || null,
+      referenceNo: String(payObj.referenceNo || ''),
+      paymentDate: payObj.paymentDate ? new Date(payObj.paymentDate) : new Date(payObj.createdAt || startOfDay),
+      groupName: String(payObj.groupId?.name || 'LOAN').trim(),
+      isRolledIn
+    });
+  };
+
+  const dayDateKey = startOfDay.toISOString().split('T')[0];
+  const rolloverCarriedRaw = branchId ? await getRolledInPaymentsForDate(branchId, dayDateKey, false) : [];
+  const rolledInIdSet = new Set(rolloverCarriedRaw.map((cp: any) => String(cp._id)));
+
+  const countedPrevIds = new Set<string>();
   for (const pp of prevDayPayments as any[]) {
+    if (pp.directToOfficeCa) continue;
     const key = resolveStaffKey(pp.loanId, pp.groupId, pp.collectorId);
     if (!key) continue;
     const prevInfo = getPrevInfoForKey(key);
@@ -1574,21 +2153,91 @@ async function computeStaffAndDayBreakdown(
     if (payDateMs < prevInfo.start.getTime() || payDateMs > prevInfo.end.getTime()) continue;
     const recordedMs = new Date(pp.createdAt || pp.paymentDate).getTime();
     if (recordedMs > prevInfo.closedAt.getTime()) {
+      countedPrevIds.add(String(pp._id));
       const rawName = String(pp.loanId?.assignedStaffName || pp.groupId?.staffName || pp.collectorId?.name || key).trim();
       const entry = ensureStaffEntry(key, rawName);
       const amt = Number(pp.amount || 0);
       const methodKind = classifyDenomPayMethod(pp.paymentMethod);
       entry.carriedForwardTotal += amt;
+      entry.grossTotal += amt;
       entry.total += amt;
       if (methodKind === 'CASH') entry.cashTotal += amt;
       else {
         entry.digitalTotal += amt;
-        if (methodKind === 'CA') entry.caTotal += amt;
-        else entry.upiTotal += amt;
+        if (methodKind === 'CA') {
+          entry.caTotal += amt;
+          pushSessionCaPayment(key, 1, pp, rolledInIdSet.has(String(pp._id)));
+        } else entry.upiTotal += amt;
       }
       addToSessionTotals(entry.session1, amt, methodKind, true);
     }
   }
+
+  const carriedInEntries: any[] = [];
+  for (const cp of rolloverCarriedRaw) {
+    const key = resolveStaffKey(cp.loanId, cp.groupId, cp.collectorId) || 'BRANCH_STAFF';
+    const rawName = String(cp.loanId?.assignedStaffName || cp.groupId?.staffName || cp.collectorId?.name || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
+    const amt = Number(cp.amount || 0);
+    const methodKind = classifyDenomPayMethod(cp.paymentMethod);
+    const custObj = cp.customerId && typeof cp.customerId === 'object' ? cp.customerId : cp.loanId?.customerId;
+    carriedInEntries.push({
+      id: String(cp._id),
+      receiptNumber: cp.receiptNumber || '',
+      loanId: String(cp.loanId?._id || cp.loanId || ''),
+      loanNumber: cp.loanId?.loanNumber || '',
+      customerName: custObj?.name || 'Customer',
+      customerPhone: custObj?.phone || '',
+      groupName: cp.groupId?.name || 'Unknown Group',
+      staffName: rawName,
+      staffKey: key,
+      paymentMethod: String(cp.paymentMethod || 'CASH').toUpperCase(),
+      directToOfficeCa: Boolean(cp.directToOfficeCa),
+      referenceNo: cp.referenceNo || '',
+      currentAccountId: cp.currentAccountId ? String(cp.currentAccountId) : null,
+      amount: amt,
+      paymentDate: cp.paymentDate || cp.createdAt,
+      recordedAt: new Date(cp.createdAt || cp.paymentDate),
+      afterStaffClose: false,
+      afterVaultClose: false,
+      isAfterAnyClose: false,
+      isCarriedIn: true,
+      carriedFromDate: cp.carriedFromDate || getPreviousDateKey(dayDateKey),
+      carryoverReason: cp.carryoverReason || null,
+      staffClosedAt: null,
+      vaultClosedAt: null,
+      sessionNumber: 1 as const,
+      sessionTag: 'CARRIED_IN' as const
+    });
+    if (key !== 'BRANCH_STAFF' && !cp.directToOfficeCa && !countedPrevIds.has(String(cp._id))) {
+      countedPrevIds.add(String(cp._id));
+      const entry = ensureStaffEntry(key, rawName);
+      entry.carriedForwardTotal += amt;
+      entry.grossTotal += amt;
+      entry.total += amt;
+      if (methodKind === 'CASH') entry.cashTotal += amt;
+      else {
+        entry.digitalTotal += amt;
+        if (methodKind === 'CA') {
+          entry.caTotal += amt;
+          pushSessionCaPayment(key, 1, cp, true);
+        } else entry.upiTotal += amt;
+      }
+      addToSessionTotals(entry.session1, amt, methodKind, true);
+    }
+  }
+
+  const settlementCreditPayIds = new Set<string>();
+  const sameDayRefundByLoan = new Map<string, number>();
+  for (const stx of (sameDaySettlementTxs as any[])) {
+    const eid = stx?.relatedEntityId ? String(stx.relatedEntityId) : '';
+    if (!eid) continue;
+    if (stx.type === 'CREDIT') {
+      settlementCreditPayIds.add(eid);
+    } else if (stx.type === 'DEBIT' && /^SAVINGS RETURN REFUND/i.test(String(stx.category || ''))) {
+      sameDayRefundByLoan.set(eid, (sameDayRefundByLoan.get(eid) || 0) + (Number(stx.amount) || 0));
+    }
+  }
+  const cashSettlementSessionByLoan = new Map<string, { staffKey: string; sessionNumber: 1 | 2 }>();
 
   const coveredLoanIds = new Set<string>();
   const breakdownPayments: DenomPaymentEntry[] = [];
@@ -1604,26 +2253,30 @@ async function computeStaffAndDayBreakdown(
     const key = resolveStaffKey(p.loanId, p.groupId, p.collectorId) || 'BRANCH_STAFF';
     const rawName = String(p.loanId?.assignedStaffName || p.groupId?.staffName || p.collectorId?.name || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
     const amt = Number(p.amount || 0);
-    const s1ClosedAt = key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession1ClosedAtMap, key) : undefined;
-    const s2ClosedAt = key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession2ClosedAtMap, key) : undefined;
+    const isDirectCa = Boolean(p.directToOfficeCa);
+    const s1ClosedAt = !isDirectCa && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession1ClosedAtMap, key) : undefined;
+    const s2ClosedAt = !isDirectCa && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession2ClosedAtMap, key) : undefined;
     const latestStaffClosedAt = s2ClosedAt || s1ClosedAt || undefined;
     const recordedAtDt = new Date(p.createdAt || p.paymentDate);
     const recordedMs = recordedAtDt.getTime();
     const methodKind = classifyDenomPayMethod(p.paymentMethod);
 
+    const afterVaultClose = Boolean(vaultClosedAtRaw && recordedMs > vaultClosedAtRaw.getTime());
+
     let sessionNumber: 1 | 2 = 1;
-    let sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' = 'SESSION_1';
-    if (s1ClosedAt && recordedMs > s1ClosedAt.getTime()) {
+    let sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' = isDirectCa ? 'DIRECT_OFFICE_CA' : 'SESSION_1';
+    if (!isDirectCa && s1ClosedAt && recordedMs > s1ClosedAt.getTime()) {
       sessionNumber = 2;
-      if (s2ClosedAt && recordedMs > s2ClosedAt.getTime()) {
+      if ((s2ClosedAt && recordedMs > s2ClosedAt.getTime()) || afterVaultClose) {
         sessionTag = 'POST_CLOSE';
       } else {
         sessionTag = 'SESSION_2';
       }
+    } else if (!isDirectCa && afterVaultClose) {
+      sessionTag = 'POST_CLOSE';
     }
 
-    const afterStaffClose = Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
-    const afterVaultClose = Boolean(vaultClosedAtRaw && recordedMs > vaultClosedAtRaw.getTime());
+    const afterStaffClose = !isDirectCa && Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
     const isAfterAnyClose = afterStaffClose || afterVaultClose;
 
     const custObj = p.customerId && typeof p.customerId === 'object' ? p.customerId : p.loanId?.customerId;
@@ -1638,6 +2291,9 @@ async function computeStaffAndDayBreakdown(
       staffName: rawName,
       staffKey: key,
       paymentMethod: String(p.paymentMethod || 'CASH').toUpperCase(),
+      directToOfficeCa: isDirectCa,
+      referenceNo: p.referenceNo || '',
+      currentAccountId: p.currentAccountId ? String(p.currentAccountId) : null,
       amount: amt,
       paymentDate: p.paymentDate || p.createdAt,
       recordedAt: recordedAtDt,
@@ -1656,26 +2312,51 @@ async function computeStaffAndDayBreakdown(
     if (isAfterAnyClose) afterAnyCloseTotal += amt;
     else beforeCloseTotal += amt;
 
-    if (key === 'BRANCH_STAFF') continue;
+    if (isDirectCa || key === 'BRANCH_STAFF') continue;
     const entry = ensureStaffEntry(key, rawName);
 
     if (sessionTag === 'SESSION_1') {
       addToSessionTotals(entry.session1, amt, methodKind, false);
       entry.todayCollectedTotal += amt;
+      entry.grossTotal += amt;
       entry.total += amt;
       if (methodKind === 'CASH') entry.cashTotal += amt;
       else {
         entry.digitalTotal += amt;
-        if (methodKind === 'CA') entry.caTotal += amt;
-        else entry.upiTotal += amt;
+        if (methodKind === 'CA') {
+          entry.caTotal += amt;
+          pushSessionCaPayment(key, 1, p, false);
+        } else entry.upiTotal += amt;
       }
     } else if (sessionTag === 'SESSION_2') {
       addToSessionTotals(entry.session2, amt, methodKind, false);
+      if (methodKind === 'CA') {
+        pushSessionCaPayment(key, 2, p, false);
+      }
       if (!s2ClosedAt) {
         entry.postCloseNextDayTotal += amt;
       }
     } else {
       entry.postCloseNextDayTotal += amt;
+    }
+
+    if (
+      lid &&
+      methodKind === 'CASH' &&
+      (sessionTag === 'SESSION_1' || sessionTag === 'SESSION_2') &&
+      !(p.loanId as any)?.savingsReturnedBy &&
+      !/Held for later return/i.test(String(p.remarks || ''))
+    ) {
+      const isExplicitSettle =
+        settlementCreditPayIds.has(String(p._id)) ||
+        String(p.paymentMethod || '').toUpperCase() === 'SETTLEMENT' ||
+        String(p.receiptNumber || '').toUpperCase().startsWith('SETTLE') ||
+        /^Early Settlement/i.test(String(p.remarks || ''));
+      const prevMatch = cashSettlementSessionByLoan.get(lid);
+      // Match both pre-close settlements and normal full-cycle closure collections; prefer explicit settlement or S2/latest closure payment
+      if (!prevMatch || isExplicitSettle || sessionNumber >= prevMatch.sessionNumber) {
+        cashSettlementSessionByLoan.set(lid, { staffKey: key, sessionNumber });
+      }
     }
   }
 
@@ -1734,6 +2415,7 @@ async function computeStaffAndDayBreakdown(
     if (sessionTag === 'SESSION_1') {
       addToSessionTotals(entry.session1, amt, 'CASH', false);
       entry.todayCollectedTotal += amt;
+      entry.grossTotal += amt;
       entry.total += amt;
       entry.cashTotal += amt;
     } else if (sessionTag === 'SESSION_2') {
@@ -1744,10 +2426,29 @@ async function computeStaffAndDayBreakdown(
     }
   }
 
+  for (const [loanIdStr, refundAmt] of sameDayRefundByLoan.entries()) {
+    const target = cashSettlementSessionByLoan.get(loanIdStr);
+    if (!target || !(refundAmt > 0)) continue;
+    const entry = result[target.staffKey];
+    if (!entry) continue;
+    const sessObj = target.sessionNumber === 2 ? entry.session2 : entry.session1;
+    const ded = Math.min(Math.max(0, sessObj.cashTotal), refundAmt);
+    if (ded <= 0) continue;
+    sessObj.savingsRefundDeduction += ded;
+    sessObj.cashTotal -= ded;
+    sessObj.total -= ded;
+    if (target.sessionNumber === 1) {
+      entry.savingsRefundDeduction += ded;
+      entry.cashTotal = Math.max(0, entry.cashTotal - ded);
+      entry.total = Math.max(0, entry.total - ded);
+    }
+  }
+
   breakdownPayments.sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
 
   return {
     staffTotals: result,
+    sessionCaPayments,
     collectionBreakdown: {
       vaultClosedAt: vaultClosedAtRaw,
       vaultClosedByName,
@@ -1756,6 +2457,8 @@ async function computeStaffAndDayBreakdown(
       afterAnyCloseTotal,
       afterStaffCloseTotal,
       afterVaultCloseTotal,
+      carriedInTotal: carriedInEntries.reduce((s, e) => s + Number(e.amount || 0), 0),
+      carriedInPayments: carriedInEntries,
       payments: breakdownPayments
     }
   };
@@ -1868,7 +2571,7 @@ router.get('/denominations', async (req: Request, res: Response) => {
           caAutoSynced = liveBranchCaBalance !== 0;
         } else if (!docVaultClosedAt) {
           if (
-            (caUpdatedAt && (!docUpdatedAt || caUpdatedAt.getTime() > docUpdatedAt.getTime())) ||
+            (caUpdatedAt && (!docUpdatedAt || caUpdatedAt.getTime() >= docUpdatedAt.getTime()) && effectiveCaAcc !== liveBranchCaBalance) ||
             (effectiveCaAcc === 0 && liveBranchCaBalance > 0)
           ) {
             effectiveCaAcc = liveBranchCaBalance;
@@ -1896,6 +2599,26 @@ router.get('/denominations', async (req: Request, res: Response) => {
         patchedDoc.postCloseVaultNet = postCloseVaultNet;
       }
 
+      let pendingStaffCaTotal = 0;
+      let approvedStaffCaTotal = 0;
+      const savedStaffDenoms = Array.isArray((doc as any)?.staffDenominations) ? (doc as any).staffDenominations : [];
+      for (const [staffK, info] of Object.entries(breakdown.staffTotals || {})) {
+        for (const sNum of [1, 2] as const) {
+          const sessCa = Number((sNum === 2 ? info.session2?.caTotal : info.session1?.caTotal) || 0);
+          if (sessCa <= 0) continue;
+          const savedEntry = savedStaffDenoms.find(
+            (sd: any) =>
+              isSameOrUnambiguousSingleWordStaff(normalizeStaffNameKey(sd.staffName), staffK) &&
+              (Number(sd.sessionNumber || 1) === 2 ? 2 : 1) === sNum
+          );
+          if (savedEntry?.approvalStatus === 'APPROVED') {
+            approvedStaffCaTotal += sessCa;
+          } else {
+            pendingStaffCaTotal += sessCa;
+          }
+        }
+      }
+
       return {
         branch,
         closingBalance: vaultExpectedBalance,
@@ -1904,6 +2627,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
         postCloseVaultCredits,
         postCloseVaultDebits,
         liveBranchCaBalance,
+        pendingStaffCaTotal,
+        approvedStaffCaTotal,
         caAutoSynced,
         effectiveCaAcc,
         doc: patchedDoc,
@@ -1921,6 +2646,12 @@ router.get('/denominations', async (req: Request, res: Response) => {
       : rawPayments;
     visiblePayments.sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
 
+    const rawCarriedInPayments = perBranch.flatMap(r => (r.collectionBreakdown as any)?.carriedInPayments || []);
+    const visibleCarriedIn = isCollectionStaffUser
+      ? rawCarriedInPayments.filter((p: any) => isSameOrUnambiguousSingleWordStaff(p.staffKey, userNormName))
+      : rawCarriedInPayments;
+    visibleCarriedIn.sort((a: any, b: any) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
+
     const mergedBreakdown = {
       vaultClosedAt: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedAt || null) : null,
       vaultClosedByName: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedByName || '') : '',
@@ -1929,6 +2660,10 @@ router.get('/denominations', async (req: Request, res: Response) => {
       afterAnyCloseTotal: visiblePayments.filter(p => p.isAfterAnyClose).reduce((s, p) => s + p.amount, 0),
       afterStaffCloseTotal: visiblePayments.filter(p => p.afterStaffClose).reduce((s, p) => s + p.amount, 0),
       afterVaultCloseTotal: visiblePayments.filter(p => p.afterVaultClose).reduce((s, p) => s + p.amount, 0),
+      carriedInTotal: visibleCarriedIn.reduce((s: number, p: any) => s + p.amount, 0),
+      carriedInPayments: visibleCarriedIn,
+      directOfficeCaTotal: visiblePayments.filter(p => Boolean(p.directToOfficeCa)).reduce((s, p) => s + p.amount, 0),
+      directOfficeCaCount: visiblePayments.filter(p => Boolean(p.directToOfficeCa)).length,
       payments: visiblePayments
     };
 
@@ -1938,11 +2673,15 @@ router.get('/denominations', async (req: Request, res: Response) => {
     const postCloseVaultCredits = perBranch.reduce((s, r) => s + (r.postCloseVaultCredits || 0), 0);
     const postCloseVaultDebits = perBranch.reduce((s, r) => s + (r.postCloseVaultDebits || 0), 0);
     const liveBranchCaBalance = perBranch.reduce((s, r) => s + (r.liveBranchCaBalance || 0), 0);
+    const pendingStaffCaTotal = perBranch.reduce((s, r) => s + (r.pendingStaffCaTotal || 0), 0);
+    const approvedStaffCaTotal = perBranch.reduce((s, r) => s + (r.approvedStaffCaTotal || 0), 0);
     const caAutoSynced = perBranch.some(r => r.caAutoSynced);
 
     const mergeSess = (a: StaffSessionBreakdown, b: StaffSessionBreakdown): StaffSessionBreakdown => ({
       sessionNumber: a.sessionNumber,
       unlocked: a.unlocked || b.unlocked,
+      grossTotal: (a.grossTotal || 0) + (b.grossTotal || 0),
+      savingsRefundDeduction: (a.savingsRefundDeduction || 0) + (b.savingsRefundDeduction || 0),
       total: a.total + b.total,
       todayCollectedTotal: a.todayCollectedTotal + b.todayCollectedTotal,
       carriedForwardTotal: a.carriedForwardTotal + b.carriedForwardTotal,
@@ -1963,6 +2702,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
             session2: { ...v.session2 }
           };
         } else {
+          mergedStaffExpected[k].grossTotal = (mergedStaffExpected[k].grossTotal || 0) + (v.grossTotal || 0);
+          mergedStaffExpected[k].savingsRefundDeduction = (mergedStaffExpected[k].savingsRefundDeduction || 0) + (v.savingsRefundDeduction || 0);
           mergedStaffExpected[k].total += v.total;
           mergedStaffExpected[k].todayCollectedTotal += v.todayCollectedTotal;
           mergedStaffExpected[k].carriedForwardTotal += v.carriedForwardTotal;
@@ -2005,6 +2746,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
         postCloseVaultCredits,
         postCloseVaultDebits,
         liveBranchCaBalance,
+        pendingStaffCaTotal,
+        approvedStaffCaTotal,
         caAutoSynced,
         staffExpectedCollections: mergedStaffExpected,
         collectionBreakdown: mergedBreakdown,
@@ -2051,6 +2794,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
       postCloseVaultCredits,
       postCloseVaultDebits,
       liveBranchCaBalance,
+      pendingStaffCaTotal,
+      approvedStaffCaTotal,
       caAutoSynced,
       staffExpectedCollections: mergedStaffExpected,
       collectionBreakdown: mergedBreakdown,
@@ -2196,7 +2941,12 @@ router.post('/denominations', async (req: Request, res: Response) => {
           postCloseVaultNet = delta.postCloseVaultNet;
           systemBalance = fullClosingBalance - postCloseVaultNet;
         }
-      } else if (!staffOnly && !isCollectionStaffUser && totalCounted > 0 && (Math.abs(totalCounted - fullClosingBalance) < 1 || req.body.recloseVault === true)) {
+      } else if (
+        !staffOnly &&
+        !isCollectionStaffUser &&
+        totalCounted > 0 &&
+        (Math.abs(totalCounted - fullClosingBalance) < 1 || req.body.recloseVault === true || req.body.certifyVault === true)
+      ) {
         nextVaultClosedAt = new Date();
       }
 
@@ -2293,7 +3043,10 @@ router.post('/denominations', async (req: Request, res: Response) => {
         const expectedEntryObj = resolveExpectedEntry(incoming.staffName);
         const expectedSessObj = sessNum === 2 ? expectedEntryObj?.session2 : expectedEntryObj?.session1;
         const expectedTotal = Number(expectedSessObj?.total ?? (sessNum === 1 ? expectedEntryObj?.total : 0) ?? 0);
+        const expectedCaTotal = Number(expectedSessObj?.caTotal ?? (sessNum === 1 ? expectedEntryObj?.caTotal : 0) ?? 0);
+        const enteredCaAcc = Number(incoming.caAcc || 0);
 
+        // Enforce strict match with collected amount (and CA Acc) for collection staff, and for any non-zero manager entry
         if (isCollectionStaffUser || entryTotal > 0) {
           if (Math.abs(entryTotal - expectedTotal) >= 1) {
             const diff = entryTotal - expectedTotal;
@@ -2303,8 +3056,16 @@ router.post('/denominations', async (req: Request, res: Response) => {
             err.statusCode = 400;
             throw err;
           }
+          if (Math.abs(enteredCaAcc - expectedCaTotal) >= 1) {
+            const err: any = new Error(
+              `Session #${sessNum} CA Acc for ${incoming.staffName} (₹${enteredCaAcc.toLocaleString('en-IN')}) must match collected CA amount (₹${expectedCaTotal.toLocaleString('en-IN')}).`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
         }
 
+        const incomingRemarks = typeof incoming.remarks === 'string' ? incoming.remarks.trim() : (existingEntry?.remarks || '');
         const mergedEntry: any = {
           staffName: incoming.staffName,
           sessionNumber: sessNum,
@@ -2319,49 +3080,58 @@ router.post('/denominations', async (req: Request, res: Response) => {
           caAcc: Number(incoming.caAcc || 0),
           total: entryTotal,
           expectedCollectionTotal: expectedTotal,
-          carriedForwardFromPrevDay: sessNum === 1 ? Number(expectedEntryObj?.carriedForwardTotal || 0) : 0
+          carriedForwardFromPrevDay: sessNum === 1 ? Number(expectedEntryObj?.carriedForwardTotal || 0) : 0,
+          remarks: incomingRemarks
         };
+
+        const numsOrRemarksChanged =
+          !existingEntry ||
+          Number(existingEntry.total || 0) !== entryTotal ||
+          Number(existingEntry.notes500 || 0) !== mergedEntry.notes500 ||
+          Number(existingEntry.notes200 || 0) !== mergedEntry.notes200 ||
+          Number(existingEntry.notes100 || 0) !== mergedEntry.notes100 ||
+          Number(existingEntry.notes50 || 0) !== mergedEntry.notes50 ||
+          Number(existingEntry.notes20 || 0) !== mergedEntry.notes20 ||
+          Number(existingEntry.notes10 || 0) !== mergedEntry.notes10 ||
+          Number(existingEntry.coins || 0) !== mergedEntry.coins ||
+          Number(existingEntry.sbAcc || 0) !== mergedEntry.sbAcc ||
+          Number(existingEntry.caAcc || 0) !== mergedEntry.caAcc ||
+          String(existingEntry.remarks || '').trim() !== incomingRemarks;
+
+        const submitterName = String(req.user?.name || req.user?.username || (isCollectionStaffUser ? 'Staff' : 'Manager')).trim();
 
         if (isCollectionStaffUser) {
           mergedEntry.approvalStatus = 'PENDING';
           mergedEntry.closedAt = undefined;
           mergedEntry.submittedById = req.user?.id;
+          mergedEntry.submittedByName = submitterName;
           mergedEntry.submittedAt = new Date();
           mergedEntry.approvedById = undefined;
           mergedEntry.approvedByName = '';
           mergedEntry.approvedAt = undefined;
           mergedEntry.rejectionReason = '';
+        } else if (!numsOrRemarksChanged && existingEntry) {
+          mergedEntry.approvalStatus = existingEntry.approvalStatus || 'PENDING';
+          mergedEntry.closedAt = existingEntry.closedAt;
+          mergedEntry.submittedById = existingEntry.submittedById;
+          mergedEntry.submittedByName = existingEntry.submittedByName || '';
+          mergedEntry.submittedAt = existingEntry.submittedAt;
+          mergedEntry.approvedById = existingEntry.approvedById;
+          mergedEntry.approvedByName = existingEntry.approvedByName || '';
+          mergedEntry.approvedAt = existingEntry.approvedAt;
+          mergedEntry.rejectionReason = existingEntry.rejectionReason || '';
         } else {
-          const numsChanged =
-            !existingEntry ||
-            Number(existingEntry.total || 0) !== entryTotal ||
-            Number(existingEntry.notes500 || 0) !== mergedEntry.notes500 ||
-            Number(existingEntry.notes200 || 0) !== mergedEntry.notes200 ||
-            Number(existingEntry.notes100 || 0) !== mergedEntry.notes100 ||
-            Number(existingEntry.notes50 || 0) !== mergedEntry.notes50 ||
-            Number(existingEntry.notes20 || 0) !== mergedEntry.notes20 ||
-            Number(existingEntry.notes10 || 0) !== mergedEntry.notes10 ||
-            Number(existingEntry.coins || 0) !== mergedEntry.coins ||
-            Number(existingEntry.sbAcc || 0) !== mergedEntry.sbAcc ||
-            Number(existingEntry.caAcc || 0) !== mergedEntry.caAcc;
-
-          if ((existingEntry?.approvalStatus === 'PENDING' || existingEntry?.approvalStatus === 'REJECTED') && !numsChanged) {
-            mergedEntry.approvalStatus = existingEntry.approvalStatus;
-            mergedEntry.closedAt = existingEntry.closedAt;
-            mergedEntry.submittedById = existingEntry.submittedById;
-            mergedEntry.submittedAt = existingEntry.submittedAt;
-            mergedEntry.rejectionReason = existingEntry.rejectionReason || '';
-          } else if (entryTotal > 0 || existingEntry?.approvalStatus === 'APPROVED' || (incoming.explicitSubmit && expectedTotal === 0)) {
-            mergedEntry.approvalStatus = 'APPROVED';
-            mergedEntry.closedAt = existingEntry?.closedAt || new Date();
-            mergedEntry.approvedById = req.user?.id;
-            mergedEntry.approvedByName = req.user?.name || 'Manager';
-            mergedEntry.approvedAt = new Date();
-            mergedEntry.rejectionReason = '';
-          } else {
-            mergedEntry.approvalStatus = existingEntry?.approvalStatus || 'PENDING';
-            mergedEntry.closedAt = existingEntry?.closedAt;
-          }
+          // Even when a Manager or Admin submits/saves a staff handover (e.g. CA receipt),
+          // keep it PENDING so an explicit Approve step is still required.
+          mergedEntry.approvalStatus = 'PENDING';
+          mergedEntry.closedAt = undefined;
+          mergedEntry.submittedById = req.user?.id;
+          mergedEntry.submittedByName = submitterName;
+          mergedEntry.submittedAt = new Date();
+          mergedEntry.approvedById = undefined;
+          mergedEntry.approvedByName = '';
+          mergedEntry.approvedAt = undefined;
+          mergedEntry.rejectionReason = '';
         }
 
         staffMap.set(mapKey, mergedEntry);
@@ -2405,6 +3175,8 @@ router.post('/denominations', async (req: Request, res: Response) => {
       );
     });
 
+    await invalidateLedgerCache(branchId, startOfDay);
+
     res.json({ success: true, denomination: updated });
   } catch (error: any) {
     res.status(error?.statusCode || 500).json({ success: false, message: error.message });
@@ -2424,6 +3196,17 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       res.status(403).json({ success: false, message: 'Only Branch Manager or Admin can approve or reject staff denominations' });
       return;
     }
+    if (role !== 'MAIN_ADMIN') {
+      const cashbookLevel = getUserPagePermission(req.user, 'cashbook', branchId);
+      const collectionsLevel = getUserPagePermission(req.user, 'collections', branchId);
+      if (!hasMinPermission(cashbookLevel, 'EDIT') && !hasMinPermission(collectionsLevel, 'EDIT')) {
+        res.status(403).json({
+          success: false,
+          message: "Forbidden: Approving or rejecting staff denominations requires EDIT permission on 'cashbook' or 'collections' in this branch"
+        });
+        return;
+      }
+    }
 
     const { date, staffName, action, rejectionReason = '', sessionNumber = 1 } = req.body;
     const sessNum: 1 | 2 = parseStrictSessionNumber(sessionNumber);
@@ -2437,11 +3220,13 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
     const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
 
+    let earliestInvalidateDate: Date = startOfDay;
     const updated = await withTenant(branchId, async () => {
-      const [doc, expectedMap] = await Promise.all([
+      const [doc, breakdown] = await Promise.all([
         Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } }),
-        computeStaffCollectedTotalsForDate(branchId, startOfDay, endOfDay)
+        computeStaffAndDayBreakdown(branchId, startOfDay, endOfDay)
       ]);
+      const expectedMap = breakdown.staffTotals;
       if (!doc) {
         const err: any = new Error('No denomination submission found for this date');
         err.statusCode = 404;
@@ -2461,18 +3246,40 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       }
 
       const entry: any = doc.staffDenominations[idx];
-      const matchedExpected =
-        expectedMap[targetKey] ??
-        lookupUnambiguousStaffEntry(Object.entries(expectedMap), targetKey);
+      let matchedKey = '';
+      let matchedExpected: StaffDaySummary | undefined;
+      if (expectedMap[targetKey]) {
+        matchedKey = targetKey;
+        matchedExpected = expectedMap[targetKey];
+      } else {
+        const resolvedPair = lookupUnambiguousStaffEntry(
+          Object.entries(expectedMap).map(([k, v]) => [k, { key: k, summary: v }] as [string, { key: string; summary: StaffDaySummary }]),
+          targetKey
+        );
+        if (resolvedPair) {
+          matchedKey = resolvedPair.key;
+          matchedExpected = resolvedPair.summary;
+        }
+      }
       const expectedSess = sessNum === 2 ? matchedExpected?.session2 : matchedExpected?.session1;
       const expectedTotal = Number(expectedSess?.total ?? (sessNum === 1 ? matchedExpected?.total : 0) ?? 0);
+      const expectedCaTotal = Number(expectedSess?.caTotal ?? (sessNum === 1 ? matchedExpected?.caTotal : 0) ?? 0);
 
-      if (action === 'APPROVE' && Math.abs(Number(entry.total || 0) - expectedTotal) >= 1) {
-        const err: any = new Error(
-          `Cannot approve: ${entry.staffName} Session #${sessNum} handover total (₹${Number(entry.total || 0).toLocaleString('en-IN')}) does not match collected amount (₹${expectedTotal.toLocaleString('en-IN')}).`
-        );
-        err.statusCode = 400;
-        throw err;
+      if (action === 'APPROVE') {
+        if (Math.abs(Number(entry.total || 0) - expectedTotal) >= 1) {
+          const err: any = new Error(
+            `Cannot approve: ${entry.staffName} Session #${sessNum} handover total (₹${Number(entry.total || 0).toLocaleString('en-IN')}) does not match collected amount (₹${expectedTotal.toLocaleString('en-IN')}).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+        if (Math.abs(Number(entry.caAcc || 0) - expectedCaTotal) >= 1) {
+          const err: any = new Error(
+            `Cannot approve: ${entry.staffName} Session #${sessNum} CA Acc (₹${Number(entry.caAcc || 0).toLocaleString('en-IN')}) does not match collected CA amount (₹${expectedCaTotal.toLocaleString('en-IN')}).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
       }
 
       if (!doc.vaultClosedAt && doc.isTallied && Number(doc.totalCounted || 0) > 0 && doc.updatedAt) {
@@ -2489,10 +3296,277 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       entry.rejectionReason = action === 'REJECT' ? String(rejectionReason || '').trim() : '';
       doc.markModified('staffDenominations');
       await doc.save();
+
+      if (action === 'APPROVE' && matchedKey) {
+        const caPays = breakdown.sessionCaPayments?.[`${matchedKey}::${sessNum}`] || [];
+        let creditedAnyCa = false;
+        for (const cp of caPays) {
+          if (!cp?._id || !(Number(cp.amount) > 0)) continue;
+          const alreadyCredited = await CashTransaction.exists({
+            branchId,
+            relatedEntityType: 'COLLECTION',
+            relatedEntityId: cp._id,
+            accountType: 'BANK'
+          });
+          if (alreadyCredited) continue;
+          const txDate = cp.isRolledIn
+            ? new Date(`${dateKey}T12:00:00.000Z`)
+            : (cp.paymentDate || new Date(`${dateKey}T12:00:00.000Z`));
+          if (txDate < earliestInvalidateDate) {
+            earliestInvalidateDate = txDate;
+          }
+          await recordCashbookEntry({
+            branchId,
+            transactionDate: txDate,
+            type: 'CREDIT',
+            accountType: 'BANK',
+            category: `${cp.groupName || 'LOAN'} COLLECTION RECEIVED`,
+            amount: Number(cp.amount),
+            vNo: cp.receiptNumber || '',
+            relatedEntityType: 'COLLECTION',
+            relatedEntityId: cp._id,
+            description: `Collection receipt ${cp.receiptNumber || ''} (BANK_TRANSFER) — Approved S${sessNum} (${entry.staffName})`,
+            createdById: req.user?.id
+          });
+          await adjustBranchCurrentAccountBalance(branchId, {
+            currentAccountId: cp.currentAccountId,
+            referenceNo: cp.referenceNo,
+            delta: Number(cp.amount),
+            fallbackSingleCa: true
+          });
+          creditedAnyCa = true;
+        }
+        if (creditedAnyCa && !doc.vaultClosedAt) {
+          const freshBranch: any = await withTenant('PP', () =>
+            Branch.findById(branchId).select('bankBalance currentAccounts').lean()
+          );
+          if (freshBranch) {
+            const cas = Array.isArray(freshBranch.currentAccounts) ? freshBranch.currentAccounts : [];
+            const liveCa = cas.length > 0
+              ? cas.reduce((s: number, c: any) => s + (Number(c.balance) || 0), 0)
+              : Number(freshBranch.bankBalance || 0);
+            doc.caAcc = liveCa;
+            doc.totalCounted = Number(doc.totalPhysicalCash || 0) + Number(doc.sbAcc || 0) + liveCa;
+            doc.variance = doc.totalCounted - Number(doc.systemBalance || 0);
+            doc.isTallied = Math.abs(doc.variance) < 1;
+            await doc.save();
+          }
+        }
+      }
+
       return doc;
     });
 
+    await invalidateLedgerCache(branchId, earliestInvalidateDate);
+
     res.json({ success: true, denomination: updated, message: `Session #${sessNum} staff denomination ${action === 'APPROVE' ? 'approved' : 'rejected'} successfully` });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+// ============================================================================
+// Take to Cover Amount — Standalone memo ledger per branch (zero ledger/loan impact)
+// ============================================================================
+const parseTakeToCoverDate = (rawDate: any): { date: Date; dateKey: string } => {
+  const todayKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  let dateKey = todayKey;
+  if (typeof rawDate === 'string' && rawDate.trim()) {
+    const clean = rawDate.trim().split('T')[0];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+      dateKey = clean;
+    } else {
+      const parsed = new Date(rawDate);
+      if (!isNaN(parsed.getTime())) {
+        dateKey = new Date(parsed.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+      }
+    }
+  } else if (rawDate instanceof Date && !isNaN(rawDate.getTime())) {
+    dateKey = new Date(rawDate.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  }
+  return { date: new Date(`${dateKey}T12:00:00.000Z`), dateKey };
+};
+
+router.get('/take-to-cover', requirePagePermission('cashbook', 'VIEW'), async (req: Request, res: Response) => {
+  try {
+    const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'cashbook');
+    const search = String(req.query.search || '').trim();
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+
+    const baseQuery: any = {};
+    if (startDate || endDate) {
+      baseQuery.dateKey = {};
+      if (startDate) baseQuery.dateKey.$gte = startDate.split('T')[0];
+      if (endDate) baseQuery.dateKey.$lte = endDate.split('T')[0];
+    }
+    if (search) {
+      const esc = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const rx = new RegExp(esc, 'i');
+      baseQuery.$or = [{ customerName: rx }, { groupName: rx }, { remarks: rx }];
+    }
+
+    const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'cashbook', async (branch) => {
+      const docs = await TakeToCover.find({ branchId: branch._id, ...baseQuery })
+        .sort({ dateKey: -1, createdAt: 1 })
+        .lean();
+      return docs.map((d: any) => attachBranchRef(d, branch));
+    });
+
+    const entries = perBranch
+      .flat()
+      .sort((a: any, b: any) => {
+        const dk = String(b.dateKey || '').localeCompare(String(a.dateKey || ''));
+        if (dk !== 0) return dk;
+        return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+      });
+
+    const totalAmount = entries.reduce((s: number, e: any) => s + Number(e.amount || 0), 0);
+    res.json({ success: true, entries, totalAmount });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.post('/take-to-cover', requirePagePermission('cashbook', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    const branchId = await getTargetBranchId(req, req.body.branchId);
+    if (!branchId) {
+      res.status(400).json({ success: false, message: 'Please select a specific branch before adding a Take to Cover entry' });
+      return;
+    }
+    if (!assertBranchActionPermission(req, res, 'cashbook', 'EDIT', branchId)) return;
+
+    const { date: rawDate, groupId, customerId, amount, remarks } = req.body;
+    const cleanRemarks = String(remarks || '').trim();
+    const parsedAmt = Number(amount);
+
+    if (!groupId || !customerId) {
+      res.status(400).json({ success: false, message: 'Group and Customer are required' });
+      return;
+    }
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      res.status(400).json({ success: false, message: 'Valid positive Amount is required' });
+      return;
+    }
+    if (!cleanRemarks) {
+      res.status(400).json({ success: false, message: 'Remarks are required' });
+      return;
+    }
+
+    const { date, dateKey } = parseTakeToCoverDate(rawDate);
+    const created = await withTenant(branchId, async () => {
+      const [grp, cust] = await Promise.all([
+        Group.findOne({ _id: groupId, branchId }).select('_id name').lean(),
+        Customer.findOne({ _id: customerId, branchId }).select('_id name').lean()
+      ]);
+      if (!grp || !cust) {
+        const err: any = new Error('Selected Group or Customer was not found in this branch');
+        err.statusCode = 404;
+        throw err;
+      }
+      return TakeToCover.create({
+        branchId,
+        date,
+        dateKey,
+        groupId: grp._id,
+        groupName: grp.name,
+        customerId: cust._id,
+        customerName: cust.name,
+        amount: parsedAmt,
+        remarks: cleanRemarks,
+        createdById: req.user?.id,
+        createdByName: req.user?.name || req.user?.username || 'Staff'
+      });
+    });
+
+    res.status(201).json({ success: true, entry: created });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.put('/take-to-cover/:id', requirePagePermission('cashbook', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    const branchId = await getTargetBranchId(req, req.body.branchId || req.query.branchId);
+    if (!branchId) {
+      res.status(400).json({ success: false, message: 'Please select a specific branch to update a Take to Cover entry' });
+      return;
+    }
+    if (!assertBranchActionPermission(req, res, 'cashbook', 'EDIT', branchId)) return;
+
+    const { date: rawDate, groupId, customerId, amount, remarks } = req.body;
+    const cleanRemarks = String(remarks || '').trim();
+    const parsedAmt = Number(amount);
+
+    if (!groupId || !customerId) {
+      res.status(400).json({ success: false, message: 'Group and Customer are required' });
+      return;
+    }
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      res.status(400).json({ success: false, message: 'Valid positive Amount is required' });
+      return;
+    }
+    if (!cleanRemarks) {
+      res.status(400).json({ success: false, message: 'Remarks are required' });
+      return;
+    }
+
+    const { date, dateKey } = parseTakeToCoverDate(rawDate);
+    const updated = await withTenant(branchId, async () => {
+      const [existing, grp, cust] = await Promise.all([
+        TakeToCover.findOne({ _id: req.params.id, branchId }),
+        Group.findOne({ _id: groupId, branchId }).select('_id name').lean(),
+        Customer.findOne({ _id: customerId, branchId }).select('_id name').lean()
+      ]);
+      if (!existing) {
+        const err: any = new Error('Take to Cover entry not found');
+        err.statusCode = 404;
+        throw err;
+      }
+      if (!grp || !cust) {
+        const err: any = new Error('Selected Group or Customer was not found in this branch');
+        err.statusCode = 404;
+        throw err;
+      }
+      existing.date = date;
+      existing.dateKey = dateKey;
+      existing.groupId = grp._id as any;
+      existing.groupName = grp.name;
+      existing.customerId = cust._id as any;
+      existing.customerName = cust.name;
+      existing.amount = parsedAmt;
+      existing.remarks = cleanRemarks;
+      existing.updatedById = req.user?.id as any;
+      existing.updatedByName = req.user?.name || req.user?.username || 'Staff';
+      await existing.save();
+      return existing;
+    });
+
+    res.json({ success: true, entry: updated });
+  } catch (error: any) {
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
+  }
+});
+
+router.delete('/take-to-cover/:id', requirePagePermission('cashbook', 'DELETE'), async (req: Request, res: Response) => {
+  try {
+    const branchId = await getTargetBranchId(req, req.query.branchId || req.body?.branchId);
+    if (!branchId) {
+      res.status(400).json({ success: false, message: 'Please select a specific branch to delete a Take to Cover entry' });
+      return;
+    }
+    if (!assertBranchActionPermission(req, res, 'cashbook', 'DELETE', branchId)) return;
+
+    const deleted = await withTenant(branchId, () =>
+      TakeToCover.findOneAndDelete({ _id: req.params.id, branchId })
+    );
+    if (!deleted) {
+      res.status(404).json({ success: false, message: 'Take to Cover entry not found' });
+      return;
+    }
+
+    res.json({ success: true, message: 'Take to Cover entry deleted' });
   } catch (error: any) {
     res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
@@ -2573,7 +3647,7 @@ router.get('/', requirePagePermission('cashbook', 'VIEW'), async (req: Request, 
   }
 });
 
-// Manual adjustment / journal entry (Requires DELETE permission - creating entries comes under DELETE)
+// Manual adjustment / journal entry (Requires EDIT permission on 'cashbook')
 router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { type, accountType = 'CASH', category, amount, vNo, description, transactionDate } = req.body;
@@ -2584,7 +3658,7 @@ router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Req
       res.status(400).json({ success: false, message: 'Please select a specific branch before recording a cashbook entry' });
       return;
     }
-    if (!assertBranchActionPermission(req, res, 'cashbook', 'DELETE', branchId)) return;
+    if (!assertBranchActionPermission(req, res, 'cashbook', 'EDIT', branchId)) return;
     const parsedAmt = parseFloat(String(amount));
     const cleanType = String(type || '').toUpperCase();
     const cleanAccountType = String(accountType || 'CASH').toUpperCase() === 'BANK' ? 'BANK' : 'CASH';

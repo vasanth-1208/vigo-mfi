@@ -96,6 +96,45 @@ export function getIstWeekday(refDate: Date = new Date()): string {
   return days[ist.getUTCDay()];
 }
 
+export function formatIstDmy(val?: Date | string | null): string {
+  if (!val) return '-';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric'
+  });
+}
+
+export function formatIstTime(val?: Date | string | null): string {
+  if (!val) return '';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
+export function formatIstDateTime(val?: Date | string | null): string {
+  if (!val) return '-';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '-';
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
 export function escapeRegex(input: string): string {
   return String(input).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -110,21 +149,37 @@ export function doesMonthlyScheduleMatchDate(grp: any, grpLoans: any[], targetDa
   if (!ref) return false;
   const schedType = ref.monthlyScheduleType;
   if (schedType === 'DATE_OF_MONTH') {
+    // Monthly installments landing on Sunday are moved to the previous day (Saturday).
+    if (targetDate.getUTCDay() === 0) return false;
     const dom = Number(ref.monthlyDayOfMonth || 5);
     const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
-    return targetDate.getUTCDate() === Math.min(dom, daysInMonth);
+    if (targetDate.getUTCDate() === Math.min(dom, daysInMonth)) return true;
+    if (targetDate.getUTCDay() === 6) {
+      const nextDay = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth(), targetDate.getUTCDate() + 1, 12, 0, 0));
+      const daysInNextMonth = new Date(Date.UTC(nextDay.getUTCFullYear(), nextDay.getUTCMonth() + 1, 0)).getUTCDate();
+      if (nextDay.getUTCDate() === Math.min(dom, daysInNextMonth)) return true;
+    }
+    return false;
   }
   if (schedType === 'DAY_OF_WEEK_PATTERN') {
+    if (targetDate.getUTCDay() === 0) return false;
     const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    const targetWeekday = dayNames[targetDate.getUTCDay()];
-    const targetOrdinal = Math.ceil(targetDate.getUTCDate() / 7);
-    const daysInMonth = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth() + 1, 0)).getUTCDate();
     const reqWeekday = String(ref.monthlyWeekday || '').toUpperCase();
     const reqOrdinal = Number(ref.monthlyWeekOrdinal || 2);
-    const matchesOrdinal =
-      targetOrdinal === reqOrdinal ||
-      (reqOrdinal === 5 && targetOrdinal === 4 && targetDate.getUTCDate() + 7 > daysInMonth);
-    return targetWeekday === reqWeekday && matchesOrdinal;
+    const matchesPattern = (d: Date) => {
+      const targetWeekday = dayNames[d.getUTCDay()];
+      const targetOrdinal = Math.ceil(d.getUTCDate() / 7);
+      const daysInMonth = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+      const matchesOrdinal =
+        targetOrdinal === reqOrdinal ||
+        (reqOrdinal === 5 && targetOrdinal === 4 && d.getUTCDate() + 7 > daysInMonth);
+      return targetWeekday === reqWeekday && matchesOrdinal;
+    };
+    if (reqWeekday === 'SUNDAY' && targetDate.getUTCDay() === 6) {
+      const nextDay = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth(), targetDate.getUTCDate() + 1, 12, 0, 0));
+      return matchesPattern(nextDay);
+    }
+    return matchesPattern(targetDate);
   }
   return false;
 }

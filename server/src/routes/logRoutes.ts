@@ -33,6 +33,8 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
           { receiptNumber: regex },
           { loanNumber: loanSearchRegex },
           { customerName: regex },
+          { customerCode: regex },
+          { customerPhone: regex },
           { collectorName: regex },
           { requestedByName: regex },
           { approvedByName: regex },

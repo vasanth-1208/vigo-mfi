@@ -315,7 +315,7 @@ export const Dashboard: React.FC = () => {
                 subtitle={
                   <span className="inline-flex items-center gap-2 font-bold">
                     <span className="text-emerald-700 dark:text-emerald-400">
-                      Active: {metrics?.activeNotCrossedLoans ?? 0}
+                      Live: {metrics?.activeNotCrossedLoans ?? 0}
                     </span>
                     <span className="text-stone-400">&bull;</span>
                     <span className="text-rose-700 dark:text-rose-400">

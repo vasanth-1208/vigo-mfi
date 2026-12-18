@@ -272,7 +272,7 @@ export const Logs: React.FC = () => {
                       </p>
                       <p className="text-[11px] text-stone-500 dark:text-stone-400">
                         Loan: <span title={r.loanNumber} className="font-mono font-bold">{formatShortLoanNumber(r.loanNumber)}</span>
-                        {r.groupName ? ` • ${r.groupName}${r.groupCode ? ` (#${r.groupCode})` : ''}` : ''}
+                        {r.groupName ? ` • ${r.groupName}${r.groupCode ? ` (${r.groupCode})` : ''}` : ''}
                         {r.installmentNumber ? ` • Inst. #${r.installmentNumber}` : ''}
                       </p>
                     </div>
