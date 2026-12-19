@@ -2874,6 +2874,215 @@ export class ReportService {
     return Buffer.from(buf);
   }
 
+  // Lightweight Dashboard helper: computes exact P&L interestEarned without populates or row allocations
+  public static async compileInterestEarnedFast(filter: { branchId?: string; endDate?: string }): Promise<number> {
+    if (filter.branchId) {
+      return withTenant(String(filter.branchId), () => this._compileInterestEarnedForTenant(filter));
+    }
+    const activeBranches = await getCachedActiveBranches();
+    const hasMd = Boolean(getSecondaryConnection());
+    const branchesToCompile = activeBranches.filter((b: any) => !isSecondaryBranch(String(b._id)) || hasMd);
+    if (branchesToCompile.length === 0) {
+      return withTenant('PP', () => this._compileInterestEarnedForTenant(filter));
+    }
+    const totals = await Promise.all(
+      branchesToCompile.map((b: any) =>
+        withTenant(String(b._id), () => this._compileInterestEarnedForTenant({ ...filter, branchId: String(b._id) }))
+      )
+    );
+    return totals.reduce((s, n) => s + (Number(n) || 0), 0);
+  }
+
+  private static async _compileInterestEarnedForTenant(filter: { branchId?: string; endDate?: string }): Promise<number> {
+    const baseQuery: any = {};
+    if (filter.branchId) baseQuery.branchId = filter.branchId;
+
+    let s: Date | null = null;
+    let e: Date | null = null;
+    if (filter.endDate) {
+      s = getUtcDayBounds('1970-01-01').startOfDay;
+      e = getUtcDayBounds(filter.endDate).endOfDay;
+    }
+
+    const loanSelect = '_id principal interestAmount savingsAmount';
+    const paymentSelect = '_id loanId paymentDate amount paymentMethod allocations receiptNumber remarks';
+    const instSelect = 'loanId installmentNumber allocatedPrincipal allocatedInterest allocatedSavings';
+
+    const loanQuery: any = { ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } };
+    const paymentQuery: any = { ...baseQuery, isReversed: false };
+
+    let loans: any[];
+    let payments: any[];
+
+    if (s && e) {
+      paymentQuery.paymentDate = { $gte: s, $lte: e };
+      let instPaidLoanIds: any[] = [];
+      [payments, instPaidLoanIds] = await Promise.all([
+        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
+        Installment.distinct('loanId', {
+          ...baseQuery,
+          paidAmount: { $gt: 0 },
+          status: { $nin: ['DISCOUNT', 'WAIVED'] },
+          $or: [
+            { paidDate: { $gte: s, $lte: e } },
+            { paidDate: null, dueDate: { $gte: s, $lte: e } }
+          ]
+        })
+      ]);
+      const paidLoanIds = Array.from(
+        new Set([...payments.map((p: any) => p.loanId), ...instPaidLoanIds].filter(Boolean).map((id: any) => String(id)))
+      );
+      loanQuery.$or = [
+        ...(paidLoanIds.length > 0 ? [{ _id: { $in: paidLoanIds } }] : []),
+        { disbursedDate: { $gte: s, $lte: e } },
+        { closedDate: { $gte: s, $lte: e } }
+      ];
+      loans = await Loan.find(loanQuery).select(loanSelect).lean();
+    } else {
+      [loans, payments] = await Promise.all([
+        Loan.find(loanQuery).select(loanSelect).lean(),
+        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean()
+      ]);
+    }
+
+    const scopedLoanIds = loans.map((l: any) => l._id);
+    const { payments: augmentedPayments } = await augmentPaymentsWithLedgerReceipts(
+      baseQuery,
+      payments,
+      s,
+      e,
+      scopedLoanIds,
+      { includePriorBeforeStart: false }
+    );
+    const sortedPayments = augmentedPayments.sort(
+      (a: any, b: any) => new Date(a.paymentDate || a.createdAt || 0).getTime() - new Date(b.paymentDate || b.createdAt || 0).getTime()
+    );
+
+    const loanById = new Map<string, any>(loans.map((l: any) => [String(l._id), l]));
+    const needingInstIds = getLoanIdsNeedingInstallments(sortedPayments).filter(id => loanById.has(id));
+    const loanInstallments = needingInstIds.length > 0
+      ? await Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
+      : [];
+
+    const instById = new Map<string, any>();
+    const instByLoanWeek = new Map<string, any>();
+    const instsByLoan = new Map<string, any[]>();
+    for (const inst of loanInstallments) {
+      instById.set(String(inst._id), inst);
+      instByLoanWeek.set(`${inst.loanId}_${inst.installmentNumber}`, inst);
+      const lid = String(inst.loanId);
+      let arr = instsByLoan.get(lid);
+      if (!arr) {
+        arr = [];
+        instsByLoan.set(lid, arr);
+      }
+      arr.push(inst);
+    }
+    for (const arr of instsByLoan.values()) {
+      arr.sort((a: any, b: any) => (a.installmentNumber || 0) - (b.installmentNumber || 0));
+    }
+
+    const instUsedMap = new Map<string, { p: number; i: number; s: number }>();
+    const loanUsedMap = new Map<string, { p: number; i: number; s: number }>();
+    let grandI = 0;
+
+    for (const p of sortedPayments) {
+      if (String((p as any).paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;
+      const lId = String(p.loanId);
+      const lObj = loanById.get(lId);
+      if (!lObj) continue;
+
+      if (p.allocations && p.allocations.length > 0) {
+        for (const a of p.allocations) {
+          const emiW = a.installmentNumber || 1;
+          const tot = a.amount || (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+          if (tot <= 0) continue;
+
+          const inst = (a.installmentId ? instById.get(String(a.installmentId)) : null) || instByLoanWeek.get(`${lId}_${emiW}`);
+          const instKey = inst ? String(inst._id) : '';
+          const used = instKey ? (instUsedMap.get(instKey) || { p: 0, i: 0, s: 0 }) : (loanUsedMap.get(lId) || { p: 0, i: 0, s: 0 });
+          const portSum = (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+          if (portSum === tot && portSum > 0) {
+            grandI += a.interestPortion;
+            used.p += a.principalPortion;
+            used.i += a.interestPortion;
+            used.s += a.savingsPortion || 0;
+            if (instKey) instUsedMap.set(instKey, used);
+            else loanUsedMap.set(lId, used);
+            continue;
+          }
+
+          const capP = Math.max(0, (inst ? inst.allocatedPrincipal : (lObj.principal || 0)) - used.p);
+          const capI = Math.max(0, (inst ? inst.allocatedInterest : (lObj.interestAmount || 0)) - used.i);
+          const capS = Math.max(0, (inst ? inst.allocatedSavings : (lObj.savingsAmount || 0)) - used.s);
+          const split = waterfallSplit(tot, capP, capI, capS);
+          grandI += split.i;
+          used.p += split.p;
+          used.i += split.i;
+          used.s += split.s;
+          if (instKey) {
+            instUsedMap.set(instKey, used);
+            const lUsed = loanUsedMap.get(lId) || { p: 0, i: 0, s: 0 };
+            lUsed.p += split.p;
+            lUsed.i += split.i;
+            lUsed.s += split.s;
+            loanUsedMap.set(lId, lUsed);
+          } else {
+            loanUsedMap.set(lId, used);
+          }
+        }
+      } else {
+        let startW = 1;
+        const wMatch = (p.receiptNumber || p.remarks || '').match(/W(\d+)/i);
+        if (wMatch) startW = parseInt(wMatch[1], 10);
+        let remAmt = p.amount || 0;
+        if (remAmt <= 0) continue;
+        const allLoanInsts = instsByLoan.get(lId) || [];
+        const orderedInsts = [
+          ...allLoanInsts.filter((inst: any) => (inst.installmentNumber || 0) >= startW),
+          ...allLoanInsts.filter((inst: any) => (inst.installmentNumber || 0) < startW)
+        ];
+        for (const inst of orderedInsts) {
+          if (remAmt <= 0) break;
+          const instKey = String(inst._id);
+          const used = instUsedMap.get(instKey) || { p: 0, i: 0, s: 0 };
+          const capP = Math.max(0, (inst.allocatedPrincipal || 0) - used.p);
+          const capI = Math.max(0, (inst.allocatedInterest || 0) - used.i);
+          const capS = Math.max(0, (inst.allocatedSavings || 0) - used.s);
+          const instRemCap = capP + capI + capS;
+          if (instRemCap <= 0) continue;
+          const chunk = Math.min(remAmt, instRemCap);
+          const sp = waterfallSplit(chunk, capP, capI, capS);
+          grandI += sp.i;
+          used.p += sp.p;
+          used.i += sp.i;
+          used.s += sp.s;
+          instUsedMap.set(instKey, used);
+          const lUsed = loanUsedMap.get(lId) || { p: 0, i: 0, s: 0 };
+          lUsed.p += sp.p;
+          lUsed.i += sp.i;
+          lUsed.s += sp.s;
+          loanUsedMap.set(lId, lUsed);
+          remAmt -= chunk;
+        }
+        if (remAmt > 0) {
+          const used = loanUsedMap.get(lId) || { p: 0, i: 0, s: 0 };
+          const capP = Math.max(0, (lObj.principal || 0) - used.p);
+          const capI = Math.max(0, (lObj.interestAmount || 0) - used.i);
+          const capS = Math.max(0, (lObj.savingsAmount || 0) - used.s);
+          const sp = waterfallSplit(remAmt, capP, capI, capS);
+          grandI += sp.i;
+          used.p += sp.p;
+          used.i += sp.i;
+          used.s += sp.s;
+          loanUsedMap.set(lId, used);
+        }
+      }
+    }
+
+    return grandI;
+  }
+
   // 5. Profit & Loss Shared Data Compiler & Excel Generators
   public static async compileProfitLossData(filter: ReportFilter & { forceRefresh?: boolean }) {
     const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh;

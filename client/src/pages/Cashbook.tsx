@@ -18,7 +18,8 @@ import {
   HandCoins,
   Layers,
   Loader2,
-  ClipboardList
+  ClipboardList,
+  MapPin
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
@@ -32,6 +33,7 @@ import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { buildGoogleMapsUrl } from '../utils/location';
 
 type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER';
 
@@ -107,7 +109,23 @@ export const Cashbook: React.FC = () => {
   const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'CARRIED_IN' | 'DIRECT_OFFICE_CA' | 'ALL'>('AUTO');
   const [denomBreakdownStaff, setDenomBreakdownStaff] = useState<string>('ALL');
   const [collectionBreakdownOpen, setCollectionBreakdownOpen] = useState(false);
+  const [ledgerCollectionSplit, setLedgerCollectionSplit] = useState<'ALL' | 'CARRIED_IN' | 'TODAY' | 'DIRECT_CA'>('ALL');
   const [pendingScrollBreakdown, setPendingScrollBreakdown] = useState(false);
+
+  useEffect(() => {
+    setLedgerCollectionSplit('ALL');
+  }, [selectedDate, selectedBranchId]);
+
+  const handleSelectLedgerCollectionSplit = (target: 'CARRIED_IN' | 'TODAY' | 'DIRECT_CA') => {
+    const nextSplit = ledgerCollectionSplit === target ? 'ALL' : target;
+    setLedgerCollectionSplit(nextSplit);
+    if (detailTab !== 'ALL' && detailTab !== 'COLLECTIONS') {
+      setDetailTab('COLLECTIONS');
+    }
+    setTimeout(() => {
+      document.getElementById('ledger-collections-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [partnerFormData, setPartnerFormData] = useState({
@@ -227,10 +245,16 @@ export const Cashbook: React.FC = () => {
     });
   };
 
+  const [saveConfirmModal, setSaveConfirmModal] = useState<{
+    reasonInput: string;
+    certifyVault: boolean;
+  } | null>(null);
+
   // Denomination Save Mutation
   const saveDenomMutation = useMutation({
     mutationFn: (payload: any) => api.saveDenominations(payload),
     onSuccess: () => {
+      setEditedDenomState(null);
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       alert('Denomination tally successfully saved.');
@@ -276,18 +300,12 @@ export const Cashbook: React.FC = () => {
 
   const isPastDenomDate = Boolean(selectedDate && selectedDate < getIstDateString());
   const canEditDenom = canEdit && !isPastDenomDate;
+  const isVaultClosed = Boolean(denomData?.collectionBreakdown?.vaultClosedAt);
 
-  const handleSaveDenominations = (e?: React.FormEvent, recloseVault = false) => {
-    if (e) e.preventDefault();
-    if (isPastDenomDate) {
-      alert('Denominations for yesterday and previous days cannot be altered.');
-      return;
-    }
-    if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
-
+  const unapprovedStaffInfo = useMemo(() => {
     const savedStaffList: any[] = denomData?.denomination?.staffDenominations || [];
     const expectedMap = denomData?.staffExpectedCollections || {};
-    const unapprovedSessions: Array<{ label: string; amount: number; status: string }> = [];
+    const sessions: Array<{ label: string; staffName: string; sessionNumber: 1 | 2; amount: number; status: string }> = [];
 
     for (const [normKey, info] of Object.entries<any>(expectedMap)) {
       ([1, 2] as const).forEach((sessNum) => {
@@ -300,8 +318,10 @@ export const Cashbook: React.FC = () => {
             (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
         );
         if (saved?.approvalStatus !== 'APPROVED') {
-          unapprovedSessions.push({
+          sessions.push({
             label: `${info.staffName} (S${sessNum})`,
+            staffName: info.staffName,
+            sessionNumber: sessNum,
             amount: sessAmt,
             status: saved?.approvalStatus || 'NOT SUBMITTED'
           });
@@ -309,27 +329,86 @@ export const Cashbook: React.FC = () => {
       });
     }
 
-    let certifyVault = false;
-    if (unapprovedSessions.length > 0 && !recloseVault) {
-      const totalUnapproved = unapprovedSessions.reduce((s, x) => s + x.amount, 0);
-      const summaryLines = unapprovedSessions
-        .map((x) => `• ${x.label}: ₹${x.amount.toLocaleString('en-IN')} (${x.status})`)
-        .join('\n');
-      const ok = window.confirm(
-        `Pending / Unsubmitted Staff Handovers Detected:\n\n${summaryLines}\n\nTotal unapproved amount: ₹${totalUnapproved.toLocaleString('en-IN')}\nThese unapproved collection(s) will be shown in tomorrow's Cashbook COLLECTION AMOUNT RECEIVED once Vault Denomination is saved & closed.\n\nProceed to save?`
-      );
-      if (!ok) return;
-      certifyVault = true;
+    const totalUnapproved = sessions.reduce((s, x) => s + x.amount, 0);
+    return { sessions, totalUnapproved };
+  }, [denomData]);
+
+  // Pre-vault-close system balance includes unapproved staff collections; after vault close they roll out to tomorrow.
+  const netVarianceExcludingUnapproved = isVaultClosed
+    ? (variance > 0 ? Math.max(0, variance - unapprovedStaffInfo.totalUnapproved) : variance)
+    : variance + unapprovedStaffInfo.totalUnapproved;
+  const isExactUnapprovedMatch =
+    unapprovedStaffInfo.sessions.length > 0 &&
+    !isTallied &&
+    ((!isVaultClosed && variance < 0 && Math.abs(variance + unapprovedStaffInfo.totalUnapproved) < 1) ||
+      (isVaultClosed && variance > 0 && Math.abs(variance - unapprovedStaffInfo.totalUnapproved) < 1));
+
+  const suggestedVarianceNote = useMemo(() => {
+    const { sessions, totalUnapproved } = unapprovedStaffInfo;
+    const listText = sessions.map((x) => `${x.label} ₹${x.amount.toLocaleString('en-IN')} (${x.status})`).join(', ');
+    if (sessions.length > 0 && !isTallied) {
+      if (!isVaultClosed && variance < 0 && Math.abs(variance + totalUnapproved) < 1) {
+        return `Unapproved staff handover(s) not submitted/approved: ${listText} — matches ₹${Math.abs(variance).toLocaleString('en-IN')} variance.`;
+      }
+      if (!isVaultClosed) {
+        const remSigned = variance + totalUnapproved;
+        const remAbs = Math.abs(remSigned);
+        return `Unapproved staff handover(s): ${listText}. Remaining ₹${remAbs.toLocaleString('en-IN')} ${remSigned < 0 ? 'uncounted / lower' : 'higher'} in vault count.`;
+      }
+      if (variance > 0 && Math.abs(variance - totalUnapproved) < 1) {
+        return `Counted cash includes unapproved staff rollover (${listText}) that moved to tomorrow because S1/S2 was not approved.`;
+      }
+      return `Unapproved staff rollover: ${listText}. Vault variance: ₹${Math.abs(variance).toLocaleString('en-IN')} (${variance > 0 ? 'higher' : 'lower'}).`;
+    }
+    if (!isTallied) {
+      return `Vault tally variance of ₹${Math.abs(variance).toLocaleString('en-IN')} (${variance > 0 ? 'higher' : 'lower'} than system balance).`;
+    }
+    if (sessions.length > 0) {
+      return `Unapproved staff handover(s) carried to tomorrow: ${listText}.`;
+    }
+    return '';
+  }, [unapprovedStaffInfo, isTallied, isVaultClosed, variance]);
+
+  const handleSaveDenominations = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isPastDenomDate) {
+      alert('Denominations for yesterday and previous days cannot be altered.');
+      return;
+    }
+    if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
+
+    const hasUnapproved = unapprovedStaffInfo.sessions.length > 0;
+    const hasVariance = !isTallied;
+
+    if (hasUnapproved || hasVariance) {
+      setSaveConfirmModal({
+        reasonInput: (denomForm.notes || '').trim() || suggestedVarianceNote,
+        certifyVault: hasUnapproved
+      });
+      return;
     }
 
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
-      ...(recloseVault ? { recloseVault: true } : {}),
-      ...(certifyVault ? { certifyVault: true } : {}),
       ...denomForm
     });
+  };
+
+  const handleConfirmSaveDenominations = () => {
+    if (!saveConfirmModal || !selectedBranchId) return;
+    const cleanedReason = saveConfirmModal.reasonInput.trim();
+    setDenomForm((prev) => ({ ...prev, notes: cleanedReason }));
+    saveDenomMutation.mutate({
+      branchId: selectedBranchId,
+      date: selectedDate,
+      vaultOnly: true,
+      ...(saveConfirmModal.certifyVault ? { certifyVault: true } : {}),
+      ...denomForm,
+      notes: cleanedReason
+    });
+    setSaveConfirmModal(null);
   };
 
   // Partner Cash Flow Mutation (Add / Withdraw from Branch Cash Balance)
@@ -648,7 +727,7 @@ export const Cashbook: React.FC = () => {
                   {/* Individual Inflow Entries */}
                   {ledgerData?.credits?.length > 0 ? (
                     ledgerData.credits.map((cr: any, idx: number) => {
-                      const isRouteCollection = cr.category === 'ROUTE_COLLECTION' || cr.entityType === 'COLLECTION';
+                      const isRouteCollection = cr.category === 'ROUTE_COLLECTION';
                       const carriedAmt = Number(cr.carriedOverFromPrevDayAmount || 0);
                       const carriedCnt = Number(cr.carriedOverFromPrevDayCount || 0);
                       const directCaAmt = Number(cr.directOfficeCaAmount || 0);
@@ -701,20 +780,19 @@ export const Cashbook: React.FC = () => {
                             <div className={`grid grid-cols-1 ${directCaCnt > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-2 pl-3`}>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setDenomBreakdownFilter(carriedCnt > 0 ? 'CARRIED_IN' : 'AFTER_CLOSE');
-                                  setDenomBreakdownStaff('ALL');
-                                  setPendingScrollBreakdown(true);
-                                  handleTabChange('DENOMINATIONS');
-                                }}
-                                className="flex items-center justify-between p-2.5 rounded-xl bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-left transition cursor-pointer"
+                                onClick={() => handleSelectLedgerCollectionSplit('CARRIED_IN')}
+                                className={`flex items-center justify-between p-2.5 rounded-xl bg-amber-50/90 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-950/50 border text-left transition cursor-pointer ${
+                                  ledgerCollectionSplit === 'CARRIED_IN'
+                                    ? 'border-amber-600 ring-2 ring-amber-400/70'
+                                    : 'border-amber-300 dark:border-amber-800'
+                                }`}
                               >
                                 <div>
                                   <div className="text-[11px] font-black text-amber-950 dark:text-amber-200">
                                     Yesterday After-Close / Unsubmitted
                                   </div>
                                   <div className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold">
-                                    {carriedCnt} receipt{carriedCnt === 1 ? '' : 's'} • Open Denomination →
+                                    {carriedCnt} receipt{carriedCnt === 1 ? '' : 's'} • View Below ↓
                                   </div>
                                 </div>
                                 <span className="font-mono font-black text-xs text-amber-900 dark:text-amber-200">
@@ -724,20 +802,19 @@ export const Cashbook: React.FC = () => {
 
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setDenomBreakdownFilter('BEFORE_CLOSE');
-                                  setDenomBreakdownStaff('ALL');
-                                  setPendingScrollBreakdown(true);
-                                  handleTabChange('DENOMINATIONS');
-                                }}
-                                className="flex items-center justify-between p-2.5 rounded-xl bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800 text-left transition cursor-pointer"
+                                onClick={() => handleSelectLedgerCollectionSplit('TODAY')}
+                                className={`flex items-center justify-between p-2.5 rounded-xl bg-emerald-50/90 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 border text-left transition cursor-pointer ${
+                                  ledgerCollectionSplit === 'TODAY'
+                                    ? 'border-emerald-600 ring-2 ring-emerald-400/70'
+                                    : 'border-emerald-300 dark:border-emerald-800'
+                                }`}
                               >
                                 <div>
                                   <div className="text-[11px] font-black text-emerald-950 dark:text-emerald-200">
                                     Today Collections
                                   </div>
                                   <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-semibold">
-                                    {todayCnt} receipt{todayCnt === 1 ? '' : 's'} • Open Denomination →
+                                    {todayCnt} receipt{todayCnt === 1 ? '' : 's'} • View Below ↓
                                   </div>
                                 </div>
                                 <span className="font-mono font-black text-xs text-emerald-800 dark:text-emerald-300">
@@ -748,20 +825,19 @@ export const Cashbook: React.FC = () => {
                               {directCaCnt > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setDenomBreakdownFilter('DIRECT_OFFICE_CA');
-                                    setDenomBreakdownStaff('ALL');
-                                    setPendingScrollBreakdown(true);
-                                    handleTabChange('DENOMINATIONS');
-                                  }}
-                                  className="flex items-center justify-between p-2.5 rounded-xl bg-indigo-50/90 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-950/50 border border-indigo-300 dark:border-indigo-800 text-left transition cursor-pointer"
+                                  onClick={() => handleSelectLedgerCollectionSplit('DIRECT_CA')}
+                                  className={`flex items-center justify-between p-2.5 rounded-xl bg-indigo-50/90 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-950/50 border text-left transition cursor-pointer ${
+                                    ledgerCollectionSplit === 'DIRECT_CA'
+                                      ? 'border-indigo-600 ring-2 ring-indigo-400/70'
+                                      : 'border-indigo-300 dark:border-indigo-800'
+                                  }`}
                                 >
                                   <div>
                                     <div className="text-[11px] font-black text-indigo-950 dark:text-indigo-200">
-                                      Direct to Office CA
+                                      Direct Office CA (No Staff Handover)
                                     </div>
                                     <div className="text-[10px] text-indigo-800 dark:text-indigo-300 font-semibold">
-                                      {directCaCnt} receipt{directCaCnt === 1 ? '' : 's'} (Excl. Staff Handover) →
+                                      {directCaCnt} receipt{directCaCnt === 1 ? '' : 's'} • View Below ↓
                                     </div>
                                   </div>
                                   <span className="font-mono font-black text-xs text-indigo-800 dark:text-indigo-200">
@@ -997,7 +1073,14 @@ export const Cashbook: React.FC = () => {
               const selectedStaffNames = new Set(
                 [selectedStaff?.name, selectedStaff?.username].filter(Boolean).map((s: any) => String(s).trim().toLowerCase())
               );
-              const payments = (ledgerData?.payments || []).filter((p: any) => {
+              const baseAllPayments = ledgerData?.payments || [];
+              const carryCount = baseAllPayments.filter((p: any) => Boolean(p.isCarriedOverFromPrevDay)).length;
+              const todayCount = baseAllPayments.filter((p: any) => !p.isCarriedOverFromPrevDay).length;
+              const directCaCount = baseAllPayments.filter((p: any) => Boolean(p.directToOfficeCa)).length;
+              const payments = baseAllPayments.filter((p: any) => {
+                if (ledgerCollectionSplit === 'CARRIED_IN' && !p.isCarriedOverFromPrevDay) return false;
+                if (ledgerCollectionSplit === 'TODAY' && p.isCarriedOverFromPrevDay) return false;
+                if (ledgerCollectionSplit === 'DIRECT_CA' && !p.directToOfficeCa) return false;
                 if (ledgerStaffFilter !== 'ALL') {
                   const cid = String(p.collectorId?._id || p.collectorId || '');
                   const gSid = String(p.groupId?.staffId || '');
@@ -1052,12 +1135,64 @@ export const Cashbook: React.FC = () => {
               });
 
               return (
-                <div className="glass-card rounded-2xl overflow-hidden">
-                  <div className="p-4 bg-[#edf5ef] dark:bg-[#163322] border-b border-[#cde0d3] dark:border-[#244733] flex items-center justify-between">
-                    <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
-                      <Coins className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                      <span>Collections Received ({payments.length})</span>
-                    </h4>
+                <div id="ledger-collections-table" className="glass-card rounded-2xl overflow-hidden">
+                  <div className="p-4 bg-[#edf5ef] dark:bg-[#163322] border-b border-[#cde0d3] dark:border-[#244733] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="text-xs font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
+                        <Coins className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                        <span>Collections Received ({payments.length})</span>
+                      </h4>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setLedgerCollectionSplit('ALL')}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                            ledgerCollectionSplit === 'ALL'
+                              ? 'bg-[#1f6337] text-white border-emerald-800'
+                              : 'bg-white dark:bg-[#0d1d14] text-stone-600 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef]'
+                          }`}
+                        >
+                          All ({baseAllPayments.length})
+                        </button>
+                        {(carryCount > 0 || ledgerCollectionSplit === 'CARRIED_IN') && (
+                          <button
+                            type="button"
+                            onClick={() => setLedgerCollectionSplit('CARRIED_IN')}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              ledgerCollectionSplit === 'CARRIED_IN'
+                                ? 'bg-amber-600 text-white border-amber-700'
+                                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            Yesterday After-Close / Unsubmitted ({carryCount})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setLedgerCollectionSplit('TODAY')}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                            ledgerCollectionSplit === 'TODAY'
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                          }`}
+                        >
+                          Today Collections ({todayCount})
+                        </button>
+                        {(directCaCount > 0 || ledgerCollectionSplit === 'DIRECT_CA') && (
+                          <button
+                            type="button"
+                            onClick={() => setLedgerCollectionSplit('DIRECT_CA')}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              ledgerCollectionSplit === 'DIRECT_CA'
+                                ? 'bg-indigo-600 text-white border-indigo-700'
+                                : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 border-indigo-300 dark:border-indigo-800 hover:bg-indigo-100'
+                            }`}
+                          >
+                            Direct Office CA ({directCaCount})
+                          </button>
+                        )}
+                      </div>
+                    </div>
                     <span className="text-xs font-black text-emerald-800 dark:text-emerald-400">
                       Total: ₹{payments.reduce((s: number, p: any) => s + (p.amount || 0), 0).toLocaleString('en-IN')}
                     </span>
@@ -1122,7 +1257,22 @@ export const Cashbook: React.FC = () => {
                                   )}
                                 </div>
                               </td>
-                              <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">{p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff'}</td>
+                              <td className="px-4 py-3 font-medium text-stone-700 dark:text-stone-300">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Staff'}</span>
+                                  {p.collectionLocation?.lat != null && p.collectionLocation?.lng != null && (
+                                    <a
+                                      href={buildGoogleMapsUrl(p.collectionLocation)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center justify-center p-1 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 transition"
+                                      title={`Receipt Location: ${Number(p.collectionLocation.lat).toFixed(5)}, ${Number(p.collectionLocation.lng).toFixed(5)}${p.collectionLocation.accuracy ? ` (±${Math.round(p.collectionLocation.accuracy)}m)` : ''}${p.collectionLocation.isCachedFallback ? ' • Weak-signal cached' : ''}`}
+                                    >
+                                      <MapPin className="w-3.5 h-3.5" />
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
                               <td className="px-4 py-3">
                                 <div className="flex flex-wrap items-center gap-1">
                                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#edf5ef] dark:bg-[#173122] text-stone-800 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733]">
@@ -1949,30 +2099,137 @@ export const Cashbook: React.FC = () => {
                     <div className="h-3 w-48 bg-stone-200/60 rounded mx-auto" />
                   </div>
                 ) : (
-                  <div className={`p-4 rounded-xl border text-center space-y-1 ${isTallied
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                      : 'bg-rose-50 border-rose-300 text-rose-900'
-                    }`}>
-                    <div className="flex items-center justify-center gap-1.5 font-black text-sm">
-                      {isTallied ? (
-                        <>
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                          <span>TALLIED (0 Variance)</span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertTriangle className="w-4 h-4 text-rose-600" />
-                          <span>VARIANCE: ₹{Math.abs(variance).toLocaleString('en-IN')}</span>
-                        </>
-                      )}
+                  <div className="space-y-2.5">
+                    <div className={`p-4 rounded-xl border text-center space-y-1 ${isTallied
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-rose-50 border-rose-300 text-rose-900'
+                      }`}>
+                      <div className="flex items-center justify-center gap-1.5 font-black text-sm">
+                        {isTallied ? (
+                          <>
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            <span>TALLIED (0 Variance)</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="w-4 h-4 text-rose-600" />
+                            <span>VARIANCE: ₹{Math.abs(variance).toLocaleString('en-IN')}</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-[11px] font-medium opacity-90">
+                        {isTallied
+                          ? 'Counted cash and bank accounts perfectly match the canonical ledger balance.'
+                          : variance > 0
+                            ? `Counted physical cash is ₹${variance.toLocaleString('en-IN')} higher than system balance.`
+                            : `Counted physical cash is ₹${Math.abs(variance).toLocaleString('en-IN')} lower than system balance.`}
+                      </p>
                     </div>
-                    <p className="text-[11px] font-medium opacity-90">
-                      {isTallied
-                        ? 'Counted cash and bank accounts perfectly match the canonical ledger balance.'
-                        : variance > 0
-                          ? `Counted physical cash is ₹${variance.toLocaleString('en-IN')} higher than system balance.`
-                          : `Counted physical cash is ₹${Math.abs(variance).toLocaleString('en-IN')} lower than system balance.`}
-                    </p>
+
+                    {/* Variance & Unapproved Staff Explanation + Reason Box */}
+                    {(!isTallied || unapprovedStaffInfo.sessions.length > 0 || Boolean((denomForm.notes || '').trim())) && (
+                      <div className={`p-3 rounded-xl border space-y-2 text-[11px] ${
+                        !isTallied
+                          ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/50 text-stone-800 dark:text-stone-200'
+                          : 'bg-sky-50/80 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/50 text-sky-950 dark:text-sky-200'
+                      }`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-black">
+                            {!isTallied ? 'Why is this variance showing?' : 'Unapproved Staff Carryover / Note'}
+                          </span>
+                          {unapprovedStaffInfo.sessions.length > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-200/80 dark:bg-amber-900/60 text-amber-950 dark:text-amber-200">
+                              {unapprovedStaffInfo.sessions.length} Unapproved Staff • ₹{unapprovedStaffInfo.totalUnapproved.toLocaleString('en-IN')}
+                            </span>
+                          ) : !isTallied ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200">
+                              All Staff Approved
+                            </span>
+                          ) : null}
+                        </div>
+
+                        {unapprovedStaffInfo.sessions.length > 0 && (
+                          <div className="space-y-1">
+                            {unapprovedStaffInfo.sessions.map((u) => (
+                              <div
+                                key={`${u.staffName}-${u.sessionNumber}`}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/80 dark:bg-[#0d1d14]/80 border border-amber-200/80 dark:border-amber-800/40"
+                              >
+                                <span className="font-bold">
+                                  {u.label}{' '}
+                                  <span className="text-[10px] font-black text-rose-700 dark:text-rose-400">
+                                    • {u.status}
+                                  </span>
+                                </span>
+                                <span className="font-mono font-black">₹{u.amount.toLocaleString('en-IN')}</span>
+                              </div>
+                            ))}
+
+                            {!isTallied && !isVaultClosed && (
+                              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white/60 dark:bg-[#0d1d14]/60 border border-amber-200/60 dark:border-amber-800/30">
+                                <span className="font-semibold text-stone-600 dark:text-stone-300">
+                                  {isExactUnapprovedMatch
+                                    ? 'Remaining Cash / Bank Difference'
+                                    : 'Remaining Diff (excl. unapproved staff)'}
+                                </span>
+                                <span className={`font-mono font-black ${isExactUnapprovedMatch ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                                  {isExactUnapprovedMatch
+                                    ? '₹0 (Exact match to unapproved staff)'
+                                    : `₹${Math.abs(netVarianceExcludingUnapproved).toLocaleString('en-IN')} ${netVarianceExcludingUnapproved < 0 ? 'lower' : 'higher'}`}
+                                </span>
+                              </div>
+                            )}
+
+                            {isVaultClosed && (
+                              <p className="text-[10px] font-semibold text-amber-900 dark:text-amber-300 px-0.5">
+                                {variance > 0 && isExactUnapprovedMatch
+                                  ? `Unapproved staff collection(s) (₹${unapprovedStaffInfo.totalUnapproved.toLocaleString('en-IN')}) rolled to tomorrow on Vault Close, but counted vault cash still includes that amount (+₹${variance.toLocaleString('en-IN')} excess).`
+                                  : `Unapproved staff handover(s) totaling ₹${unapprovedStaffInfo.totalUnapproved.toLocaleString('en-IN')} moved to tomorrow on Vault Close.`}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {unapprovedStaffInfo.sessions.length === 0 && !isTallied && (
+                          <p className="text-[10px] font-medium text-stone-700 dark:text-stone-300">
+                            All staff handovers are approved. Difference is between counted Vault Cash/SB/CA (₹{totalVaultCounted.toLocaleString('en-IN')}) and System Balance (₹{currentSystemCash.toLocaleString('en-IN')}).
+                          </p>
+                        )}
+
+                        {canEditDenom && !isConsolidated && selectedBranchId ? (
+                          <div className="space-y-1 pt-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="font-bold text-stone-700 dark:text-stone-300 text-[10px] uppercase tracking-wider">
+                                Variance / Handover Reason (Saved with Tally)
+                              </label>
+                              {suggestedVarianceNote && (denomForm.notes || '').trim() !== suggestedVarianceNote && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDenomForm((prev) => ({ ...prev, notes: suggestedVarianceNote }))}
+                                  className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 underline cursor-pointer hover:opacity-80"
+                                >
+                                  Fill Auto Reason
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={denomForm.notes || ''}
+                              onChange={(e) => setDenomForm((prev) => ({ ...prev, notes: e.target.value }))}
+                              placeholder={suggestedVarianceNote || 'Enter reason for variance or unapproved staff handover...'}
+                              className="w-full px-2.5 py-1.5 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-lg text-[11px] font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                            />
+                          </div>
+                        ) : (denomForm.notes || '').trim() ? (
+                          <div className="px-2 py-1.5 rounded-lg bg-white/80 dark:bg-[#0d1d14]/80 border border-amber-200/80 dark:border-amber-800/40">
+                            <span className="font-bold text-[10px] uppercase tracking-wider text-stone-500 dark:text-stone-400 block">
+                              Saved Reason / Note
+                            </span>
+                            <span className="font-semibold text-stone-900 dark:text-stone-100">{denomForm.notes}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1989,35 +2246,14 @@ export const Cashbook: React.FC = () => {
                     Select a specific branch above to save &amp; certify denominations.
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveDenominations()}
-                      disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
-                      className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
-                    >
-                      {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
-                    </button>
-                    {denomData?.collectionBreakdown?.vaultClosedAt && postCloseVaultNet !== 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveDenominations(undefined, true)}
-                        disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
-                        className="w-full py-2 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-[11px] font-black transition cursor-pointer disabled:opacity-50"
-                      >
-                        Include After-Close &amp; Re-Close Vault Now
-                      </button>
-                    ) : (!denomData?.collectionBreakdown?.vaultClosedAt && totalVaultCounted > 0 && Math.abs(variance) >= 1) ? (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveDenominations(undefined, true)}
-                        disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
-                        className="w-full py-2 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-[11px] font-black transition cursor-pointer disabled:opacity-50"
-                      >
-                        Close Vault Anyway (With Variance)
-                      </button>
-                    ) : null}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveDenominations()}
+                    disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
+                    className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
+                  >
+                    {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
+                  </button>
                 )}
               </div>
             </div>
@@ -2622,6 +2858,97 @@ export const Cashbook: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Combined Warning Modal before saving Vault Denomination with unapproved staff and/or variance */}
+      {saveConfirmModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white dark:bg-[#102218] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="bg-[#edf5ef] dark:bg-[#173122] px-5 py-4 flex items-center justify-between border-b border-[#dcebe0] dark:border-[#244733]">
+              <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300">
+                <AlertTriangle className="w-4 h-4" />
+                <h3 className="text-sm font-black">Confirm Before Saving Vault Denomination</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveConfirmModal(null)}
+                className="p-1 rounded-lg hover:bg-[#dcebe0] dark:hover:bg-[#1c3b29] text-stone-600 dark:text-stone-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs">
+              {unapprovedStaffInfo.sessions.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/50 space-y-1.5">
+                  <div className="font-black text-amber-950 dark:text-amber-200 flex items-center justify-between">
+                    <span>1. Unapproved / Unsubmitted Staff Handover</span>
+                    <span className="font-mono">₹{unapprovedStaffInfo.totalUnapproved.toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="space-y-1">
+                    {unapprovedStaffInfo.sessions.map((u) => (
+                      <div key={`m-${u.staffName}-${u.sessionNumber}`} className="flex items-center justify-between text-[11px] font-semibold text-stone-800 dark:text-stone-200">
+                        <span>• {u.label} ({u.status})</span>
+                        <span className="font-mono font-bold">₹{u.amount.toLocaleString('en-IN')}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-amber-900 dark:text-amber-300 font-medium">
+                    Saving &amp; closing the vault now will move unapproved collection(s) to tomorrow&apos;s Cashbook <strong>COLLECTION AMOUNT RECEIVED</strong>.
+                  </p>
+                </div>
+              )}
+
+              {!isTallied && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800/50 space-y-1">
+                  <div className="font-black text-rose-900 dark:text-rose-200 flex items-center justify-between">
+                    <span>{unapprovedStaffInfo.sessions.length > 0 ? '2. ' : ''}Vault Tally Variance</span>
+                    <span className="font-mono">₹{Math.abs(variance).toLocaleString('en-IN')}</span>
+                  </div>
+                  <p className="text-[11px] text-rose-900 dark:text-rose-200 font-medium">
+                    Total Counted (₹{totalVaultCounted.toLocaleString('en-IN')}) is{' '}
+                    <strong>₹{Math.abs(variance).toLocaleString('en-IN')} {variance > 0 ? 'higher' : 'lower'}</strong>{' '}
+                    than System Balance (₹{currentSystemCash.toLocaleString('en-IN')}).
+                    {unapprovedStaffInfo.sessions.length > 0 && !isVaultClosed && (
+                      <> (₹{unapprovedStaffInfo.totalUnapproved.toLocaleString('en-IN')} unapproved staff + ₹{Math.abs(netVarianceExcludingUnapproved).toLocaleString('en-IN')} remaining cash/bank diff)</>
+                    )}
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300">
+                  Reason for variance / unapproved handover (saved with tally)
+                </label>
+                <textarea
+                  rows={2}
+                  value={saveConfirmModal.reasonInput}
+                  onChange={(e) => setSaveConfirmModal((prev) => (prev ? { ...prev, reasonInput: e.target.value } : prev))}
+                  placeholder="Enter reason why this denomination has variance or unapproved staff..."
+                  className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#dcebe0] dark:border-[#244733]">
+                <button
+                  type="button"
+                  onClick={() => setSaveConfirmModal(null)}
+                  className="px-4 py-2 bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#1c3b29] text-stone-700 dark:text-stone-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSaveDenominations}
+                  disabled={saveDenomMutation.isPending}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Denomination Anyway'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -12,6 +12,11 @@ export interface ICustomer extends Document {
   nomineePhone: string;
   address: string;
   area: string;
+  location?: {
+    lat: number;
+    lng: number;
+    updatedAt?: Date | null;
+  } | null;
   branchId: mongoose.Types.ObjectId;
   activeGroupId: mongoose.Types.ObjectId | null;
   smartCardNumber?: string;
@@ -41,6 +46,11 @@ const CustomerSchema: Schema = new Schema(
     nomineePhone: { type: String, default: '', trim: true },
     address: { type: String, default: '', trim: true },
     area: { type: String, default: '', trim: true },
+    location: {
+      lat: { type: Number },
+      lng: { type: Number },
+      updatedAt: { type: Date }
+    },
     smartCardNumber: { type: String, default: '', trim: true },
     aadharNumber: { type: String, default: '', trim: true },
     voterIdNumber: { type: String, default: '', trim: true },

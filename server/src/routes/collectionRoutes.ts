@@ -27,6 +27,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { parseGeoLocation } from '../utils/locationParser';
 import {
   ACTIVE_PORTFOLIO_STATUSES,
   getIstTodayDateKey,
@@ -93,7 +94,7 @@ const getCollectionsTenantKey = (req: Request): string => {
 
 const ROUTE_LOAN_SELECT =
   '_id groupId customerId loanNumber principal disbursedDate savingsAmount outstandingTotal status collectionDay repaymentFrequency monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday tenureWeeks nomineePhone nomineeName assignedStaffId assignedStaffName';
-const ROUTE_CUSTOMER_SELECT = 'name phone customerId nomineePhone nomineeName';
+const ROUTE_CUSTOMER_SELECT = 'name phone customerId nomineePhone nomineeName location';
 const ROUTE_PAYMENT_SELECT = '_id loanId groupId amount paymentDate receiptNumber paymentMethod';
 const ROUTE_INST_EXPR = {
   _id: '$_id',
@@ -248,13 +249,14 @@ async function fetchInstallmentsByLoanForRoute(
 async function fetchRouteEntities(opts: {
   groupIds: any[];
   paymentDateFilter: any;
+  overdueExtraPaymentFilter?: any;
   rangeStart: Date;
   rangeEnd: Date;
   todayMidnight: Date;
   effectiveStaffId: any;
   staffNameRegexes: RegExp[];
 }) {
-  const { groupIds, paymentDateFilter, rangeStart, rangeEnd, todayMidnight, effectiveStaffId, staffNameRegexes } = opts;
+  const { groupIds, paymentDateFilter, overdueExtraPaymentFilter, rangeStart, rangeEnd, todayMidnight, effectiveStaffId, staffNameRegexes } = opts;
 
   if (!groupIds || groupIds.length === 0) {
     return {
@@ -262,7 +264,10 @@ async function fetchRouteEntities(opts: {
       paymentsByGroup: new Map<string, any[]>(),
       installmentsByLoan: new Map<string, any[]>(),
       pendingReversalPaymentIds: new Set<string>(),
-      offDatePaymentByInstId: new Map<string, any>()
+      offDatePaymentByInstId: new Map<string, any>(),
+      paymentAllocsByInstId: new Map<string, Array<{ paymentDate: Date; amount: number }>>(),
+      latestPaymentByLoanId: new Map<string, any>(),
+      overduePaymentsByGroup: new Map<string, any[]>()
     };
   }
 
@@ -286,7 +291,7 @@ async function fetchRouteEntities(opts: {
   }
 
   // Run Payment + active Loan queries concurrently instead of waiting sequentially
-  const [allRoutePayments, activeLoans] = await Promise.all([
+  const [allRoutePayments, extraOverduePayments, activeLoans] = await Promise.all([
     Payment.find({
       groupId: { $in: groupIds },
       ...paymentDateFilter,
@@ -294,6 +299,15 @@ async function fetchRouteEntities(opts: {
     })
       .select(ROUTE_PAYMENT_SELECT)
       .lean(),
+    overdueExtraPaymentFilter
+      ? Payment.find({
+          groupId: { $in: groupIds },
+          ...overdueExtraPaymentFilter,
+          isReversed: false
+        })
+          .select(ROUTE_PAYMENT_SELECT)
+          .lean()
+      : Promise.resolve([] as any[]),
     Loan.find({ groupId: { $in: groupIds }, $and: baseLoanAnd })
       .select(ROUTE_LOAN_SELECT)
       .populate('customerId', ROUTE_CUSTOMER_SELECT)
@@ -302,7 +316,7 @@ async function fetchRouteEntities(opts: {
 
   const activeLoanIdSet = new Set(activeLoans.map(l => String(l._id)));
   const missingPaidLoanIds = Array.from(
-    new Set(allRoutePayments.map(p => p.loanId).filter(Boolean).map(String))
+    new Set([...allRoutePayments, ...extraOverduePayments].map(p => p.loanId).filter(Boolean).map(String))
   ).filter(id => !activeLoanIdSet.has(id));
 
   let allLoans = activeLoans;
@@ -352,7 +366,25 @@ async function fetchRouteEntities(opts: {
   }
 
   const allLoanIds = allLoans.map(l => l._id);
-  const installmentsByLoan = await fetchInstallmentsByLoanForRoute(allLoanIds, rangeStart, rangeEnd, todayMidnight);
+  const [installmentsByLoan, latestLoanPayments] = await Promise.all([
+    fetchInstallmentsByLoanForRoute(allLoanIds, rangeStart, rangeEnd, todayMidnight),
+    allLoanIds.length > 0
+      ? Payment.find({
+          loanId: { $in: allLoanIds },
+          isReversed: false
+        })
+          .select('loanId amount receiptNumber paymentDate paymentMethod createdAt')
+          .sort({ paymentDate: -1, createdAt: -1 })
+          .lean()
+      : Promise.resolve([] as any[])
+  ]);
+  const latestPaymentByLoanId = new Map<string, any>();
+  for (const p of latestLoanPayments) {
+    const lKey = String((p as any).loanId || '');
+    if (lKey && !latestPaymentByLoanId.has(lKey)) {
+      latestPaymentByLoanId.set(lKey, p);
+    }
+  }
 
   const routePaidLoanIdSet = new Set(allRoutePayments.map(p => String(p.loanId)));
   const scheduledPaidInstIds: any[] = [];
@@ -404,7 +436,9 @@ async function fetchRouteEntities(opts: {
 
   const allPaymentIdsToCheck = [
     ...allRoutePayments.map(p => p._id),
-    ...offDatePayments.map(p => p._id)
+    ...extraOverduePayments.map(p => p._id),
+    ...offDatePayments.map(p => p._id),
+    ...Array.from(latestPaymentByLoanId.values()).map((p: any) => p._id)
   ].filter(Boolean);
 
   const pendingReversalDocs =
@@ -435,7 +469,23 @@ async function fetchRouteEntities(opts: {
     paymentsByGroup.get(gid)!.push(p);
   });
 
-  return { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId };
+  const overduePaymentsByGroup = new Map<string, any[]>();
+  extraOverduePayments.forEach(p => {
+    const gid = String(p.groupId);
+    if (!overduePaymentsByGroup.has(gid)) overduePaymentsByGroup.set(gid, []);
+    overduePaymentsByGroup.get(gid)!.push(p);
+  });
+
+  return {
+    loansByGroup,
+    paymentsByGroup,
+    installmentsByLoan,
+    pendingReversalPaymentIds,
+    offDatePaymentByInstId,
+    paymentAllocsByInstId,
+    latestPaymentByLoanId,
+    overduePaymentsByGroup
+  };
 }
 
 /**
@@ -514,7 +564,9 @@ function buildRouteMemberRows(
   todayIstKey: string = getIstTodayDateKey(),
   pendingReversalPaymentIds?: Set<string>,
   offDatePaymentByInstId?: Map<string, any>,
-  paymentAllocsByInstId?: Map<string, Array<{ paymentDate: Date; amount: number }>>
+  paymentAllocsByInstId?: Map<string, Array<{ paymentDate: Date; amount: number }>>,
+  latestPaymentByLoanId?: Map<string, any>,
+  overdueExtraPayments?: any[]
 ) {
   let groupExpected = 0;
   let groupCollected = 0;
@@ -527,27 +579,32 @@ function buildRouteMemberRows(
   const memberRows: any[] = [];
 
   const todayIstEndMs = new Date(`${todayIstKey}T18:29:59.999Z`).getTime();
+  const todayUtcEndMs = new Date(`${todayIstKey}T23:59:59.999Z`).getTime();
   const isFutureRoute = startOfDay.getTime() > todayMidnight.getTime();
 
   for (const l of loans) {
-    const loanPayments = routePayments.filter(p => String(p.loanId) === String(l._id));
-    const paidOnRouteDate = loanPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-    const lastPayment = loanPayments.length > 0 ? loanPayments[loanPayments.length - 1] : null;
-
     const outTotal = l.outstandingTotal || 0;
     const loanInsts = (installmentsByLoan.get(String(l._id)) || []).slice().sort((a, b) => a.installmentNumber - b.installmentNumber);
     const isLoanClosedOrSettled = (l.status === 'CLOSED' || l.status === 'SETTLED' || outTotal <= 0);
     const lastDueDate = loanInsts.length > 0 ? loanInsts[loanInsts.length - 1]?.dueDate || null : null;
-    const isLastInstCrossed = !isLoanClosedOrSettled && (
-      l.status === 'CLOSED_OD' || isLastInstallmentCrossed(lastDueDate, todayIstKey)
-    );
+    const isOverdueLoanCandidate = l.status === 'CLOSED_OD' || isLastInstallmentCrossed(lastDueDate, todayIstKey);
+    const isLastInstCrossed = !isLoanClosedOrSettled && isOverdueLoanCandidate;
+
+    const useOverduePaymentWindow = Boolean(overdueExtraPayments) && (collectionMode === 'OVERDUE' || isOverdueLoanCandidate);
+    const sourcePayments = useOverduePaymentWindow ? overdueExtraPayments! : routePayments;
+    const loanPayments = sourcePayments
+      .filter(p => String(p.loanId) === String(l._id))
+      .sort((a, b) => new Date(a.paymentDate || a.createdAt || 0).getTime() - new Date(b.paymentDate || b.createdAt || 0).getTime());
+    const paidOnRouteDate = loanPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const lastPayment = loanPayments.length > 0 ? loanPayments[loanPayments.length - 1] : null;
 
     // Ledger-imported collections on this route date (used only on current/past dates when Payment docs don't exist)
     const paidInstsOnRoute = !isFutureRoute
       ? loanInsts.filter(i => {
           if (!i.paidDate || !(i.paidAmount > 0)) return false;
           const pt = new Date(i.paidDate).getTime();
-          return pt >= startOfDay.getTime() && pt <= endOfDay.getTime();
+          if (pt >= startOfDay.getTime() && pt <= endOfDay.getTime()) return true;
+          return useOverduePaymentWindow && pt >= todayMidnight.getTime() && pt <= todayUtcEndMs;
         })
       : [];
     const ledgerPaidOnRouteAmt = paidInstsOnRoute.reduce((sum, i) => sum + (i.paidAmount || 0), 0);
@@ -643,10 +700,12 @@ function buildRouteMemberRows(
     if (isLastInstCrossed) overdueMembersCount++;
     else liveMembersCount++;
 
+    const keepPaidClosedInOverdue =
+      collectionMode === 'OVERDUE' && isLoanClosedOrSettled && effectivePaidOnRouteDate > 0 && isOverdueLoanCandidate;
     if (collectionMode === 'LIVE' && isLastInstCrossed) {
       continue;
     }
-    if (collectionMode === 'OVERDUE' && !isLastInstCrossed) {
+    if (collectionMode === 'OVERDUE' && !isLastInstCrossed && !keepPaidClosedInOverdue) {
       continue;
     }
 
@@ -823,7 +882,8 @@ function buildRouteMemberRows(
     const totalOverdueDue = Math.min(outTotal, balanceDueUpToToday || totalDueUpToToday || expAmt);
 
     // In OVERDUE mode, apply overdue logic; in ALL mode, apply LIVE logic to live accounts and OVERDUE logic to CLOSED_OD accounts
-    const useOverdueGroupTotals = collectionMode === 'OVERDUE' || (collectionMode === 'ALL' && isLastInstCrossed);
+    const useOverdueGroupTotals =
+      collectionMode === 'OVERDUE' || (collectionMode === 'ALL' && (isLastInstCrossed || keepPaidClosedInOverdue || (isLoanClosedOrSettled && effectivePaidOnRouteDate > 0 && isOverdueLoanCandidate)));
     if (useOverdueGroupTotals) {
       groupCollected += effectivePaidOnRouteDate;
       groupRemaining += totalOverdueDue;
@@ -835,6 +895,10 @@ function buildRouteMemberRows(
       groupRemaining += routeAssignedRemaining;
       groupLiveRemaining += routeLiveRemaining;
       groupPaidAfterRoute += paidAfterRouteDateAmt;
+    }
+
+    if (!resolvedLastPayment && latestPaymentByLoanId) {
+      resolvedLastPayment = latestPaymentByLoanId.get(String(l._id)) || null;
     }
 
     memberRows.push({
@@ -930,6 +994,167 @@ function buildRouteMemberRows(
   };
 }
 
+async function computeCollectedEntriesForPeriod(opts: {
+  branchId?: any;
+  periodStart: Date;
+  periodEnd: Date;
+  effectiveStaffId: any;
+  staffNameRegexes: RegExp[];
+  offRouteWeekdayStr?: string;
+}) {
+  const { branchId, periodStart, periodEnd, effectiveStaffId, staffNameRegexes, offRouteWeekdayStr } = opts;
+  const collPayQuery: any = {
+    paymentDate: { $gte: periodStart, $lte: periodEnd },
+    isReversed: false
+  };
+  if (branchId) collPayQuery.branchId = branchId;
+
+  const [markedPayments, ledgerInsts] = await Promise.all([
+    Payment.find(collPayQuery)
+      .select('amount receiptNumber paymentMethod currentAccountId directToOfficeCa referenceNo paymentDate createdAt collectorId collectionLocation loanId groupId customerId installmentNumbers')
+      .populate('customerId', 'name phone customerId')
+      .populate({
+        path: 'loanId',
+        select: 'loanNumber assignedStaffId assignedStaffName customerId collectionDay',
+        populate: { path: 'customerId', select: 'name phone customerId' }
+      })
+      .populate('groupId', 'name groupCode branchId collectionDay staffId staffName')
+      .populate('collectorId', 'name')
+      .lean(),
+    Installment.find({
+      ...(branchId ? { branchId } : {}),
+      paidDate: { $gte: periodStart, $lte: periodEnd },
+      paidAmount: { $gt: 0 },
+      status: { $nin: ['DISCOUNT', 'WAIVED'] }
+    })
+      .select('paidAmount paidDate installmentNumber loanId groupId')
+      .populate({
+        path: 'loanId',
+        select: 'loanNumber assignedStaffId assignedStaffName customerId collectionDay',
+        populate: { path: 'customerId', select: 'name phone customerId' }
+      })
+      .populate('groupId', 'name groupCode branchId collectionDay staffId staffName')
+      .lean()
+  ]);
+
+  const markedPayIds = (markedPayments as any[]).map(p => p._id).filter(Boolean);
+  const pendingRevDocs =
+    markedPayIds.length > 0
+      ? await CollectionDeletionRequest.find({ paymentId: { $in: markedPayIds }, status: 'PENDING' }).select('paymentId').lean()
+      : [];
+  const pendingRevSet = new Set<string>(pendingRevDocs.map((r: any) => String(r.paymentId)));
+
+  const markedPayLoanSet = new Set(
+    (markedPayments as any[]).map(p => String(p.loanId?._id || p.loanId)).filter(Boolean)
+  );
+  const matchesCollStaff = (loanObj: any, grpObj: any, collId?: any) => {
+    if (!effectiveStaffId) return true;
+    const loanStaffId = loanObj?.assignedStaffId ? String(loanObj.assignedStaffId) : '';
+    const loanStaffName = String(loanObj?.assignedStaffName || '');
+    const grpStaffId = grpObj?.staffId ? String(grpObj.staffId) : '';
+    const grpStaffName = String(grpObj?.staffName || '');
+    const collStaffId = collId ? String(collId?._id || collId) : '';
+    const staffIdStr = String(effectiveStaffId);
+    const matchesName = (nm: string) => staffNameRegexes.some((rx) => rx.test(nm));
+    return (
+      loanStaffId === staffIdStr ||
+      grpStaffId === staffIdStr ||
+      collStaffId === staffIdStr ||
+      matchesName(loanStaffName) ||
+      matchesName(grpStaffName)
+    );
+  };
+
+  let collectedTotal = 0;
+  const membersSet = new Set<string>();
+  const entries: any[] = [];
+
+  for (const p of markedPayments as any[]) {
+    if (!matchesCollStaff(p.loanId, p.groupId, p.collectorId)) continue;
+    collectedTotal += p.amount || 0;
+    const custObj = p.customerId && typeof p.customerId === 'object' ? p.customerId : p.loanId?.customerId;
+    const mKey = String(custObj?._id || p.customerId || p.loanId?.customerId?._id || p.loanId?.customerId || p.loanId?._id || p.loanId || '');
+    if (mKey) membersSet.add(mKey);
+    const grpDay = String(p.groupId?.collectionDay || p.loanId?.collectionDay || '').toUpperCase();
+    const assignedIdStr = p.loanId?.assignedStaffId
+      ? String(p.loanId.assignedStaffId)
+      : (p.groupId?.staffId ? String(p.groupId.staffId) : '');
+    const assignedNameStr = String(p.loanId?.assignedStaffName || p.groupId?.staffName || p.collectorId?.name || 'Branch Staff').trim();
+    const collectorIdStr = p.collectorId?._id ? String(p.collectorId._id) : (p.collectorId ? String(p.collectorId) : '');
+    const collectorNameStr = String(p.collectorId?.name || '').trim();
+    const isMarkedByOther = Boolean(
+      collectorNameStr &&
+      (assignedIdStr && collectorIdStr
+        ? collectorIdStr !== assignedIdStr
+        : collectorNameStr.toLowerCase() !== assignedNameStr.toLowerCase())
+    );
+    entries.push({
+      id: String(p._id),
+      branchId: String(p.groupId?.branchId || branchId || ''),
+      reversalPending: pendingRevSet.has(String(p._id)),
+      receiptNumber: p.receiptNumber || '',
+      loanId: String(p.loanId?._id || p.loanId || ''),
+      loanNumber: p.loanId?.loanNumber || '',
+      customerId: String(custObj?._id || ''),
+      customerName: custObj?.name || 'Customer',
+      customerPhone: custObj?.phone || '',
+      groupId: String(p.groupId?._id || p.groupId || ''),
+      groupName: p.groupId?.name || 'Unknown Group',
+      groupCode: p.groupId?.groupCode || null,
+      collectionDay: grpDay,
+      isOffRoute: Boolean(offRouteWeekdayStr && grpDay && grpDay !== offRouteWeekdayStr && (offRouteWeekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
+      staffName: assignedNameStr,
+      assignedStaffName: assignedNameStr,
+      collectorName: collectorNameStr,
+      isMarkedByOther,
+      collectionLocation:
+        p.collectionLocation?.lat != null && p.collectionLocation?.lng != null
+          ? p.collectionLocation
+          : null,
+      installmentNumbers: Array.isArray(p.installmentNumbers) ? p.installmentNumbers : [],
+      paymentMethod: String(p.paymentMethod || 'CASH').toUpperCase(),
+      directToOfficeCa: Boolean(p.directToOfficeCa),
+      referenceNo: p.referenceNo || '',
+      paymentDate: p.paymentDate || p.createdAt,
+      recordedAt: p.createdAt || p.paymentDate,
+      amount: Number(p.amount || 0)
+    });
+  }
+
+  for (const inst of ledgerInsts as any[]) {
+    const lid = String(inst.loanId?._id || inst.loanId || '');
+    if (lid && markedPayLoanSet.has(lid)) continue;
+    if (!matchesCollStaff(inst.loanId, inst.groupId)) continue;
+    collectedTotal += inst.paidAmount || 0;
+    const custObj = inst.loanId?.customerId && typeof inst.loanId.customerId === 'object' ? inst.loanId.customerId : null;
+    const mKey = String(custObj?._id || inst.loanId?.customerId || lid);
+    if (mKey) membersSet.add(mKey);
+    const grpDay = String(inst.groupId?.collectionDay || inst.loanId?.collectionDay || '').toUpperCase();
+    entries.push({
+      id: `LEDGER-${inst._id}`,
+      receiptNumber: 'LEDGER',
+      loanId: lid,
+      loanNumber: inst.loanId?.loanNumber || '',
+      customerId: String(custObj?._id || ''),
+      customerName: custObj?.name || 'Customer',
+      customerPhone: custObj?.phone || '',
+      groupId: String(inst.groupId?._id || inst.groupId || ''),
+      groupName: inst.groupId?.name || 'Unknown Group',
+      groupCode: inst.groupId?.groupCode || null,
+      collectionDay: grpDay,
+      isOffRoute: Boolean(offRouteWeekdayStr && grpDay && grpDay !== offRouteWeekdayStr && (offRouteWeekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
+      staffName: inst.loanId?.assignedStaffName || inst.groupId?.staffName || 'Branch Staff',
+      installmentNumbers: inst.installmentNumber ? [inst.installmentNumber] : [],
+      paymentMethod: 'CASH',
+      paymentDate: inst.paidDate,
+      recordedAt: inst.paidDate,
+      amount: Number(inst.paidAmount || 0)
+    });
+  }
+
+  return { collectedTotal, membersSet, entries };
+}
+
 // Active Collection Staff list for route filtering
 router.get('/staff-list', async (req: Request, res: Response) => {
   try {
@@ -1009,120 +1234,17 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     const perBranchGroupSummaries = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const { effectiveStaffId, staffNameRegexes, groupStaffOr } = await resolveSheetStaffFilter(req, queryStaffId);
-      const collPayQuery: any = {
-        paymentDate: { $gte: collDayStart, $lte: collDayEnd },
-        isReversed: false
-      };
-      if (branch._id) collPayQuery.branchId = branch._id;
-      const [dayMarkedPayments, dayLedgerInsts] = await Promise.all([
-        Payment.find(collPayQuery)
-          .select('amount receiptNumber paymentMethod currentAccountId directToOfficeCa referenceNo paymentDate createdAt collectorId loanId groupId customerId installmentNumbers')
-          .populate('customerId', 'name phone customerId')
-          .populate({
-            path: 'loanId',
-            select: 'loanNumber assignedStaffId assignedStaffName customerId collectionDay',
-            populate: { path: 'customerId', select: 'name phone customerId' }
-          })
-          .populate('groupId', 'name groupCode collectionDay staffId staffName')
-          .populate('collectorId', 'name')
-          .lean(),
-        Installment.find({
-          ...(branch._id ? { branchId: branch._id } : {}),
-          paidDate: { $gte: collDayStart, $lte: collDayEnd },
-          paidAmount: { $gt: 0 },
-          status: { $nin: ['DISCOUNT', 'WAIVED'] }
-        })
-          .select('paidAmount paidDate installmentNumber loanId groupId')
-          .populate({
-            path: 'loanId',
-            select: 'loanNumber assignedStaffId assignedStaffName customerId collectionDay',
-            populate: { path: 'customerId', select: 'name phone customerId' }
-          })
-          .populate('groupId', 'name groupCode collectionDay staffId staffName')
-          .lean()
-      ]);
-
-      const markedPayLoanSet = new Set(
-        (dayMarkedPayments as any[]).map(p => String(p.loanId?._id || p.loanId)).filter(Boolean)
-      );
-      const matchesCollStaff = (loanObj: any, grpObj: any, collId?: any) => {
-        if (!effectiveStaffId) return true;
-        const loanStaffId = loanObj?.assignedStaffId ? String(loanObj.assignedStaffId) : '';
-        const loanStaffName = String(loanObj?.assignedStaffName || '');
-        const grpStaffId = grpObj?.staffId ? String(grpObj.staffId) : '';
-        const grpStaffName = String(grpObj?.staffName || '');
-        const collStaffId = collId ? String(collId?._id || collId) : '';
-        const staffIdStr = String(effectiveStaffId);
-        const matchesName = (nm: string) => staffNameRegexes.some((rx) => rx.test(nm));
-        return (
-          loanStaffId === staffIdStr ||
-          grpStaffId === staffIdStr ||
-          collStaffId === staffIdStr ||
-          matchesName(loanStaffName) ||
-          matchesName(grpStaffName)
-        );
-      };
-
-      for (const p of dayMarkedPayments as any[]) {
-        if (!matchesCollStaff(p.loanId, p.groupId, p.collectorId)) continue;
-        collectedOnCollectionDateTotal += p.amount || 0;
-        const custObj = p.customerId && typeof p.customerId === 'object' ? p.customerId : p.loanId?.customerId;
-        const mKey = String(custObj?._id || p.customerId || p.loanId?.customerId?._id || p.loanId?.customerId || p.loanId?._id || p.loanId || '');
-        if (mKey) collectedMembersOnDateSet.add(mKey);
-        const grpDay = String(p.groupId?.collectionDay || p.loanId?.collectionDay || '').toUpperCase();
-        collectedOnDateEntries.push({
-          id: String(p._id),
-          receiptNumber: p.receiptNumber || '',
-          loanId: String(p.loanId?._id || p.loanId || ''),
-          loanNumber: p.loanId?.loanNumber || '',
-          customerId: String(custObj?._id || ''),
-          customerName: custObj?.name || 'Customer',
-          customerPhone: custObj?.phone || '',
-          groupId: String(p.groupId?._id || p.groupId || ''),
-          groupName: p.groupId?.name || 'Unknown Group',
-          groupCode: p.groupId?.groupCode || null,
-          collectionDay: grpDay,
-          isOffRoute: Boolean(grpDay && grpDay !== weekdayStr && (weekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
-          staffName: p.collectorId?.name || p.loanId?.assignedStaffName || p.groupId?.staffName || 'Branch Staff',
-          installmentNumbers: Array.isArray(p.installmentNumbers) ? p.installmentNumbers : [],
-          paymentMethod: String(p.paymentMethod || 'CASH').toUpperCase(),
-          directToOfficeCa: Boolean(p.directToOfficeCa),
-          referenceNo: p.referenceNo || '',
-          paymentDate: p.paymentDate || p.createdAt,
-          recordedAt: p.createdAt || p.paymentDate,
-          amount: Number(p.amount || 0)
-        });
-      }
-      for (const inst of dayLedgerInsts as any[]) {
-        const lid = String(inst.loanId?._id || inst.loanId || '');
-        if (lid && markedPayLoanSet.has(lid)) continue;
-        if (!matchesCollStaff(inst.loanId, inst.groupId)) continue;
-        collectedOnCollectionDateTotal += inst.paidAmount || 0;
-        const custObj = inst.loanId?.customerId && typeof inst.loanId.customerId === 'object' ? inst.loanId.customerId : null;
-        const mKey = String(custObj?._id || inst.loanId?.customerId || lid);
-        if (mKey) collectedMembersOnDateSet.add(mKey);
-        const grpDay = String(inst.groupId?.collectionDay || inst.loanId?.collectionDay || '').toUpperCase();
-        collectedOnDateEntries.push({
-          id: `LEDGER-${inst._id}`,
-          receiptNumber: 'LEDGER',
-          loanId: lid,
-          loanNumber: inst.loanId?.loanNumber || '',
-          customerId: String(custObj?._id || ''),
-          customerName: custObj?.name || 'Customer',
-          customerPhone: custObj?.phone || '',
-          groupId: String(inst.groupId?._id || inst.groupId || ''),
-          groupName: inst.groupId?.name || 'Unknown Group',
-          groupCode: inst.groupId?.groupCode || null,
-          collectionDay: grpDay,
-          isOffRoute: Boolean(grpDay && grpDay !== weekdayStr && (weekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
-          staffName: inst.loanId?.assignedStaffName || inst.groupId?.staffName || 'Branch Staff',
-          installmentNumbers: inst.installmentNumber ? [inst.installmentNumber] : [],
-          paymentMethod: 'CASH',
-          paymentDate: inst.paidDate,
-          recordedAt: inst.paidDate,
-          amount: Number(inst.paidAmount || 0)
-        });
-      }
+      const periodStats = await computeCollectedEntriesForPeriod({
+        branchId: branch._id,
+        periodStart: collDayStart,
+        periodEnd: collDayEnd,
+        effectiveStaffId,
+        staffNameRegexes,
+        offRouteWeekdayStr: weekdayStr
+      });
+      collectedOnCollectionDateTotal += periodStats.collectedTotal;
+      periodStats.membersSet.forEach((mKey) => collectedMembersOnDateSet.add(mKey));
+      collectedOnDateEntries.push(...periodStats.entries);
 
       const isMonthlyRoute = weekdayStr === 'MONTHLY';
       const query: any = {
@@ -1138,9 +1260,28 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       if (groups.length === 0) return [];
 
       const groupIds = groups.map(g => g._id);
-      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId } = await fetchRouteEntities({
+      const todayUtcEnd = new Date(`${todayIstKey}T23:59:59.999Z`);
+      const hasDifferentToday = endOfDay.getTime() < todayMidnight.getTime() || startOfDay.getTime() > todayUtcEnd.getTime();
+      const {
+        loansByGroup,
+        paymentsByGroup,
+        installmentsByLoan,
+        pendingReversalPaymentIds,
+        offDatePaymentByInstId,
+        paymentAllocsByInstId,
+        latestPaymentByLoanId,
+        overduePaymentsByGroup
+      } = await fetchRouteEntities({
         groupIds,
         paymentDateFilter: { paymentDate: { $gte: startOfDay, $lte: endOfDay } },
+        overdueExtraPaymentFilter: hasDifferentToday
+          ? {
+              $or: [
+                { paymentDate: { $gte: startOfDay, $lte: endOfDay } },
+                { paymentDate: { $gte: todayMidnight, $lte: todayUtcEnd } }
+              ]
+            }
+          : undefined,
         rangeStart: startOfDay,
         rangeEnd: endOfDay,
         todayMidnight,
@@ -1152,6 +1293,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       for (const grp of groups) {
         const grpLoans = loansByGroup.get(String(grp._id)) || [];
         const grpPayments = paymentsByGroup.get(String(grp._id)) || [];
+        const grpOverduePayments = hasDifferentToday ? (overduePaymentsByGroup?.get(String(grp._id)) || []) : grpPayments;
         if (!isMonthlyRoute && grp.collectionDay === 'MONTHLY') {
           if (!doesMonthlyScheduleMatchDate(grp, grpLoans, targetDate) && grpPayments.length === 0) {
             continue;
@@ -1183,7 +1325,9 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           todayIstKey,
           pendingReversalPaymentIds,
           offDatePaymentByInstId,
-          paymentAllocsByInstId
+          paymentAllocsByInstId,
+          latestPaymentByLoanId,
+          grpOverduePayments
         );
 
         totalModeLive += liveMembersCount;
@@ -1293,13 +1437,30 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       if (branch._id) baseQuery.branchId = branch._id;
       if (groupStaffOr) baseQuery.$or = groupStaffOr;
 
-      const groups = await Group.find({ ...baseQuery, collectionDay: { $in: [...weekdays, 'MONTHLY'] } })
-        .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
-        .sort({ groupCode: 1 })
-        .lean();
+      const [groups, weeklyPeriodStats] = await Promise.all([
+        Group.find({ ...baseQuery, collectionDay: { $in: [...weekdays, 'MONTHLY'] } })
+          .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
+          .sort({ groupCode: 1 })
+          .lean(),
+        computeCollectedEntriesForPeriod({
+          branchId: branch._id,
+          periodStart: weekStart,
+          periodEnd: weekEnd,
+          effectiveStaffId,
+          staffNameRegexes
+        })
+      ]);
       const groupIds = groups.map(g => g._id);
 
-      const { loansByGroup, paymentsByGroup, installmentsByLoan, pendingReversalPaymentIds, offDatePaymentByInstId, paymentAllocsByInstId } = await fetchRouteEntities({
+      const {
+        loansByGroup,
+        paymentsByGroup,
+        installmentsByLoan,
+        pendingReversalPaymentIds,
+        offDatePaymentByInstId,
+        paymentAllocsByInstId,
+        latestPaymentByLoanId
+      } = await fetchRouteEntities({
         groupIds,
         paymentDateFilter: { paymentDate: { $gte: weekStart, $lte: weekEnd } },
         rangeStart: weekStart,
@@ -1376,7 +1537,9 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             todayIstKey,
             pendingReversalPaymentIds,
             offDatePaymentByInstId,
-            paymentAllocsByInstId
+            paymentAllocsByInstId,
+            latestPaymentByLoanId,
+            grpAllPayments
           );
 
           totalModeLive += liveMembersCount;
@@ -1437,7 +1600,9 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
 
       return {
         weeklyExpected,
-        weeklyCollected,
+        weeklyCollected: weeklyPeriodStats.collectedTotal,
+        weeklyCollectedMembersCount: weeklyPeriodStats.membersSet.size,
+        collectedEntries: weeklyPeriodStats.entries,
         weeklyRemaining,
         weeklyLiveRemaining,
         weeklyPaidAfterRoute,
@@ -1477,6 +1642,10 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       .flatMap(b => b.allGroupsList)
       .sort(sortGroupsList);
 
+    const weeklyCollectedEntries = perBranchWeekly
+      .flatMap(b => b.collectedEntries || [])
+      .sort((a: any, b: any) => new Date(b.recordedAt || b.paymentDate || 0).getTime() - new Date(a.recordedAt || a.paymentDate || 0).getTime());
+
     const payload = {
       success: true,
       mode: collectionMode,
@@ -1488,6 +1657,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
       weeklySummary: {
         weeklyExpected: perBranchWeekly.reduce((s, b) => s + b.weeklyExpected, 0),
         weeklyCollected: perBranchWeekly.reduce((s, b) => s + b.weeklyCollected, 0),
+        collectedMembersCount: perBranchWeekly.reduce((s, b) => s + (b.weeklyCollectedMembersCount || 0), 0),
         weeklyRemaining: perBranchWeekly.reduce((s, b) => s + b.weeklyRemaining, 0),
         weeklyLiveRemaining: perBranchWeekly.reduce((s, b) => s + b.weeklyLiveRemaining, 0),
         weeklyPaidAfterRoute: perBranchWeekly.reduce((s, b) => s + b.weeklyPaidAfterRoute, 0),
@@ -1495,6 +1665,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
         totalGroups: allGroupsList.length,
         totalMembers: perBranchWeekly.reduce((s, b) => s + b.totalMembers, 0)
       },
+      collectedEntries: weeklyCollectedEntries,
       days,
       groups: allGroupsList
     };
@@ -1750,6 +1921,7 @@ interface SingleCollectionInput {
   checkConflicts?: boolean;
   targetInstallmentOnly?: boolean;
   returnSavings?: boolean;
+  collectionLocation?: unknown;
   user: any;
 }
 
@@ -1790,6 +1962,27 @@ async function withLoanCollectionLock<T>(loanId: string, fn: () => Promise<T>): 
   }
 }
 
+/** Normalize an incoming GPS payload or return undefined if missing/invalid. */
+function buildValidCollectionLocation(rawLocation: any) {
+  const parsed = parseGeoLocation(rawLocation);
+  if (!parsed || parsed === 'INVALID') return undefined;
+  return {
+    lat: parsed.lat,
+    lng: parsed.lng,
+    ...(parsed.accuracy !== undefined ? { accuracy: parsed.accuracy } : {}),
+    capturedAt: parsed.capturedAt || new Date(),
+    isCachedFallback: Boolean(parsed.isCachedFallback)
+  };
+}
+
+/** Reject COLLECTION_STAFF collection submissions when live GPS coordinates are absent or invalid. */
+function isStaffLocationMissing(user: any, validLoc: any): string | null {
+  if (user?.role === 'COLLECTION_STAFF' && !validLoc) {
+    return 'Live GPS location is required for collection staff before marking paid.';
+  }
+  return null;
+}
+
 async function processSingleCollection(input: SingleCollectionInput): Promise<SingleCollectionResult> {
   return withLoanCollectionLock(String(input.loanId || ''), () => processSingleCollectionImpl(input));
 }
@@ -1811,13 +2004,19 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     checkConflicts = false,
     targetInstallmentOnly = false,
     returnSavings = true,
+    collectionLocation,
     user
   } = input;
+  const validCollectionLocation = buildValidCollectionLocation(collectionLocation);
   const shouldReturnSavings = returnSavings !== false && String(returnSavings) !== 'false';
 
   const payAmt = parseFloat(amount);
   if (!loanId || isNaN(payAmt) || payAmt <= 0) {
     return { status: 'FAILED', message: 'Valid loanId and amount are required' };
+  }
+  const gpsErr = isStaffLocationMissing(user, validCollectionLocation);
+  if (gpsErr) {
+    return { status: 'FAILED', message: gpsErr };
   }
 
   // 1. Idempotency check: prevent duplicate records on network retry or re-sync
@@ -2064,6 +2263,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
         groupId: loan.groupId,
         branchId: loan.branchId,
         collectorId: user?.id,
+        ...(validCollectionLocation ? { collectionLocation: validCollectionLocation } : {}),
         paymentDate: paymentDate,
         amount: payAmt,
         paymentMethod,
@@ -2230,7 +2430,8 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       clientMutationId,
       actionType = 'COLLECT',
       targetInstallmentOnly = false,
-      returnSavings = true
+      returnSavings = true,
+      collectionLocation
     } = req.body;
 
     const result = await processSingleCollection({
@@ -2247,6 +2448,7 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       checkConflicts: false,
       targetInstallmentOnly: Boolean(targetInstallmentOnly),
       returnSavings,
+      collectionLocation,
       user: req.user
     });
 
@@ -2307,6 +2509,8 @@ router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (
             expectedInstallmentBalance: item.expectedInstallmentBalance,
             forceApplyNextInstallment: Boolean(item.forceApplyNextInstallment),
             targetInstallmentOnly: Boolean(item.targetInstallmentOnly),
+            returnSavings: item.returnSavings,
+            collectionLocation: item.collectionLocation,
             checkConflicts: true,
             user: req.user
           });
@@ -2343,9 +2547,15 @@ router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (
 // Fast 1-click Collect Entire Group (Requires EDIT permission)
 router.post('/record-group', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { groupId, weekday, paymentMethod = 'CASH', referenceNo = '', currentAccountId = '', remarks = 'Full group collection', collectionDate, mode = 'LIVE', date: customDateStr, returnSavings = true, returnSavingsByLoan = {} } = req.body;
+    const { groupId, weekday, paymentMethod = 'CASH', referenceNo = '', currentAccountId = '', remarks = 'Full group collection', collectionDate, mode = 'LIVE', date: customDateStr, returnSavings = true, returnSavingsByLoan = {}, collectionLocation } = req.body;
+    const validGrpLocation = buildValidCollectionLocation(collectionLocation);
     if (!groupId) {
       res.status(400).json({ success: false, message: 'Valid groupId is required' });
+      return;
+    }
+    const grpGpsErr = isStaffLocationMissing(req.user, validGrpLocation);
+    if (grpGpsErr) {
+      res.status(400).json({ success: false, message: grpGpsErr });
       return;
     }
 
@@ -2515,6 +2725,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
             groupId: loan.groupId,
             branchId: loan.branchId,
             collectorId: req.user?.id,
+            ...(validGrpLocation ? { collectionLocation: validGrpLocation } : {}),
             paymentDate,
             amount: payAmt,
             paymentMethod,

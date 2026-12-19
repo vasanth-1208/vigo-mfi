@@ -168,14 +168,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const syncPermissions = () => {
       if (!navigator.onLine || document.visibilityState !== 'visible') return;
       const now = Date.now();
-      if (now - lastCheckedAt < 5000) return;
+      if (now - lastCheckedAt < 30000) return;
       lastCheckedAt = now;
       void refreshUser();
     };
 
     window.addEventListener('focus', syncPermissions);
     document.addEventListener('visibilitychange', syncPermissions);
-    const intervalId = window.setInterval(syncPermissions, 30000);
+    const intervalId = window.setInterval(syncPermissions, 5 * 60 * 1000);
     return () => {
       window.removeEventListener('focus', syncPermissions);
       document.removeEventListener('visibilitychange', syncPermissions);

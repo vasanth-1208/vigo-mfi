@@ -15,7 +15,8 @@ import {
   X,
   ExternalLink,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  MapPin
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
@@ -27,7 +28,9 @@ import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { sanitizePhoneInput, validateOptionalPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
+import { CustomerLocationModal } from '../components/CustomerLocationModal';
+import { buildGoogleMapsUrl } from '../utils/location';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -43,6 +46,7 @@ export const LoanDetail: React.FC = () => {
   const [manualDiscount, setManualDiscount] = useState<number>(0);
   const [savingsReturnOption, setSavingsReturnOption] = useState<'RETURN_NOW' | 'HOLD'>('RETURN_NOW');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [locationModalCustomer, setLocationModalCustomer] = useState<any | null>(null);
   const [selectedStaffId, setSelectedStaffId] = useState('');
 
   // Edit Loan Modal States (Manager & Admin - All Fields)
@@ -364,9 +368,12 @@ export const LoanDetail: React.FC = () => {
   }
 
   const loanCaps = getPageCapabilities(user, 'loans', extractBranchId(loan.branchId) || selectedBranchId);
+  const custCaps = getPageCapabilities(user, 'customers', extractBranchId(loan.branchId) || selectedBranchId);
   const canEditLoan = loanCaps.canEdit && pageCanEdit;
+  const canEditCustomerLoc = custCaps.canEdit;
   const canDelete = loanCaps.canDelete && pageCanDelete;
   const customerProfileId = loan.customerId?._id || (typeof loan.customerId === 'string' ? loan.customerId : '');
+  const customerObj = typeof loan.customerId === 'object' ? loan.customerId : null;
   const loanCreatedDate = loan.loanDate || loan.disbursedDate || loan.createdAt;
 
   return (
@@ -487,14 +494,38 @@ export const LoanDetail: React.FC = () => {
         {/* Right Column: Open Customer + Action Buttons */}
         <div className="flex flex-col md:items-end justify-between gap-3 shrink-0">
           {customerProfileId && (
-            <Link
-              to={`/customers/${customerProfileId}`}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-xl text-xs shadow-xs transition self-start md:self-end"
-              title="Open customer profile & loan cycle history"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open Customer</span>
-            </Link>
+            <div className="flex items-center gap-2 self-start md:self-end flex-wrap">
+              {customerObj?.location?.lat != null && customerObj?.location?.lng != null && (
+                <a
+                  href={buildGoogleMapsUrl(customerObj.location)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center p-2 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-300 rounded-xl shadow-xs transition"
+                  title={`Open Customer Location (${Number(customerObj.location.lat).toFixed(5)}, ${Number(customerObj.location.lng).toFixed(5)})`}
+                >
+                  <MapPin className="w-4 h-4" />
+                </a>
+              )}
+              {canEditCustomerLoc && customerObj && (
+                <button
+                  type="button"
+                  onClick={() => setLocationModalCustomer(customerObj)}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 bg-[#edf5ef] hover:bg-emerald-100 text-emerald-900 font-bold rounded-xl text-xs border border-[#cde0d3] shadow-xs transition cursor-pointer"
+                  title={customerObj?.location?.lat != null ? 'Edit Customer Location' : 'Add Customer Location'}
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{customerObj?.location?.lat != null ? 'Edit Loc' : 'Add Loc'}</span>
+                </button>
+              )}
+              <Link
+                to={`/customers/${customerProfileId}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold rounded-xl text-xs shadow-xs transition"
+                title="Open customer profile & loan cycle history"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Customer</span>
+              </Link>
+            </div>
           )}
 
           {/* Action Buttons */}
@@ -563,59 +594,141 @@ export const LoanDetail: React.FC = () => {
       </div>
 
       {/* Field KYC Verification Credentials Card */}
-      <div className="bg-[#ffffff] p-5 rounded-2xl border border-[#cde0d3] shadow-xs space-y-3">
-        <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-amber-700" />
-            <h3 className="text-xs font-black text-stone-900 uppercase tracking-wider">
-              Field KYC Identity Verification Details
-            </h3>
-          </div>
-          <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-            loan.verification?.status === 'SUBMITTED' || loan.status === 'VERIFIED'
-              ? 'bg-emerald-100 text-emerald-800'
-              : 'bg-amber-100 text-amber-900'
-          }`}>
-            {loan.verification?.status === 'SUBMITTED' || loan.status === 'VERIFIED'
-              ? `Verified by ${loan.verification?.verifiedByName || loan.assignedStaffName || 'Staff'}`
-              : 'Verification Pending'}
-          </span>
-        </div>
+      {(() => {
+        const smartCardVal = loan.verification?.smartCardNumber || customerObj?.smartCardNumber || '';
+        const aadhaarVal = loan.verification?.aadharNumber || customerObj?.aadharNumber || '';
+        const voterIdVal = loan.verification?.voterIdNumber || customerObj?.voterIdNumber || '';
+        const panVal = loan.verification?.panNumber || customerObj?.panNumber || '';
+        const hasAllFourKyc = Boolean(smartCardVal && aadhaarVal && voterIdVal && panVal);
+        const isPostVerifyStatus = ['VERIFIED', 'APPROVED', 'DISBURSED', 'ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'].includes(loan.status);
+        const isKycVerified =
+          loan.verification?.status === 'SUBMITTED' ||
+          loan.verification?.status === 'APPROVED' ||
+          loan.status === 'VERIFIED' ||
+          hasAllFourKyc ||
+          (isPostVerifyStatus && Boolean(aadhaarVal));
+        const verifiedByLabel =
+          loan.verification?.verifiedByName ||
+          loan.verification?.verifiedBy?.name ||
+          loan.approvedBy?.name ||
+          loan.assignedStaffName ||
+          '';
+        const guardianText = formatGuardianDisplay(
+          loan.spouseName || customerObj?.spouseName,
+          loan.guardianRelation || customerObj?.guardianRelation
+        );
+        const nomineeNameVal = loan.nomineeName || customerObj?.nomineeName;
+        const nomineeRelVal = loan.nomineeRelationship || customerObj?.nomineeRelationship || 'Spouse';
+        const areaText = customerObj?.area || loan.area || '';
+        const addressDisplay = customerObj?.address
+          ? (areaText ? `${customerObj.address}, ${areaText}` : customerObj.address)
+          : (areaText || '—');
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
-            <p className="text-[10px] font-bold text-stone-500 uppercase">1. Smart Card Number</p>
-            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-              {loan.verification?.smartCardNumber || loan.customerId?.smartCardNumber || 'Pending'}
-            </p>
-          </div>
-          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
-            <p className="text-[10px] font-bold text-stone-500 uppercase">2. Aadhaar Number</p>
-            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-              {loan.verification?.aadharNumber || loan.customerId?.aadharNumber || 'Pending'}
-            </p>
-          </div>
-          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
-            <p className="text-[10px] font-bold text-stone-500 uppercase">3. Voter ID Number</p>
-            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-              {loan.verification?.voterIdNumber || loan.customerId?.voterIdNumber || 'Pending'}
-            </p>
-          </div>
-          <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
-            <p className="text-[10px] font-bold text-stone-500 uppercase">4. PAN Number</p>
-            <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-              {loan.verification?.panNumber || loan.customerId?.panNumber || 'Pending'}
-            </p>
-          </div>
-        </div>
+        return (
+          <div className="bg-[#ffffff] p-5 rounded-2xl border border-[#cde0d3] shadow-xs space-y-3">
+            <div className="flex items-center justify-between border-b border-[#dcebe0] pb-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-700" />
+                <h3 className="text-xs font-black text-stone-900 uppercase tracking-wider">
+                  Field KYC Identity Verification Details
+                </h3>
+              </div>
+              <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                isKycVerified
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-amber-100 text-amber-900'
+              }`}>
+                {isKycVerified
+                  ? (verifiedByLabel ? `Verified by ${verifiedByLabel}` : 'KYC Verified')
+                  : 'Verification Pending'}
+              </span>
+            </div>
 
-        {loan.verification?.remarks && (
-          <div className="p-3 bg-[#edf5ef] rounded-xl border border-[#cde0d3] text-xs">
-            <span className="font-bold text-[#164b29]">Field Staff Observations: </span>
-            <span className="text-stone-700 font-medium italic">"{loan.verification.remarks}"</span>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+              <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+                <p className="text-[10px] font-bold text-stone-500 uppercase">1. Smart Card Number</p>
+                <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                  {smartCardVal || 'Pending'}
+                </p>
+              </div>
+              <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+                <p className="text-[10px] font-bold text-stone-500 uppercase">2. Aadhaar Number</p>
+                <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                  {aadhaarVal || 'Pending'}
+                </p>
+              </div>
+              <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+                <p className="text-[10px] font-bold text-stone-500 uppercase">3. Voter ID Number</p>
+                <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                  {voterIdVal || 'Pending'}
+                </p>
+              </div>
+              <div className="bg-[#f2f8f4] p-2.5 rounded-xl border border-[#dcebe0]">
+                <p className="text-[10px] font-bold text-stone-500 uppercase">4. PAN Number</p>
+                <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                  {panVal || 'Pending'}
+                </p>
+              </div>
+            </div>
+
+            {/* Family, Nominee & Residential Address / Location */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-[#dcebe0]">
+              <div className="bg-[#f2f8f4] p-3 rounded-xl border border-[#cde0d3]">
+                <span className="text-[10px] font-bold text-stone-500 uppercase block mb-1">Spouse / Father Name</span>
+                <span className="font-bold text-stone-900 text-sm">
+                  {guardianText || '—'}
+                </span>
+              </div>
+              <div className="bg-[#f2f8f4] p-3 rounded-xl border border-[#cde0d3]">
+                <span className="text-[10px] font-bold text-stone-500 uppercase block mb-1">Nominee &amp; Relationship</span>
+                <span className="font-bold text-stone-900 text-sm">
+                  {nomineeNameVal ? `${nomineeNameVal} (${nomineeRelVal})` : '—'}
+                </span>
+              </div>
+              <div className="bg-[#f2f8f4] p-3 rounded-xl border border-[#cde0d3]">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-[10px] font-bold text-stone-500 uppercase">Residential Address &amp; Location</span>
+                  {canEditCustomerLoc && customerObj && (
+                    <button
+                      type="button"
+                      onClick={() => setLocationModalCustomer(customerObj)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 transition cursor-pointer"
+                      title="Edit customer location by typing coordinates or using GPS"
+                    >
+                      <Edit3 className="w-2.5 h-2.5" />
+                      <span>{customerObj?.location?.lat != null ? 'Edit Location' : 'Add Location'}</span>
+                    </button>
+                  )}
+                </div>
+                <span className="font-medium text-stone-800 text-xs block">
+                  {addressDisplay}
+                </span>
+                {customerObj?.location?.lat != null && customerObj?.location?.lng != null && (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <a
+                      href={buildGoogleMapsUrl(customerObj.location)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[11px] font-bold transition"
+                      title={`Open Location (${Number(customerObj.location.lat).toFixed(5)}, ${Number(customerObj.location.lng).toFixed(5)})`}
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      <span className="font-mono">{Number(customerObj.location.lat).toFixed(5)}, {Number(customerObj.location.lng).toFixed(5)}</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {loan.verification?.remarks && (
+              <div className="p-3 bg-[#edf5ef] rounded-xl border border-[#cde0d3] text-xs">
+                <span className="font-bold text-[#164b29]">Field Staff Observations: </span>
+                <span className="text-stone-700 font-medium italic">"{loan.verification.remarks}"</span>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Financial Account Summary Cards */}
       <div className={`grid grid-cols-2 ${loan.earlySettlementDiscount > 0 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-4`}>
@@ -1655,6 +1768,10 @@ export const LoanDetail: React.FC = () => {
           </div>
         </div>
       )}
+      <CustomerLocationModal
+        customer={locationModalCustomer}
+        onClose={() => setLocationModalCustomer(null)}
+      />
     </div>
   );
 };

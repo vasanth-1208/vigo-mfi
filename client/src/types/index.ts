@@ -208,10 +208,13 @@ export interface Loan {
 export interface EnquiryMemberKYC {
   memberIndex: number;
   memberName: string;
+  guardianRelation?: 'W/O' | 'D/O' | 'S/O' | 'C/O' | '';
   spouseName: string;
   nomineeName: string;
   nomineeRelationship: string;
   phone?: string;
+  location?: { lat: number; lng: number; updatedAt?: string } | null;
+  locationText?: string;
   smartCardNumber: string;
   aadharNumber: string;
   voterIdNumber: string;

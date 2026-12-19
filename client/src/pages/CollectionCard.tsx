@@ -71,16 +71,15 @@ function formatCardDate(val?: string | Date | null): string {
 function getFrequencyTenureText(loan: any): string {
   if (!loan) return '';
   if (isMonthlyLoan(loan)) {
-    return `MONTHLY  /  ${loan.tenureWeeks || 0} MONTHS`;
+    return `MONTHLY    /    ${loan.tenureWeeks || 0} MONTHS`;
   }
-  return `WEEKLY  /  ${loan.tenureWeeks || 0} WEEKS`;
+  return `WEEKLY    /    ${loan.tenureWeeks || 0} WEEKS`;
 }
 
 interface CardSheetProps {
   loan: any;
   installments: any[];
   cardConfig: BranchCardConfig;
-  showPaidDates: boolean;
   overrides: {
     guardianRelation: string;
     guardianName: string;
@@ -96,7 +95,6 @@ const CardSheets: React.FC<CardSheetProps> = ({
   loan,
   installments,
   cardConfig,
-  showPaidDates,
   overrides,
   sheet1Ref,
   sheet2Ref
@@ -116,7 +114,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
   const rightRows = useMemo(() => Array.from({ length: 25 }, (_, i) => i + 36), []);
 
   const closedDateText =
-    showPaidDates && (loan.status === 'CLOSED' || loan.status === 'SETTLED') && (loan.closedDate || loan.settledDate)
+    (loan.status === 'CLOSED' || loan.status === 'SETTLED') && (loan.closedDate || loan.settledDate)
       ? formatCardDate(loan.closedDate || loan.settledDate)
       : '';
 
@@ -134,7 +132,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
   const baseSheetStyle: React.CSSProperties = {
     width: '355.6mm',
     height: '215.9mm',
-    padding: '10.45mm 15.3mm 10.45mm 15.3mm',
+    padding: '10.45mm 11.1mm 10.45mm 24.5mm',
     boxSizing: 'border-box',
     backgroundColor: '#ffffff',
     color: '#003399',
@@ -151,15 +149,15 @@ const CardSheets: React.FC<CardSheetProps> = ({
     closingFooterContent?: React.ReactNode
   ) => {
     const colWidths = isRightHalf
-      ? ['15mm', '30mm', '15mm', '17.5mm', '17.5mm', '27.5mm', '35mm']
-      : ['15mm', '27.5mm', '15mm', '17.5mm', '17.5mm', '27.5mm', '37.5mm'];
+      ? ['14.5mm', '29mm', '14.5mm', '17mm', '17mm', '26mm', '33mm']
+      : ['14.5mm', '27mm', '14.5mm', '17mm', '17mm', '26mm', '35mm'];
     const rowHeight = '5.05mm';
 
     return (
-      <div style={{ width: '157.5mm', backgroundColor: '#ffffff' }}>
+      <div style={{ width: '151mm', backgroundColor: '#ffffff' }}>
         <table
           style={{
-            width: '157.5mm',
+            width: '151mm',
             borderCollapse: 'collapse',
             tableLayout: 'fixed',
             backgroundColor: '#ffffff',
@@ -197,19 +195,17 @@ const CardSheets: React.FC<CardSheetProps> = ({
                   border: '1px solid #000000',
                   backgroundColor: '#ffffff',
                   color: '#000000',
-                  padding: '0.5mm 1mm',
+                  padding: '0.5mm 0.5mm',
                   textAlign: 'center',
                   verticalAlign: 'middle',
                   fontWeight: 700,
-                  fontSize: '12pt',
+                  fontSize: '11pt',
                   lineHeight: 1.2
                 }}
               >
-                <AiswaryaText text="பணம்" color="#000000" />
+                <AiswaryaText text="பணம் செலுத்த" color="#000000" />
                 <br />
-                <AiswaryaText text="செலுத்திய" color="#000000" />
-                <br />
-                <AiswaryaText text="தேதி" color="#000000" />
+                <AiswaryaText text="வேண்டிய தேதி" color="#000000" />
               </th>
               <th
                 colSpan={4}
@@ -271,10 +267,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
             {rowNumbers.map((num) => {
               const inst = instMap.get(num);
               const hasInst = Boolean(inst);
-              const paidDateStr =
-                showPaidDates && inst && (inst.paidAmount > 0 || inst.status === 'PAID') && inst.paidDate
-                  ? formatCardDate(inst.paidDate)
-                  : '';
+              const dueDateStr = inst && inst.dueDate ? formatCardDate(inst.dueDate) : '';
 
               return (
                 <tr key={num} style={{ height: rowHeight }}>
@@ -301,7 +294,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
                       fontFamily: "'Times New Roman', serif"
                     }}
                   >
-                    {paidDateStr}
+                    {dueDateStr}
                   </td>
                   <td
                     style={{
@@ -398,13 +391,13 @@ const CardSheets: React.FC<CardSheetProps> = ({
             height: '100%'
           }}
         >
-          {/* LEFT HALF: BACK COVER (AIM, PLEDGE, RULES) - 157.5mm symmetric with Front Cover & Page 2 */}
+          {/* LEFT HALF: BACK COVER (AIM, PLEDGE, RULES) - 151mm symmetric with Front Cover & Page 2 */}
           <div
             style={{
-              width: '157.5mm',
+              width: '151mm',
               height: '195mm',
               border: '1px solid #000000',
-              padding: '3.5mm 5mm 5mm',
+              padding: '3.5mm 4.5mm 5mm',
               boxSizing: 'border-box',
               display: 'flex',
               flexDirection: 'column',
@@ -528,10 +521,10 @@ const CardSheets: React.FC<CardSheetProps> = ({
           {/* RIGHT HALF: FRONT COVER (EXACT DOCX LAYOUT) */}
           <div
             style={{
-              width: '157.5mm',
+              width: '151mm',
               height: '195mm',
               border: '1px solid #000000',
-              padding: '3.5mm 5mm 6.5mm',
+              padding: '3.5mm 4.5mm 6.5mm',
               boxSizing: 'border-box',
               display: 'flex',
               flexDirection: 'column',
@@ -547,8 +540,8 @@ const CardSheets: React.FC<CardSheetProps> = ({
                   position: 'absolute',
                   top: '3.5mm',
                   right: '3.5mm',
-                  width: '46.2mm',
-                  height: '36mm',
+                  width: '44mm',
+                  height: '35mm',
                   border: '1px solid #4472c4',
                   backgroundColor: '#ffffff',
                   display: 'flex',
@@ -591,7 +584,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
                 </div>
               </div>
 
-              <div style={{ borderTop: '1px solid #003399', margin: '2mm -5mm 1.5mm -5mm' }} />
+              <div style={{ borderTop: '1px solid #003399', margin: '2mm -4.5mm 1.5mm -4.5mm' }} />
 
               <div
                 style={{
@@ -635,7 +628,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
                     key={row.label}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '71mm 4mm 1fr',
+                      gridTemplateColumns: '73mm 4mm 1fr',
                       alignItems: 'baseline',
                       lineHeight: 1.25,
                       color: '#003399'
@@ -645,7 +638,7 @@ const CardSheets: React.FC<CardSheetProps> = ({
                       <AiswaryaText text={row.label} color="#003399" />
                     </span>
                     <span style={{ fontWeight: 700, fontSize: '14pt', color: '#003399', fontFamily: "'Times New Roman', serif" }}>:</span>
-                    <span style={{ fontWeight: row.bold ? 700 : 400, fontSize: '12pt', paddingLeft: '3.5mm', wordBreak: 'break-word', color: '#003399' }}>
+                    <span style={{ fontWeight: row.bold ? 700 : 400, fontSize: '12pt', paddingLeft: '3.5mm', wordBreak: 'break-word', whiteSpace: 'pre-wrap', color: '#003399' }}>
                       <AiswaryaText text={row.value} color="#003399" />
                     </span>
                   </div>
@@ -653,16 +646,16 @@ const CardSheets: React.FC<CardSheetProps> = ({
               </div>
             </div>
 
-            {/* FRONT COVER BOTTOM SIGNATURES (Exact 13pt matching docx) */}
+            {/* FRONT COVER BOTTOM SIGNATURES (Equal ~9.8mm gaps at 12pt) */}
             <div
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'flex-end',
-                gap: '3mm',
-                fontSize: '13pt',
+                gap: '4mm',
+                fontSize: '12pt',
                 fontWeight: 500,
-                padding: '1mm 2mm 0',
+                padding: '1mm 3.5mm 0',
                 color: '#003399'
               }}
             >
@@ -771,8 +764,8 @@ export const CollectionCard: React.FC = () => {
   const { canEdit: canEditBranches } = usePagePermission('branches');
   const { canEdit: canEditLoans } = usePagePermission('loans');
 
-  const [showPaidDates, setShowPaidDates] = useState(false);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [isPrintingPdf, setIsPrintingPdf] = useState(false);
   const [isEditCardModalOpen, setIsEditCardModalOpen] = useState(false);
   const [isFieldEditOpen, setIsFieldEditOpen] = useState(false);
   const [previewScale, setPreviewScale] = useState(1);
@@ -828,7 +821,7 @@ export const CollectionCard: React.FC = () => {
     };
   }, [loan, userOverrides]);
 
-  // Responsive preview zoom so 355.6mm fits comfortably inside the viewport without horizontal scrolling or affecting PDF export
+  // Responsive preview zoom so 355.6mm Legal fits comfortably inside the viewport without horizontal scrolling or affecting PDF export
   useEffect(() => {
     const updateScale = () => {
       const wrapperEl = previewWrapperRef.current;
@@ -911,30 +904,85 @@ export const CollectionCard: React.FC = () => {
     });
   };
 
+  const buildCardPdfDoc = async () => {
+    const safeCust = String(loan.customerId?.name || loan.customerName || 'Customer')
+      .trim()
+      .replace(/[^A-Za-z0-9._-]+/g, '_');
+    const safeLoan = formatShortLoanNumber(loan.loanNumber).replace(/[^A-Za-z0-9._-]+/g, '_');
+    const fileName = `${safeLoan}_${safeCust}_Collection_Card.pdf`;
+
+    const pdf = await generateCollectionCardVectorPdf({
+      loan,
+      installments,
+      cardConfig,
+      overrides,
+      fileName
+    });
+    return { pdf, fileName };
+  };
+
   const handleDownloadPdf = async () => {
     if (!loan) return;
     setIsGeneratingPdf(true);
     try {
-      const safeCust = String(loan.customerId?.name || loan.customerName || 'Customer')
-        .trim()
-        .replace(/[^A-Za-z0-9._-]+/g, '_');
-      const safeLoan = formatShortLoanNumber(loan.loanNumber).replace(/[^A-Za-z0-9._-]+/g, '_');
-      const fileName = `${safeLoan}_${safeCust}_Collection_Card.pdf`;
-
-      const pdf = await generateCollectionCardVectorPdf({
-        loan,
-        installments,
-        cardConfig,
-        showPaidDates,
-        overrides,
-        fileName
-      });
+      const { pdf, fileName } = await buildCardPdfDoc();
       pdf.save(fileName);
     } catch (err: any) {
       console.error('Collection card PDF error:', err);
       alert(err?.message || 'Could not generate PDF. You can use Print Card -> Save as PDF.');
     } finally {
       setIsGeneratingPdf(false);
+    }
+  };
+
+  const handlePrintCard = async () => {
+    if (!loan) return;
+    setIsPrintingPdf(true);
+    try {
+      const { pdf } = await buildCardPdfDoc();
+      const blob = pdf.output('blob');
+      const blobUrl = URL.createObjectURL(blob);
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+      const cleanup = () => {
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {
+            // ignore
+          }
+          iframe.remove();
+        }, 60_000);
+      };
+      iframe.onload = () => {
+        try {
+          const win = iframe.contentWindow;
+          if (win) {
+            win.focus();
+            win.print();
+            cleanup();
+            return;
+          }
+        } catch {
+          // Fallback to new tab if browser blocks iframe printing
+        }
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        cleanup();
+      };
+      iframe.src = blobUrl;
+      document.body.appendChild(iframe);
+    } catch (err: any) {
+      console.error('Collection card print error:', err);
+      window.print();
+    } finally {
+      setIsPrintingPdf(false);
     }
   };
 
@@ -960,7 +1008,7 @@ export const CollectionCard: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* Dynamic Print Page Size Lock: exact US Legal Landscape (355.6mm x 215.9mm / 14in x 8.5in) */}
+      {/* Dynamic Print Page Size Lock: Legal Landscape (355.6mm x 215.9mm) w/ 151mm halves shifted 0.5cm outward (24.5mm L, 11.1mm R -> 18mm center gap) on both pages */}
       <style>{`
         @media print {
           @page {
@@ -1012,23 +1060,12 @@ export const CollectionCard: React.FC = () => {
                 Collection Card ({formatShortLoanNumber(loan.loanNumber)})
               </h1>
               <p className="text-[11px] text-stone-500 dark:text-stone-400 truncate">
-                {branchObj?.name || 'Branch'} &bull; 355.6 &times; 215.9 mm (Legal)
+                {branchObj?.name || 'Branch'} &bull; 355.6 &times; 215.9 mm (Legal &bull; 34.1 cm Safe Margins)
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {/* Blank vs Paid Dates Switch */}
-            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold text-stone-700 dark:text-stone-200 cursor-pointer select-none whitespace-nowrap">
-              <input
-                type="checkbox"
-                checked={showPaidDates}
-                onChange={(e) => setShowPaidDates(e.target.checked)}
-                className="accent-amber-600 rounded cursor-pointer"
-              />
-              <span>With Paid Dates</span>
-            </label>
-
             <button
               type="button"
               onClick={() => setIsFieldEditOpen((v) => !v)}
@@ -1053,11 +1090,12 @@ export const CollectionCard: React.FC = () => {
               <>
                 <button
                   type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs cursor-pointer transition whitespace-nowrap"
+                  disabled={isPrintingPdf}
+                  onClick={handlePrintCard}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs cursor-pointer transition disabled:opacity-50 whitespace-nowrap"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  <span>Print Card</span>
+                  <span>{isPrintingPdf ? 'Preparing Print...' : 'Print Card'}</span>
                 </button>
 
                 <button
@@ -1156,7 +1194,6 @@ export const CollectionCard: React.FC = () => {
               loan={loan}
               installments={installments}
               cardConfig={cardConfig}
-              showPaidDates={showPaidDates}
               overrides={overrides}
             />
           </div>

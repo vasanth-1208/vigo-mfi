@@ -18,6 +18,7 @@ import { getNextReceiptNumber } from '../services/receiptService';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
 import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import { parseGeoLocation } from '../utils/locationParser';
 import { authenticate } from '../middleware/auth';
 import {
   assertBranchActionPermission,
@@ -227,7 +228,7 @@ const runLoanQuery = (
   const cursor: any = Loan.find(q);
   if (compact) cursor.select('-weekSplit');
   return cursor
-    .populate('customerId', 'name phone customerId area smartCardNumber aadharNumber voterIdNumber panNumber guardianRelation spouseName')
+    .populate('customerId', 'name phone customerId area address location smartCardNumber aadharNumber voterIdNumber panNumber guardianRelation spouseName nomineeName nomineeRelationship')
     .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
     .populate('branchId', 'name code')
     .populate('assignedStaffId', 'name username phone')
@@ -2096,8 +2097,18 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       monthlyScheduleType = 'DATE_OF_MONTH',
       monthlyDayOfMonth = 5,
       monthlyWeekOrdinal = 2,
-      monthlyWeekday = 'FRIDAY'
+      monthlyWeekday = 'FRIDAY',
+      location
     } = req.body;
+
+    const parsedLocation = parseGeoLocation(location);
+    if (parsedLocation === 'INVALID') {
+      res.status(400).json({
+        success: false,
+        message: 'Invalid customer location coordinates. Use format "lat, lng" (e.g. 10.6589, 77.0087).'
+      });
+      return;
+    }
 
     const custPhoneCheck = validatePhone10(customerPhone, { fieldLabel: 'Customer Phone No', required: true });
     const nomPhoneCheck = validatePhone10(nomineePhone, { fieldLabel: 'Nominee Phone No', required: true });
@@ -2178,6 +2189,9 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         if (aadharNumber) customer.aadharNumber = aadharNumber.trim();
         if (voterIdNumber) customer.voterIdNumber = voterIdNumber.trim();
         if (panNumber) customer.panNumber = panNumber.trim().toUpperCase();
+        if (parsedLocation) {
+          customer.location = { lat: parsedLocation.lat, lng: parsedLocation.lng, updatedAt: new Date() };
+        }
         await customer.save();
       } else {
         const newCustId = customCustomerId || await getNextCustomerId(bCode);
@@ -2195,6 +2209,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
           voterIdNumber: voterIdNumber ? voterIdNumber.trim() : '',
           panNumber: panNumber ? panNumber.trim().toUpperCase() : '',
           area: area.trim(),
+          ...(parsedLocation ? { location: { lat: parsedLocation.lat, lng: parsedLocation.lng, updatedAt: new Date() } } : {}),
           branchId,
           status: 'ACTIVE'
         });
@@ -2440,6 +2455,17 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         nomineeRelationship: customer.nomineeRelationship || '',
         customerPhone: customer.phone || '',
         nomineePhone: customer.nomineePhone || '',
+        verification: {
+          smartCardNumber: String(smartCardNumber || customer.smartCardNumber || '').trim(),
+          aadharNumber: String(aadharNumber || customer.aadharNumber || '').trim(),
+          voterIdNumber: String(voterIdNumber || customer.voterIdNumber || '').trim(),
+          panNumber: String(panNumber || customer.panNumber || '').trim().toUpperCase(),
+          remarks: '',
+          verifiedBy: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? (mgrId as any) : null,
+          verifiedByName: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? mgrName : '',
+          verifiedAt: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? new Date() : null,
+          status: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? 'APPROVED' : 'PENDING'
+        },
         weekSplit: splitSchedule,
         monthlyScheduleType: frequency === 'MONTHLY' ? monthlyScheduleType : undefined,
         monthlyDayOfMonth: frequency === 'MONTHLY' && monthlyScheduleType === 'DATE_OF_MONTH' ? Number(monthlyDayOfMonth) : undefined,

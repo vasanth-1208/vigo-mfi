@@ -9,7 +9,8 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
-import { validatePhone10 } from '../utils/phoneValidation';
+import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import { parseGeoLocation } from '../utils/locationParser';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -253,6 +254,8 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       nomineeName,
       nomineeRelationship,
       phone,
+      guardianRelation,
+      location,
       smartCardNumber,
       aadharNumber,
       voterIdNumber,
@@ -260,6 +263,12 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       remarks,
       totalGroupMembers
     } = req.body;
+
+    const parsedMemberLoc = parseGeoLocation(location);
+    if (parsedMemberLoc === 'INVALID') {
+      res.status(400).json({ success: false, message: 'Invalid member location coordinates. Use format "lat, lng" (e.g. 10.6589, 77.0087).' });
+      return;
+    }
 
     const located = await findTenantForId<any>(() => Enquiry.findById(req.params.id));
     if (!located || !located.doc) {
@@ -333,10 +342,12 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
     const memberData: IEnquiryMemberKYC = {
       memberIndex: idx,
       memberName: String(memberName).trim(),
+      guardianRelation: normalizeGuardianRelation(guardianRelation),
       spouseName: String(spouseName).trim(),
       nomineeName: String(nomineeName).trim(),
       nomineeRelationship: nomineeRelationship ? String(nomineeRelationship).trim() : 'Spouse',
       phone: memberPhoneCheck.value,
+      ...(parsedMemberLoc ? { location: { lat: parsedMemberLoc.lat, lng: parsedMemberLoc.lng, updatedAt: new Date() } } : {}),
       smartCardNumber: String(smartCardNumber).trim(),
       aadharNumber: String(aadharNumber).trim(),
       voterIdNumber: String(voterIdNumber).trim(),
@@ -563,13 +574,24 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
           return;
         }
 
+        const mLoc = parseGeoLocation(m.location);
+        if (mLoc === 'INVALID') {
+          res.status(400).json({
+            success: false,
+            message: `Member #${i + 1} (${m.memberName || 'Unnamed'}): Invalid location coordinates.`
+          });
+          return;
+        }
+
         parsedMembers.push({
           memberIndex: m.memberIndex || (i + 1),
           memberName: String(m.memberName).trim(),
+          guardianRelation: normalizeGuardianRelation(m.guardianRelation),
           spouseName: m.spouseName ? String(m.spouseName).trim() : '',
           nomineeName: m.nomineeName ? String(m.nomineeName).trim() : '',
           nomineeRelationship: m.nomineeRelationship ? String(m.nomineeRelationship).trim() : 'Spouse',
           phone: mPhoneCheck.value,
+          ...(mLoc ? { location: { lat: mLoc.lat, lng: mLoc.lng, updatedAt: new Date() } } : {}),
           smartCardNumber: String(m.smartCardNumber).trim(),
           aadharNumber: String(m.aadharNumber).trim(),
           voterIdNumber: String(m.voterIdNumber).trim(),

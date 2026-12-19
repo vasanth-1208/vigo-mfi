@@ -7,7 +7,6 @@ export interface CollectionCardPdfParams {
   loan: any;
   installments: any[];
   cardConfig: BranchCardConfig;
-  showPaidDates: boolean;
   overrides: {
     guardianRelation?: string;
     guardianName: string;
@@ -77,9 +76,9 @@ export function formatPdfCardDate(val?: string | Date | null): string {
 function getFrequencyTenureLine(loan: any): string {
   if (!loan) return '';
   if (String(loan.productType || '').toUpperCase() === 'MONTHLY') {
-    return `MONTHLY  /  ${loan.tenureWeeks || 0} MONTHS`;
+    return `MONTHLY    /    ${loan.tenureWeeks || 0} MONTHS`;
   }
-  return `WEEKLY  /  ${loan.tenureWeeks || 0} WEEKS`;
+  return `WEEKLY    /    ${loan.tenureWeeks || 0} WEEKS`;
 }
 
 function measureMixedWidth(doc: jsPDF, text: string, pt: number, bold: boolean): number {
@@ -152,6 +151,8 @@ function drawMixedText(
 }
 
 function wrapMixedText(doc: jsPDF, text: string, pt: number, maxWidthMm: number, bold = false): string[] {
+  if (!text) return [''];
+  if (measureMixedWidth(doc, text, pt, bold) <= maxWidthMm) return [text];
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length === 0) return [''];
   const lines: string[] = [];
@@ -202,10 +203,11 @@ export async function generateCollectionCardVectorPdf(
   doc.addFileToVFS('tamil_aishwarya.ttf', fontB64);
   doc.addFont('tamil_aishwarya.ttf', 'TamilAiswarya', 'normal');
 
-  const { loan, installments, cardConfig, showPaidDates, overrides } = params;
+  const { loan, installments, cardConfig, overrides } = params;
   const customer = loan.customerId || {};
   const group = loan.groupId || {};
-  const OX = 5.3; // Center 325mm booklet symmetrically on US Legal Landscape (355.6mm x 215.9mm -> 15.3mm L/R margins)
+  const BW = 151.0; // Each card half width
+  const LX = 24.5; // Page 1 Back Cover shifted 5mm outward from center spine (24.5..175.5mm)
   const TY = 10.45; // Symmetrical top & bottom margins (10.45mm top + 195mm box + 10.45mm bottom = 215.9mm)
   const BY = TY + 195; // 205.45mm bottom edge
 
@@ -213,14 +215,14 @@ export async function generateCollectionCardVectorPdf(
   doc.setFillColor(255, 255, 255);
   doc.rect(0, 0, 355.6, 215.9, 'F');
 
-  // --- LEFT BOX: BACK COVER (x=15.3..172.8, y=10.45..205.45, w=157.5, h=195) ---
+  // --- LEFT BOX: BACK COVER (x=24.5..175.5, y=10.45..205.45, w=151.0, h=195) ---
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.28);
-  doc.rect(10 + OX, TY, 157.5, 195);
+  doc.rect(LX, TY, BW, 195);
 
-  const leftCenter = 10 + OX + 157.5 / 2;
+  const leftCenter = LX + BW / 2;
   drawMixedText(doc, cardConfig.aimTitle, leftCenter, TY + 8.2, 14, BLUE, { bold: true, align: 'center', underline: true });
-  const aimLines = wrapMixedText(doc, cardConfig.aimText, 12, 145, false);
+  const aimLines = wrapMixedText(doc, cardConfig.aimText, 12, 140, false);
   let leftY = TY + 16.2;
   for (const ln of aimLines) {
     drawMixedText(doc, ln, leftCenter, leftY, 12, BLUE, { align: 'center' });
@@ -230,14 +232,14 @@ export async function generateCollectionCardVectorPdf(
   const div1Y = Math.max(TY + 21.5, leftY - 0.5);
   doc.setDrawColor(BLUE[0], BLUE[1], BLUE[2]);
   doc.setLineWidth(0.28);
-  doc.line(10 + OX, div1Y, 167.5 + OX, div1Y);
+  doc.line(LX, div1Y, LX + BW, div1Y);
 
   drawMixedText(doc, cardConfig.pledgeTitle, leftCenter, div1Y + 7.2, 14, BLUE, { bold: true, align: 'center', underline: true });
 
   let curY = div1Y + 14.5;
-  const bulletX = 16.2 + OX;
-  const bulletTextX = 21.2 + OX;
-  const bulletMaxW = 141;
+  const bulletX = LX + 5.8;
+  const bulletTextX = LX + 10.8;
+  const bulletMaxW = 135;
   for (const item of cardConfig.pledgeItems) {
     drawFourStarBullet(doc, bulletX, curY - 1.3, 1.3, BLUE);
     const wrapped = wrapMixedText(doc, item, 12, bulletMaxW, false);
@@ -254,18 +256,18 @@ export async function generateCollectionCardVectorPdf(
 
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.28);
-  doc.rect(56 + OX, curY - 3.3, 5.3, 3.7);
-  drawMixedText(doc, cardConfig.customerSignLabel, 63.5 + OX, curY, 12, BLUE);
+  doc.rect(LX + 44, curY - 3.3, 5.3, 3.7);
+  drawMixedText(doc, cardConfig.customerSignLabel, LX + 51.5, curY, 12, BLUE);
 
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.28);
-  doc.rect(101.5 + OX, curY - 3.3, 5.3, 3.7);
-  drawMixedText(doc, cardConfig.guarantorSignLabel, 109 + OX, curY, 12, BLUE);
+  doc.rect(LX + 89, curY - 3.3, 5.3, 3.7);
+  drawMixedText(doc, cardConfig.guarantorSignLabel, LX + 96.5, curY, 12, BLUE);
 
   const div2Y = Math.max(curY + 5.5, TY + 108);
   doc.setDrawColor(BLUE[0], BLUE[1], BLUE[2]);
   doc.setLineWidth(0.3);
-  doc.line(10 + OX, div2Y, 167.5 + OX, div2Y);
+  doc.line(LX, div2Y, LX + BW, div2Y);
 
   drawMixedText(doc, cardConfig.rulesTitle, leftCenter, div2Y + 7.5, 14, BLUE, { bold: true, align: 'center', underline: true });
 
@@ -280,23 +282,23 @@ export async function generateCollectionCardVectorPdf(
     curY += 3.2;
   }
 
-  // --- RIGHT BOX: FRONT COVER (x=182.8..340.3, y=10.45..205.45, w=157.5, h=195) ---
-  const rx = 177.5 + OX;
-  const rw = 157.5;
+  // --- RIGHT BOX: FRONT COVER (x=193.5..344.5, y=10.45..205.45, w=151.0, h=195) ---
+  const rx = LX + BW + 18.0; // 193.5 (shifted 5mm outward from center spine -> 18mm total center gap on Page 1)
+  const rw = BW; // 151.0
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.28);
   doc.rect(rx, TY, rw, 195);
 
-  // Top-right PHOTO box (46.2mm x 36mm at 3.5mm inset matching .docx)
-  const photoX = rx + rw - 3.5 - 46.2; // 285.3
+  // Top-right PHOTO box (44mm x 35mm at 3.5mm inset)
+  const photoX = rx + rw - 3.5 - 44.0;
   const photoY = TY + 3.5;
   doc.setDrawColor(PHOTO_BLUE[0], PHOTO_BLUE[1], PHOTO_BLUE[2]);
   doc.setLineWidth(0.32);
-  doc.rect(photoX, photoY, 46.2, 36);
-  drawMixedText(doc, 'PHOTO', photoX + 23.1, photoY + 19.2, 10.5, SLATE, { align: 'center' });
+  doc.rect(photoX, photoY, 44.0, 35.0);
+  drawMixedText(doc, 'PHOTO', photoX + 22.0, photoY + 18.7, 10.5, SLATE, { align: 'center' });
 
-  // Header Logo + Title + Address + Phone centered left of PHOTO box (centerX = rx + 58.5)
-  const hdrCenterX = rx + 58.5;
+  // Header Logo + Title + Address + Phone centered left of PHOTO box (centerX = rx + 55.5)
+  const hdrCenterX = rx + 55.5;
   if (logoData) {
     doc.addImage(logoData, 'PNG', hdrCenterX - 14, TY + 1.8, 28, 18.6);
   }
@@ -315,7 +317,7 @@ export async function generateCollectionCardVectorPdf(
   const addrLineText = `${cardConfig.branchLabel} : ${cardConfig.branchAddress}`;
   const rawAddrLines = addrLineText.split('\n').map((s) => s.trim()).filter(Boolean);
   for (const rawLine of rawAddrLines) {
-    for (const wrapped of wrapMixedText(doc, rawLine, 13, 102, false)) {
+    for (const wrapped of wrapMixedText(doc, rawLine, 13, 96, false)) {
       drawMixedText(doc, wrapped, hdrCenterX, hdrY, 13, BLUE, { align: 'center' });
       hdrY += 4.9;
     }
@@ -368,22 +370,32 @@ export async function generateCollectionCardVectorPdf(
   const rowsEndY = BY - 33.5; // ~26mm signing space above bottom signatures!
   const rowStep = (rowsEndY - rowsStartY) / 9;
 
-  const labelX = rx + 5; // 182.5
-  const colonX = rx + 72.5; // 250.0 (ample breathing room after தவணை முறை / தவணைக்காலம்)
-  const valueX = rx + 78; // 255.5
+  const labelX = rx + 4.5;
+  const colonX = rx + 73.5;
+  const valueX = rx + 78.0;
 
   detailRows.forEach((row, idx) => {
     const ry = rowsStartY + idx * rowStep;
     drawMixedText(doc, row.label, labelX, ry, 14, BLUE);
     drawMixedText(doc, ':', colonX, ry, 14, BLUE, { bold: true });
-    const valLines = wrapMixedText(doc, row.value || '', 12, 74, row.bold);
+    const valLines = wrapMixedText(doc, row.value || '', 12, 68, row.bold);
     drawMixedText(doc, valLines[0] || '', valueX, ry, 12, BLUE, { bold: row.bold });
   });
 
-  // Front cover bottom 3 signatures (with generous ~26mm space above to sign!)
-  drawMixedText(doc, 'உறுப்பினர் கையொப்பம்', rx + 5.5, sigY, 13, BLUE);
-  drawMixedText(doc, 'மைய தலைவி கையொப்பம்', rx + 77, sigY, 13, BLUE, { align: 'center' });
-  drawMixedText(doc, 'மேலாளர் கையொப்பம்', rx + rw - 5.5, sigY, 13, BLUE, { align: 'right' });
+  // Front cover bottom 3 signatures with equal generous horizontal gaps (~9.8mm each at 12pt)
+  const sigPt = 12;
+  const sig1 = 'உறுப்பினர் கையொப்பம்';
+  const sig2 = 'மைய தலைவி கையொப்பம்';
+  const sig3 = 'மேலாளர் கையொப்பம்';
+  const sigLeftX = rx + 3.5;
+  const sigRightX = rx + rw - 3.5;
+  const w1 = measureMixedWidth(doc, sig1, sigPt, false);
+  const w2 = measureMixedWidth(doc, sig2, sigPt, false);
+  const w3 = measureMixedWidth(doc, sig3, sigPt, false);
+  const equalGap = Math.max(2, ((sigRightX - sigLeftX) - (w1 + w2 + w3)) / 2);
+  drawMixedText(doc, sig1, sigLeftX, sigY, sigPt, BLUE);
+  drawMixedText(doc, sig2, sigLeftX + w1 + equalGap, sigY, sigPt, BLUE);
+  drawMixedText(doc, sig3, sigRightX, sigY, sigPt, BLUE, { align: 'right' });
 
   // ==================== PAGE 2: INSIDE REPAYMENT LEDGER (1-35 LEFT, 36-60 + FOOTER RIGHT) ====================
   doc.addPage([355.6, 215.9], 'landscape');
@@ -433,9 +445,8 @@ export async function generateCollectionCardVectorPdf(
     const c6Center = amtStartX + amtWidth + colWidths[6] / 2;
 
     drawMixedText(doc, 'வ.எண்', c0Center, topY + hdrTotal / 2 + 1.3, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
-    drawMixedText(doc, 'பணம்', c1Center, topY + 4.8, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
-    drawMixedText(doc, 'செலுத்திய', c1Center, topY + 9.4, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
-    drawMixedText(doc, 'தேதி', c1Center, topY + 14.0, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
+    drawMixedText(doc, 'பணம் செலுத்த', c1Center, topY + 6.4, 11, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
+    drawMixedText(doc, 'வேண்டிய தேதி', c1Center, topY + 11.6, 11, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
     drawMixedText(doc, 'தொகை செலுத்தியது', amtStartX + amtWidth / 2, topY + hdrRow1 / 2 + 1.3, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
     drawMixedText(doc, 'கையொப்பம்', c6Center, topY + hdrTotal / 2 + 1.3, 12, BLACK, { bold: true, align: 'center', strokeScale: 0.16 });
 
@@ -478,8 +489,8 @@ export async function generateCollectionCardVectorPdf(
       drawMixedText(doc, String(num), startX + colWidths[0] / 2, textY, 11.5, BLACK, { align: 'center' });
 
       if (inst) {
-        if (showPaidDates && (inst.paidAmount > 0 || inst.status === 'PAID') && inst.paidDate) {
-          drawMixedText(doc, formatPdfCardDate(inst.paidDate), startX + colWidths[0] + colWidths[1] / 2, textY, 9.5, BLACK, {
+        if (inst.dueDate) {
+          drawMixedText(doc, formatPdfCardDate(inst.dueDate), startX + colWidths[0] + colWidths[1] / 2, textY, 9.5, BLACK, {
             align: 'center'
           });
         }
@@ -501,12 +512,11 @@ export async function generateCollectionCardVectorPdf(
     return { bodyEndY: bodyStartY + bodyH, totalW };
   };
 
-  // Left half: Rows 1..35 (15.3mm..172.8mm)
-  drawLedgerHalf(10 + OX, [15, 27.5, 15, 17.5, 17.5, 27.5, 37.5], 1, 35);
+  // Both Page 1 & Page 2 shift Left & Right halves 5mm outward from center spine -> 18mm center gap (24.5..175.5 & 193.5..344.5mm)
+  drawLedgerHalf(LX, [14.5, 27, 14.5, 17, 17, 26, 35], 1, 35);
 
-  // Right half: Rows 36..60 + Closing Sign-Off Box down to y=BY (182.8mm..340.3mm)
-  const rightLedgerX = 177.5 + OX;
-  const rightRes = drawLedgerHalf(rightLedgerX, [15, 30, 15, 17.5, 17.5, 27.5, 35], 36, 25);
+  const rightLedgerX = rx;
+  const rightRes = drawLedgerHalf(rightLedgerX, [14.5, 29, 14.5, 17, 17, 26, 33], 36, 25);
   const footerTop = rightRes.bodyEndY;
   const footerH = BY - footerTop;
   doc.setDrawColor(0, 0, 0);
@@ -514,19 +524,19 @@ export async function generateCollectionCardVectorPdf(
   doc.rect(rightLedgerX, footerTop, rightRes.totalW, footerH);
 
   const closedDateText =
-    showPaidDates && (loan.status === 'CLOSED' || loan.status === 'SETTLED') && (loan.closedDate || loan.settledDate)
+    (loan.status === 'CLOSED' || loan.status === 'SETTLED') && (loan.closedDate || loan.settledDate)
       ? formatPdfCardDate(loan.closedDate || loan.settledDate)
       : '';
 
   const closeLabel = 'கடன் தொகை முழுவதையும் செலுத்தி முடித்த நாள் :';
-  drawMixedText(doc, closeLabel, 185 + OX, footerTop + 12, 12, BLACK);
+  drawMixedText(doc, closeLabel, rightLedgerX + 6.5, footerTop + 12, 12, BLACK);
   if (closedDateText) {
     const lblW = measureMixedWidth(doc, closeLabel, 12, false);
-    drawMixedText(doc, closedDateText, 185 + OX + lblW + 3, footerTop + 12, 12, BLACK, { bold: true });
+    drawMixedText(doc, closedDateText, rightLedgerX + 6.5 + lblW + 3, footerTop + 12, 12, BLACK, { bold: true });
   }
 
-  drawMixedText(doc, 'உறுப்பினர் கையொப்பம்', 188 + OX, BY - 7.5, 12, BLACK);
-  drawMixedText(doc, 'மேலாளர் கையொப்பம்', 325 + OX, BY - 7.5, 12, BLACK, { align: 'right' });
+  drawMixedText(doc, 'உறுப்பினர் கையொப்பம்', rightLedgerX + 9.5, BY - 7.5, 12, BLACK);
+  drawMixedText(doc, 'மேலாளர் கையொப்பம்', rightLedgerX + rw - 9.5, BY - 7.5, 12, BLACK, { align: 'right' });
 
   return doc;
 }

@@ -20,6 +20,7 @@ import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import { parseGeoLocation } from '../utils/locationParser';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
@@ -911,8 +912,15 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       guardianRelation,
       spouseName,
       nomineeName,
-      nomineeRelationship
+      nomineeRelationship,
+      location
     } = req.body;
+
+    const parsedLocation = parseGeoLocation(location);
+    if (parsedLocation === 'INVALID') {
+      res.status(400).json({ success: false, message: 'Invalid location coordinates. Enter valid latitude, longitude (e.g. 10.6589, 77.0087).' });
+      return;
+    }
 
     const trimmedName = String(name || '').trim();
     if (!trimmedName) {
@@ -968,6 +976,7 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       nomineePhone: nomineePhoneCheck.value,
       address: address ? String(address).trim() : '',
       area: area ? String(area).trim() : '',
+      ...(parsedLocation ? { location: { lat: parsedLocation.lat, lng: parsedLocation.lng, updatedAt: new Date() } } : {}),
       branchId,
       activeGroupId: activeGroupId || null,
       notes: notes || '',
@@ -1017,8 +1026,14 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
         panNumber,
         activeGroupId,
         status,
-        notes
+        notes,
+        location
       } = req.body;
+
+      const parsedLocation = parseGeoLocation(location);
+      if (parsedLocation === 'INVALID') {
+        return { errorStatus: 400, errorMessage: 'Invalid location coordinates. Enter valid latitude, longitude (e.g. 10.6589, 77.0087).' };
+      }
 
       if (name !== undefined && !String(name || '').trim()) {
         return { errorStatus: 400, errorMessage: 'Customer name cannot be empty' };
@@ -1068,6 +1083,11 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       if (nomineePhone !== undefined) customer.nomineePhone = nextNomineePhone;
       if (address !== undefined) customer.address = String(address).trim();
       if (area !== undefined) customer.area = String(area).trim();
+      if (parsedLocation !== undefined) {
+        customer.location = parsedLocation
+          ? { lat: parsedLocation.lat, lng: parsedLocation.lng, updatedAt: new Date() }
+          : null;
+      }
       if (smartCardNumber !== undefined) customer.smartCardNumber = String(smartCardNumber).trim().toUpperCase();
       if (aadharNumber !== undefined) customer.aadharNumber = normAadhar;
       if (voterIdNumber !== undefined) customer.voterIdNumber = String(voterIdNumber).trim().toUpperCase();

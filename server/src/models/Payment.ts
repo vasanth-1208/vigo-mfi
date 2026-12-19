@@ -19,6 +19,14 @@ export interface IPaymentWaivedInstallment {
   prevPaidDate?: Date | null;
 }
 
+export interface IPaymentLocation {
+  lat: number;
+  lng: number;
+  accuracy?: number;
+  capturedAt?: Date | null;
+  isCachedFallback?: boolean;
+}
+
 export interface IPayment extends Document {
   receiptNumber: string;
   clientMutationId?: string;
@@ -27,6 +35,7 @@ export interface IPayment extends Document {
   groupId: mongoose.Types.ObjectId;
   branchId: mongoose.Types.ObjectId;
   collectorId: mongoose.Types.ObjectId | null;
+  collectionLocation?: IPaymentLocation | null;
   paymentDate: Date;
   amount: number;
   paymentMethod: PaymentMethod;
@@ -53,6 +62,17 @@ const PaymentSchema: Schema = new Schema(
     groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     collectorId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    collectionLocation: {
+      type: {
+        lat: { type: Number },
+        lng: { type: Number },
+        accuracy: { type: Number },
+        capturedAt: { type: Date },
+        isCachedFallback: { type: Boolean }
+      },
+      _id: false,
+      default: undefined
+    },
     paymentDate: { type: Date, default: Date.now },
     amount: { type: Number, required: true },
     paymentMethod: { type: String, enum: ['CASH', 'UPI', 'BANK_TRANSFER', 'DISCOUNT', 'SETTLEMENT'], default: 'CASH' },

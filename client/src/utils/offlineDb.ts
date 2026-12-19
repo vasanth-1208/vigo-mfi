@@ -43,6 +43,13 @@ export interface OfflineCollectionItem {
   status: 'PENDING' | 'SYNCING' | 'CONFLICT' | 'FAILED';
   forceApplyNextInstallment?: boolean;
   targetInstallmentOnly?: boolean;
+  collectionLocation?: {
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    capturedAt?: string;
+    isCachedFallback?: boolean;
+  };
   conflictReason?: string;
   conflictMessage?: string;
   existingPaymentInfo?: {

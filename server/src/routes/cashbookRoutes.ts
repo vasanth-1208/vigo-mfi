@@ -237,15 +237,25 @@ const isSettlementPaymentDoc = (p: any, settlementIds?: Set<string>): boolean =>
   return false;
 };
 
+// Master Data / historical register sync creates RCP-... receipts with collectorId: null & no CashTransaction;
+// they must never create phantom After-Close carryover into future days' Staff Handovers or Cashbook.
+const isMasterDataBackfillPayment = (p: any): boolean => {
+  const rcp = String(p?.receiptNumber || '').toUpperCase();
+  return rcp.startsWith('RCP-') && !p?.collectorId;
+};
+
 type RolloverReason = 'AFTER_VAULT_CLOSE' | 'AFTER_S2_CLOSE' | 'UNAPPROVED_HANDOVER';
 
 const classifyPaymentRolloverOut = (
   payment: any,
   meta: DayCloseMeta,
   resolver: BranchStaffResolver,
-  forceSession1Only = false
+  forceSession1Only = false,
+  isPastDay = false
 ): RolloverReason | null => {
-  if (!meta.hasRolloverTrigger) return null;
+  if (isMasterDataBackfillPayment(payment)) return null;
+  const canRollCarriedUnapproved = forceSession1Only && isPastDay;
+  if (!meta.hasRolloverTrigger && !canRollCarriedUnapproved) return null;
   const recordedMs = new Date(payment.createdAt || payment.paymentDate).getTime();
   if (meta.vaultClosedAt && recordedMs > meta.vaultClosedAt.getTime()) {
     return 'AFTER_VAULT_CLOSE';
@@ -262,7 +272,7 @@ const classifyPaymentRolloverOut = (
   if (!forceSession1Only && s2ClosedAt && recordedMs > s2ClosedAt.getTime()) {
     return 'AFTER_S2_CLOSE';
   }
-  if (meta.vaultClosedAt && (isKnownCollectionStaff || isRegularBankTransfer)) {
+  if ((meta.vaultClosedAt || canRollCarriedUnapproved) && (isKnownCollectionStaff || isRegularBankTransfer)) {
     if (!sk) return 'UNAPPROVED_HANDOVER';
     if (forceSession1Only) {
       if (!isStaffKeyInSet(meta.s1ApprovedSet, sk)) return 'UNAPPROVED_HANDOVER';
@@ -285,72 +295,97 @@ async function getRolledInPaymentsForDate(
   preloadedResolver?: BranchStaffResolver
 ): Promise<any[]> {
   if (!branchId) return [];
-  const maxLookbackDays = 14;
-  const chain: Array<{ dateKey: string; doc: any }> = [];
+  const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  const maxLookbackDays = 30;
+  const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
+  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - maxLookbackDays);
+  const lookbackEnd = new Date(`${getPreviousDateKey(dateKey)}T23:59:59.999Z`);
+
+  const priorDenoms = await Denomination.find({
+    branchId,
+    date: { $gte: lookbackStart, $lte: lookbackEnd }
+  })
+    .select('date vaultClosedAt staffDenominations')
+    .lean();
+
+  const denomByKey = new Map<string, any>();
+  for (const d of priorDenoms as any[]) {
+    if (!d?.date) continue;
+    denomByKey.set(new Date(d.date).toISOString().split('T')[0], d);
+  }
+
+  const rawChain: Array<{ dateKey: string; doc: any; hasTrigger: boolean }> = [];
   let cursor = getPreviousDateKey(dateKey);
 
   for (let i = 0; i < maxLookbackDays; i++) {
-    const dStart = new Date(`${cursor}T00:00:00.000Z`);
-    const dEnd = new Date(`${cursor}T23:59:59.999Z`);
-    const dDoc = await Denomination.findOne({ branchId, date: { $gte: dStart, $lte: dEnd } })
-      .select('vaultClosedAt staffDenominations')
-      .lean();
-    if (!dDoc) break;
-    const rawMeta = parseDayCloseMeta(dDoc);
-    if (!rawMeta.hasRolloverTrigger) break;
-    chain.unshift({ dateKey: cursor, doc: dDoc });
+    const dDoc = denomByKey.get(cursor) || null;
+    const rawMeta = dDoc ? parseDayCloseMeta(dDoc) : null;
+    const hasTrigger = Boolean(rawMeta?.hasRolloverTrigger);
+    if (hasTrigger) {
+      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: true });
+    } else if (cursor < todayDateKey) {
+      // Past unclosed/holiday/Sunday days preserve any already-carried unapproved handovers forward
+      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: false });
+    } else {
+      break;
+    }
     cursor = getPreviousDateKey(cursor);
   }
 
-  if (chain.length === 0) return [];
+  const firstTriggerIdx = rawChain.findIndex((item) => item.hasTrigger);
+  if (firstTriggerIdx === -1) return [];
+  const chain = rawChain.slice(firstTriggerIdx);
 
   const resolver = preloadedResolver || await buildBranchStaffResolver(branchId);
   let carry: any[] = [];
 
   for (const step of chain) {
+    if (carry.length === 0 && !step.hasTrigger) continue;
     const sStart = new Date(`${step.dateKey}T00:00:00.000Z`);
     const sEnd = new Date(`${step.dateKey}T23:59:59.999Z`);
     const stepMeta = parseDayCloseMeta(step.doc, resolver);
+    const stepIsPastDay = step.dateKey < todayDateKey;
 
-    const [stepSettleTxs, stepRawPayments] = await Promise.all([
-      CashTransaction.find({
-        branchId,
-        transactionDate: { $gte: sStart, $lte: sEnd },
-        relatedEntityType: 'SETTLEMENT'
-      }).select('relatedEntityId').lean(),
-      summaryOnly
-        ? Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
-            .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
-            .populate('loanId', 'assignedStaffId assignedStaffName')
-            .populate('groupId', 'staffId staffName')
-            .lean()
-        : Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
-            .populate('customerId', 'name phone')
-            .populate('groupId', 'name groupCode collectionDay staffId staffName')
-            .populate('loanId', 'loanNumber status assignedStaffName assignedStaffId')
-            .sort({ createdAt: -1 })
-            .lean()
-    ]);
-
-    const settleIds = new Set(stepSettleTxs.map((t: any) => String(t.relatedEntityId || '')).filter(Boolean));
     const nextCarry: any[] = [];
-
     for (const cp of carry) {
-      if (classifyPaymentRolloverOut(cp, stepMeta, resolver, true) !== null) {
+      if (classifyPaymentRolloverOut(cp, stepMeta, resolver, true, stepIsPastDay) !== null) {
         nextCarry.push(cp);
       }
     }
 
-    for (const p of stepRawPayments as any[]) {
-      if (isSettlementPaymentDoc(p, settleIds)) continue;
-      const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false);
-      if (reason) {
-        nextCarry.push({
-          ...p,
-          isCarriedOverFromPrevDay: true,
-          carriedFromDate: step.dateKey,
-          carryoverReason: reason
-        });
+    if (step.hasTrigger) {
+      const [stepSettleTxs, stepRawPayments] = await Promise.all([
+        CashTransaction.find({
+          branchId,
+          transactionDate: { $gte: sStart, $lte: sEnd },
+          relatedEntityType: 'SETTLEMENT'
+        }).select('relatedEntityId').lean(),
+        summaryOnly
+          ? Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
+              .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
+              .populate('loanId', 'assignedStaffId assignedStaffName')
+              .populate('groupId', 'staffId staffName')
+              .lean()
+          : Payment.find({ branchId, paymentDate: { $gte: sStart, $lte: sEnd }, isReversed: false })
+              .populate('customerId', 'name phone')
+              .populate('groupId', 'name groupCode collectionDay staffId staffName')
+              .populate('loanId', 'loanNumber status assignedStaffName assignedStaffId')
+              .sort({ createdAt: -1 })
+              .lean()
+      ]);
+
+      const settleIds = new Set(stepSettleTxs.map((t: any) => String(t.relatedEntityId || '')).filter(Boolean));
+      for (const p of stepRawPayments as any[]) {
+        if (isSettlementPaymentDoc(p, settleIds)) continue;
+        const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false, stepIsPastDay);
+        if (reason) {
+          nextCarry.push({
+            ...p,
+            isCarriedOverFromPrevDay: true,
+            carriedFromDate: step.dateKey,
+            carryoverReason: reason
+          });
+        }
       }
     }
 
@@ -394,10 +429,10 @@ const computeSingleDayTransactions = async (
   };
 
   const prevDateKey = getPreviousDateKey(dateKey);
-  const prevStartOfDay = new Date(`${prevDateKey}T00:00:00.000Z`);
-  const prevEndOfDay = new Date(`${prevDateKey}T23:59:59.999Z`);
+  const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
+  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 30);
 
-  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, prevDenomDoc] = await Promise.all([
+  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc] = await Promise.all([
     summaryOnly
       ? CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
           .select(maxCreatedAt ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
@@ -432,8 +467,15 @@ const computeSingleDayTransactions = async (
     Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } })
       .select('vaultClosedAt staffDenominations')
       .lean(),
-    Denomination.findOne({ branchId, date: { $gte: prevStartOfDay, $lte: prevEndOfDay } })
-      .select('vaultClosedAt staffDenominations')
+    Denomination.findOne({
+      branchId,
+      date: { $gte: lookbackStart, $lt: startOfDay },
+      $or: [
+        { vaultClosedAt: { $ne: null } },
+        { staffDenominations: { $elemMatch: { sessionNumber: 2, approvalStatus: 'APPROVED' } } }
+      ]
+    })
+      .select('_id')
       .lean()
   ]);
 
@@ -532,13 +574,15 @@ const computeSingleDayTransactions = async (
   const rawRoutePayments = payments.filter(p => !isSettlement(p));
   const settlementPayments = payments.filter(p => isSettlement(p));
 
+  const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  const isPastDay = dateKey < todayDateKey;
   const todayRawMeta = parseDayCloseMeta(todayDenomDoc);
-  const prevRawMeta = parseDayCloseMeta(prevDenomDoc);
+  const hasPriorRolloverTrigger = Boolean(hasPriorRolloverTriggerDoc);
 
   let settledTodayRoutePayments: any[] = rawRoutePayments;
   let carriedInPayments: any[] = [];
 
-  if (todayRawMeta.hasRolloverTrigger || prevRawMeta.hasRolloverTrigger) {
+  if (todayRawMeta.hasRolloverTrigger || hasPriorRolloverTrigger) {
     const staffResolver = await buildBranchStaffResolver(branchId);
     const todayMeta = parseDayCloseMeta(todayDenomDoc, staffResolver);
 
@@ -563,14 +607,14 @@ const computeSingleDayTransactions = async (
 
     if (todayMeta.hasRolloverTrigger) {
       settledTodayRoutePayments = rawRoutePayments.filter(
-        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false) === null
+        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, isPastDay) === null
       );
     }
 
-    if (prevRawMeta.hasRolloverTrigger) {
+    if (hasPriorRolloverTrigger) {
       const rawCarried = await getRolledInPaymentsForDate(branchId, dateKey, summaryOnly, staffResolver);
-      carriedInPayments = todayMeta.hasRolloverTrigger
-        ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true) === null)
+      carriedInPayments = (todayMeta.hasRolloverTrigger || isPastDay)
+        ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true, isPastDay) === null)
         : rawCarried;
 
       if (!summaryOnly && carriedInPayments.length > 0) {
@@ -821,15 +865,15 @@ const computeSingleDayTransactions = async (
   };
 
   // Add other credits from cash transactions (deduplicating collections, doc charges, and linked expenses)
-  const routePayIds = new Set(routePayments.map((p: any) => String(p._id)));
-  const routePayRcpts = new Set(routePayments.map((p: any) => String(p.receiptNumber || '').toUpperCase()).filter(Boolean));
+  const allRoutePayIds = new Set(rawRoutePayments.map((p: any) => String(p._id)));
+  const allRoutePayRcpts = new Set(rawRoutePayments.map((p: any) => String(p.receiptNumber || '').toUpperCase()).filter(Boolean));
   cashTxList.filter(t => t.type === 'CREDIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
-    const isMatchedPayTx =
-      (t.relatedEntityId && routePayIds.has(String(t.relatedEntityId))) ||
-      (t.vNo && routePayRcpts.has(String(t.vNo).toUpperCase()));
-    const isCollection = isMatchedPayTx || (t.relatedEntityType === 'COLLECTION' && (collectionsTotal > 0 || routePayments.length > 0));
     const isDocCharge = cat.includes('DOCUMENT CHARGE') || cat.includes('DOC_CHARGE');
+    const isMatchedPayTx =
+      (t.relatedEntityId && allRoutePayIds.has(String(t.relatedEntityId))) ||
+      (t.vNo && allRoutePayRcpts.has(String(t.vNo).toUpperCase()));
+    const isCollection = isMatchedPayTx || (t.relatedEntityType === 'COLLECTION' && !isDocCharge);
     const isLinkedExpense = t.relatedEntityId && loadedExpenseIds.has(String(t.relatedEntityId));
 
     if (isCollection) return;
@@ -902,9 +946,9 @@ const setCachedDailyClosing = (key: string, value: number) => {
   dailyClosingCache.set(key, { value, expiresAt: Date.now() + DAILY_CLOSING_CACHE_TTL_MS });
 };
 
-const ledgerInvalidationListeners = new Set<(branchId?: any) => void>();
+const ledgerInvalidationListeners = new Set<(branchId?: any, cutoffKey?: string) => void>();
 
-export const onLedgerCacheInvalidate = (listener: (branchId?: any) => void) => {
+export const onLedgerCacheInvalidate = (listener: (branchId?: any, cutoffKey?: string) => void) => {
   ledgerInvalidationListeners.add(listener);
 };
 
@@ -966,7 +1010,7 @@ export const invalidateLedgerCache = async (branchId?: any, fromDate?: Date | st
 
   for (const listener of ledgerInvalidationListeners) {
     try {
-      listener(branchId);
+      listener(branchId, cutoffKey);
     } catch {
       // ignore listener errors
     }
@@ -1124,9 +1168,12 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
   for (const x of closedDenomDates) {
     const k = toUtcKey((x as any).date);
     if (k) {
-      if (k <= upToDateKey && (!minKey || k >= minKey)) dateSet.add(k);
-      const nextK = getNextDateKey(k);
-      if (nextK <= upToDateKey && (!minKey || nextK >= minKey)) dateSet.add(nextK);
+      let curK = k;
+      for (let stepOffset = 0; stepOffset <= 30; stepOffset++) {
+        if (curK > upToDateKey) break;
+        if (!minKey || curK >= minKey) dateSet.add(curK);
+        curK = getNextDateKey(curK);
+      }
     }
   }
 
@@ -1881,10 +1928,12 @@ async function computeStaffAndDayBreakdown(
 
   const byId = new Map<string, string>();
   const byNormName = new Map<string, string>();
+  const userNameMap = new Map<string, string>();
   const staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }> = [];
   for (const su of staffUsers as any[]) {
     const disp = String(su.name || su.username || '').trim();
     const nk = normalizeStaffNameKey(disp);
+    if (su?._id && disp) userNameMap.set(String(su._id), disp);
     if (!nk) continue;
     byId.set(String(su._id), nk);
     byNormName.set(nk, nk);
@@ -2139,12 +2188,19 @@ async function computeStaffAndDayBreakdown(
   };
 
   const dayDateKey = startOfDay.toISOString().split('T')[0];
-  const rolloverCarriedRaw = branchId ? await getRolledInPaymentsForDate(branchId, dayDateKey, false) : [];
+  const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  const isPastDay = dayDateKey < todayDateKey;
+  const breakdownResolver: BranchStaffResolver = { byId, byNormName, userNameMap, staffMeta, resolveStaffKey };
+  const todayMetaForRoll = parseDayCloseMeta(todayDenomDoc, breakdownResolver);
+  const rawRolloverCarried = branchId ? await getRolledInPaymentsForDate(branchId, dayDateKey, false, breakdownResolver) : [];
+  const rolloverCarriedRaw = (todayMetaForRoll.hasRolloverTrigger || isPastDay)
+    ? rawRolloverCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMetaForRoll, breakdownResolver, true, isPastDay) === null)
+    : rawRolloverCarried;
   const rolledInIdSet = new Set(rolloverCarriedRaw.map((cp: any) => String(cp._id)));
 
   const countedPrevIds = new Set<string>();
   for (const pp of prevDayPayments as any[]) {
-    if (pp.directToOfficeCa) continue;
+    if (pp.directToOfficeCa || isMasterDataBackfillPayment(pp)) continue;
     const key = resolveStaffKey(pp.loanId, pp.groupId, pp.collectorId);
     if (!key) continue;
     const prevInfo = getPrevInfoForKey(key);

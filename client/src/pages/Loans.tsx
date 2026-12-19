@@ -3,7 +3,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
-import { sanitizePhoneInput, validateOptionalPhone10, validateRequiredPhone10 } from '../utils/phoneValidation';
+import { sanitizePhoneInput, validateOptionalPhone10, validateRequiredPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
+import { LocationInputField } from '../components/CustomerLocationModal';
+import { formatLocationText, parseLocationInput, buildGoogleMapsUrl } from '../utils/location';
 import { 
   HandCoins, 
   Plus, 
@@ -39,7 +41,8 @@ import {
   ArrowUp,
   ArrowDown,
   Eye,
-  EyeOff
+  EyeOff,
+  MapPin
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
@@ -318,6 +321,7 @@ export const Loans: React.FC = () => {
       guardianRelation: (searchParams.get('guardianRelation') || 'W/O') as '' | 'W/O' | 'D/O' | 'S/O' | 'C/O',
       spouseName: spouse,
       area: place,
+      location: '',
       nomineeName: nominee,
       nomineeRelationship: nomineeRel,
       nomineePhone: '',
@@ -468,13 +472,14 @@ export const Loans: React.FC = () => {
       guardianRelation: autoUrlCustomer.guardianRelation || '',
       spouseName: autoUrlCustomer.spouseName || '',
       area: autoUrlCustomer.area || rawManagerLoanForm.area,
+      location: formatLocationText(autoUrlCustomer.location) || rawManagerLoanForm.location,
       nomineeName: autoUrlCustomer.nomineeName || '',
       nomineeRelationship: autoUrlCustomer.nomineeRelationship || 'Spouse',
       nomineePhone: autoUrlCustomer.nomineePhone || '',
-      smartCardNumber: autoUrlCustomer.smartCardNumber || rawManagerLoanForm.smartCardNumber,
-      aadharNumber: autoUrlCustomer.aadharNumber || rawManagerLoanForm.aadharNumber,
-      voterIdNumber: autoUrlCustomer.voterIdNumber || rawManagerLoanForm.voterIdNumber,
-      panNumber: autoUrlCustomer.panNumber || rawManagerLoanForm.panNumber
+      smartCardNumber: autoUrlCustomer.smartCardNumber || '',
+      aadharNumber: autoUrlCustomer.aadharNumber || '',
+      voterIdNumber: autoUrlCustomer.voterIdNumber || '',
+      panNumber: autoUrlCustomer.panNumber || ''
     };
   }, [autoUrlCustomer, autoCustomerLoansData, rawLoans, rawManagerLoanForm]);
 
@@ -914,13 +919,14 @@ export const Loans: React.FC = () => {
         guardianRelation: cust.guardianRelation || '',
         spouseName: cust.spouseName || '',
         area: cust.area || prev.area,
+        location: formatLocationText(cust.location),
         nomineeName: cust.nomineeName || '',
         nomineeRelationship: cust.nomineeRelationship || 'Spouse',
         nomineePhone: cust.nomineePhone || '',
-        smartCardNumber: cust.smartCardNumber || prev.smartCardNumber,
-        aadharNumber: cust.aadharNumber || prev.aadharNumber,
-        voterIdNumber: cust.voterIdNumber || prev.voterIdNumber,
-        panNumber: cust.panNumber || prev.panNumber
+        smartCardNumber: cust.smartCardNumber || '',
+        aadharNumber: cust.aadharNumber || '',
+        voterIdNumber: cust.voterIdNumber || '',
+        panNumber: cust.panNumber || ''
       }));
       setCustomerSearchTerm('');
       setIsCustomerSearchOpen(false);
@@ -961,6 +967,7 @@ export const Loans: React.FC = () => {
       guardianRelation: 'W/O',
       spouseName: '',
       area: '',
+      location: '',
       nomineeName: '',
       nomineeRelationship: 'Spouse',
       nomineePhone: '',
@@ -1001,7 +1008,8 @@ export const Loans: React.FC = () => {
     if (presetCode === 'CUSTOM') {
       setManagerLoanForm(prev => ({
         ...prev,
-        selectedPresetCode: 'CUSTOM'
+        selectedPresetCode: 'CUSTOM',
+        loanCategory: 'REGULAR'
       }));
       return;
     }
@@ -1013,7 +1021,7 @@ export const Loans: React.FC = () => {
     setManagerLoanForm(prev => ({
       ...prev,
       selectedPresetCode: presetCode,
-      loanCategory: p.category,
+      loanCategory: p.category || 'REGULAR',
       frequency: p.frequency,
       collectionDay: p.frequency === 'MONTHLY' ? 'MONTHLY' : (prev.collectionDay === 'MONTHLY' ? 'MONDAY' : prev.collectionDay),
       loanAmount: p.principal,
@@ -1239,6 +1247,7 @@ export const Loans: React.FC = () => {
     mutationFn: (payload: any) => api.createManagerLoan(payload),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: ['customersList'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
@@ -1355,8 +1364,17 @@ export const Loans: React.FC = () => {
       alert(`Amortization schedule total (₹${schedTotal.toLocaleString('en-IN')}) must match Principal + Interest + Savings (₹${formTotal.toLocaleString('en-IN')}).`);
       return;
     }
+    const parsedLoc = managerLoanForm.location.trim()
+      ? parseLocationInput(managerLoanForm.location)
+      : undefined;
+    if (managerLoanForm.location.trim() && !parsedLoc) {
+      alert('Invalid Customer Location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or paste a Google Maps link.');
+      return;
+    }
+    const { location: _omitLoc, ...restForm } = managerLoanForm;
     createManagerLoanMutation.mutate({
-      ...managerLoanForm,
+      ...restForm,
+      ...(parsedLoc ? { location: parsedLoc } : {}),
       firstInstallmentDate: effectiveFirstInstallmentDate,
       customCustomerId: effectiveCustomCustomerId,
       groupNo: effectiveGroupNo,
@@ -2815,51 +2833,113 @@ export const Loans: React.FC = () => {
             </div>
 
             {/* Submitted Field KYC Documents */}
-            <div className="border border-[#cde0d3] rounded-xl p-4 bg-white space-y-3">
-              <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-                <span className="font-black text-xs text-stone-900 uppercase tracking-wider flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-amber-700" />
-                  Verified KYC Credentials
-                </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
-                  Verified by {reviewLoan.verification?.verifiedByName || reviewLoan.assignedStaffName || 'Staff'}
-                </span>
-              </div>
+            {(() => {
+              const rCust = typeof reviewLoan.customerId === 'object' ? reviewLoan.customerId : null;
+              const smartCardVal = reviewLoan.verification?.smartCardNumber || rCust?.smartCardNumber || '';
+              const aadhaarVal = reviewLoan.verification?.aadharNumber || rCust?.aadharNumber || '';
+              const voterIdVal = reviewLoan.verification?.voterIdNumber || rCust?.voterIdNumber || '';
+              const panVal = reviewLoan.verification?.panNumber || rCust?.panNumber || '';
+              const hasAllFourKyc = Boolean(smartCardVal && aadhaarVal && voterIdVal && panVal);
+              const isPostVerifyStatus = ['VERIFIED', 'APPROVED', 'DISBURSED', 'ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'].includes(reviewLoan.status);
+              const isReviewKycVerified =
+                reviewLoan.verification?.status === 'SUBMITTED' ||
+                reviewLoan.verification?.status === 'APPROVED' ||
+                reviewLoan.status === 'VERIFIED' ||
+                hasAllFourKyc ||
+                (isPostVerifyStatus && Boolean(aadhaarVal));
+              const verifiedByLabel =
+                reviewLoan.verification?.verifiedByName ||
+                reviewLoan.assignedStaffName ||
+                'Staff';
+              const guardianText = formatGuardianDisplay(
+                reviewLoan.spouseName || rCust?.spouseName,
+                reviewLoan.guardianRelation || rCust?.guardianRelation
+              );
+              const nomineeNameVal = reviewLoan.nomineeName || rCust?.nomineeName;
+              const nomineeRelVal = reviewLoan.nomineeRelationship || rCust?.nomineeRelationship || 'Spouse';
+              const areaText = rCust?.area || reviewLoan.area || '';
+              const addressDisplay = rCust?.address
+                ? (areaText ? `${rCust.address}, ${areaText}` : rCust.address)
+                : (areaText || '—');
 
-              <div className="grid grid-cols-2 gap-3 text-xs">
-                <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
-                  <p className="text-[10px] text-stone-500 font-bold uppercase">1. Smart Card Number</p>
-                  <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-                    {reviewLoan.verification?.smartCardNumber || reviewLoan.customerId?.smartCardNumber || 'Not Provided'}
-                  </p>
-                </div>
-                <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
-                  <p className="text-[10px] text-stone-500 font-bold uppercase">2. Aadhaar Number</p>
-                  <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-                    {reviewLoan.verification?.aadharNumber || reviewLoan.customerId?.aadharNumber || 'Not Provided'}
-                  </p>
-                </div>
-                <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
-                  <p className="text-[10px] text-stone-500 font-bold uppercase">3. Voter ID Number</p>
-                  <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-                    {reviewLoan.verification?.voterIdNumber || reviewLoan.customerId?.voterIdNumber || 'Not Provided'}
-                  </p>
-                </div>
-                <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
-                  <p className="text-[10px] text-stone-500 font-bold uppercase">4. PAN Number</p>
-                  <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
-                    {reviewLoan.verification?.panNumber || reviewLoan.customerId?.panNumber || 'Not Provided'}
-                  </p>
-                </div>
-              </div>
+              return (
+                <div className="border border-[#cde0d3] rounded-xl p-4 bg-white space-y-3">
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                    <span className="font-black text-xs text-stone-900 uppercase tracking-wider flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-amber-700" />
+                      Verified KYC Credentials
+                    </span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                      isReviewKycVerified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                    }`}>
+                      {isReviewKycVerified ? `Verified by ${verifiedByLabel}` : 'Verification Pending'}
+                    </span>
+                  </div>
 
-              {reviewLoan.verification?.remarks && (
-                <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
-                  <p className="text-[10px] font-bold text-amber-900 uppercase">Field Staff Remarks:</p>
-                  <p className="text-stone-800 font-medium mt-0.5 italic">"{reviewLoan.verification.remarks}"</p>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <p className="text-[10px] text-stone-500 font-bold uppercase">1. Smart Card Number</p>
+                      <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                        {smartCardVal || 'Not Provided'}
+                      </p>
+                    </div>
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <p className="text-[10px] text-stone-500 font-bold uppercase">2. Aadhaar Number</p>
+                      <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                        {aadhaarVal || 'Not Provided'}
+                      </p>
+                    </div>
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <p className="text-[10px] text-stone-500 font-bold uppercase">3. Voter ID Number</p>
+                      <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                        {voterIdVal || 'Not Provided'}
+                      </p>
+                    </div>
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <p className="text-[10px] text-stone-500 font-bold uppercase">4. PAN Number</p>
+                      <p className="font-mono font-bold text-stone-900 text-sm mt-0.5">
+                        {panVal || 'Not Provided'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs pt-2 border-t border-stone-100">
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <span className="text-[10px] font-bold text-stone-500 uppercase block mb-0.5">Spouse / Father Name</span>
+                      <span className="font-bold text-stone-900">{guardianText || '—'}</span>
+                    </div>
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <span className="text-[10px] font-bold text-stone-500 uppercase block mb-0.5">Nominee &amp; Relationship</span>
+                      <span className="font-bold text-stone-900">
+                        {nomineeNameVal ? `${nomineeNameVal} (${nomineeRelVal})` : '—'}
+                      </span>
+                    </div>
+                    <div className="bg-[#f2f8f4] p-2.5 rounded-lg border border-[#dcebe0]">
+                      <span className="text-[10px] font-bold text-stone-500 uppercase block mb-0.5">Residential Address &amp; Location</span>
+                      <span className="font-medium text-stone-800 block">{addressDisplay}</span>
+                      {rCust?.location?.lat != null && rCust?.location?.lng != null && (
+                        <a
+                          href={buildGoogleMapsUrl(rCust.location)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold transition"
+                        >
+                          <MapPin className="w-3 h-3" />
+                          <span className="font-mono">{Number(rCust.location.lat).toFixed(5)}, {Number(rCust.location.lng).toFixed(5)}</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {reviewLoan.verification?.remarks && (
+                    <div className="p-3 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
+                      <p className="text-[10px] font-bold text-amber-900 uppercase">Field Staff Remarks:</p>
+                      <p className="text-stone-800 font-medium mt-0.5 italic">"{reviewLoan.verification.remarks}"</p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             {/* Manager Decision Input */}
             <div className="text-xs space-y-1">
@@ -3405,7 +3485,7 @@ export const Loans: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       Relation (W/O / D/O)
@@ -3421,6 +3501,16 @@ export const Loans: React.FC = () => {
                       <option value="S/O">S/O (Son of)</option>
                       <option value="C/O">C/O (Care of)</option>
                     </select>
+                  </div>
+
+                  <div>
+                    <LocationInputField
+                      dark
+                      label="Customer Location (Lat, Lng)"
+                      captureLabel="GPS"
+                      value={managerLoanForm.location}
+                      onChange={(val) => setManagerLoanForm({ ...managerLoanForm, location: val })}
+                    />
                   </div>
 
                   <div>
@@ -3774,19 +3864,6 @@ export const Loans: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Loan No
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Auto-generated if empty"
-                      value={managerLoanForm.loanNumber}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, loanNumber: e.target.value })}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       Loan Cycle <span className="text-rose-400">*</span>
                     </label>
                     <input
@@ -3813,21 +3890,6 @@ export const Loans: React.FC = () => {
 
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Loan Type <span className="text-rose-400">*</span>
-                    </label>
-                    <select
-                      required
-                      value={managerLoanForm.loanCategory}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, loanCategory: e.target.value as any })}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500 font-bold"
-                    >
-                      <option value="REGULAR">REGULAR</option>
-                      <option value="SPECIAL">SPECIAL</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       Repayment Frequency <span className="text-rose-400">*</span>
                     </label>
                     <select
@@ -3839,35 +3901,6 @@ export const Loans: React.FC = () => {
                       <option value="WEEKLY">WEEKLY</option>
                       <option value="MONTHLY">MONTHLY</option>
                     </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Disbursement Year <span className="text-rose-400">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      required
-                      min={2000}
-                      max={2100}
-                      value={managerLoanForm.year}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, year: parseInt(e.target.value) || 2026 })}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                      Disbursement Month <span className="text-rose-400">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. November"
-                      value={managerLoanForm.month}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, month: e.target.value })}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
-                    />
                   </div>
 
                   <div>
@@ -3949,6 +3982,35 @@ export const Loans: React.FC = () => {
                           : `Sunday (${autoFirstInstallmentDetails.nominalSundayStr}) automatically moved to Saturday (${autoFirstInstallmentDetails.dateStr})`}
                       </div>
                     )}
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Disbursement Year <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={2000}
+                      max={2100}
+                      value={managerLoanForm.year}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, year: parseInt(e.target.value) || 2026 })}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Disbursement Month <span className="text-rose-400">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. November"
+                      value={managerLoanForm.month}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, month: e.target.value })}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
+                    />
                   </div>
                 </div>
 

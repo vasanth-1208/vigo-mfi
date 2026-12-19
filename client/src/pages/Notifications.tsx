@@ -28,11 +28,11 @@ export const Notifications: React.FC = () => {
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['notifications', 'page', 120],
     queryFn: () => api.getNotifications({ limit: 120 }),
-    refetchInterval: 3000,
-    refetchIntervalInBackground: true,
+    refetchInterval: 5 * 60 * 1000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    staleTime: 0,
+    staleTime: 60 * 1000,
     networkMode: 'online'
   });
 

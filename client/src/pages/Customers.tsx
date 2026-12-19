@@ -26,7 +26,8 @@ import {
   AlertCircle,
   GitMerge,
   AlertTriangle,
-  FileSpreadsheet
+  FileSpreadsheet,
+  MapPin
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
@@ -37,6 +38,8 @@ import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
+import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
@@ -67,6 +70,7 @@ export const Customers: React.FC = () => {
     nomineePhone: '',
     address: '',
     area: '',
+    locationText: '',
     smartCardNumber: '',
     aadharNumber: '',
     voterIdNumber: '',
@@ -108,6 +112,7 @@ export const Customers: React.FC = () => {
     nomineePhone: '',
     address: '',
     area: '',
+    locationText: '',
     smartCardNumber: '',
     aadharNumber: '',
     voterIdNumber: '',
@@ -115,6 +120,7 @@ export const Customers: React.FC = () => {
     status: 'ACTIVE',
     notes: ''
   });
+  const [locationModalCustomer, setLocationModalCustomer] = useState<any | null>(null);
   const [editFormError, setEditFormError] = useState('');
   const [editDuplicateWarning, setEditDuplicateWarning] = useState<{
     field: string;
@@ -247,6 +253,7 @@ export const Customers: React.FC = () => {
       nomineePhone: c.nomineePhone || '',
       address: c.address || '',
       area: c.area || '',
+      locationText: formatLocationText(c.location),
       smartCardNumber: c.smartCardNumber || '',
       aadharNumber: c.aadharNumber || '',
       voterIdNumber: c.voterIdNumber || '',
@@ -274,9 +281,20 @@ export const Customers: React.FC = () => {
       setEditFormError(nomErr);
       return;
     }
+    const parsedEditLoc = editFormData.locationText.trim()
+      ? parseLocationInput(editFormData.locationText)
+      : null;
+    if (editFormData.locationText.trim() && !parsedEditLoc) {
+      setEditFormError('Invalid location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or a Google Maps link.');
+      return;
+    }
+    const { locationText: _omitLoc, ...restEdit } = editFormData;
     updateCustomerMutation.mutate({
       id: editingCustomer._id,
-      data: editFormData
+      data: {
+        ...restEdit,
+        location: parsedEditLoc
+      }
     });
   };
 
@@ -300,8 +318,17 @@ export const Customers: React.FC = () => {
       setFormError(nomErr);
       return;
     }
+    const parsedNewLoc = formData.locationText.trim()
+      ? parseLocationInput(formData.locationText)
+      : null;
+    if (formData.locationText.trim() && !parsedNewLoc) {
+      setFormError('Invalid location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or a Google Maps link.');
+      return;
+    }
+    const { locationText: _omitLoc, ...restNew } = formData;
     createCustomerMutation.mutate({
-      ...formData,
+      ...restNew,
+      ...(parsedNewLoc ? { location: parsedNewLoc } : {}),
       branchId: selectedBranchId
     });
   };
@@ -714,7 +741,33 @@ export const Customers: React.FC = () => {
                 renderedCustomers.map((c: any) => (
                   <tr key={c._id} className="hover:bg-[#f2f8f4] transition">
                     <td className="pl-3 pr-2 py-2.5 font-mono font-bold text-stone-800 whitespace-normal break-all">{c.customerId}</td>
-                    <td className="px-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">{c.name}</td>
+                    <td className="px-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{c.name}</span>
+                        {c.location?.lat != null && c.location?.lng != null && (
+                          <a
+                            href={buildGoogleMapsUrl(c.location)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center justify-center p-1 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition"
+                            title={`Open Customer Location (${Number(c.location.lat).toFixed(5)}, ${Number(c.location.lng).toFixed(5)})`}
+                          >
+                            <MapPin className="w-3 h-3" />
+                          </a>
+                        )}
+                        {!isConsolidated && getPageCapabilities(user, 'customers', extractBranchId(c.branchId) || selectedBranchId).canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => setLocationModalCustomer(c)}
+                            className="inline-flex items-center justify-center p-1 rounded-md bg-[#edf5ef] hover:bg-emerald-100 text-emerald-800 border border-[#cde0d3] transition cursor-pointer"
+                            title={c.location?.lat != null ? 'Edit Customer Location' : 'Add Customer Location'}
+                          >
+                            <Edit3 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-2 py-2.5 text-stone-600 font-mono">
                       <div className="flex flex-col gap-1">
                         {c.phone && c.phone !== '-' && c.phone.toLowerCase() !== 'no phone' ? (
@@ -1131,6 +1184,14 @@ export const Customers: React.FC = () => {
               </div>
 
               <div>
+                <LocationInputField
+                  label="Customer Location (Lat, Lng)"
+                  value={formData.locationText}
+                  onChange={(val) => setFormData({ ...formData, locationText: val })}
+                />
+              </div>
+
+              <div>
                 <label className="block font-bold text-stone-800 mb-1">Residential Address</label>
                 <textarea
                   rows={2}
@@ -1263,6 +1324,13 @@ export const Customers: React.FC = () => {
                       onChange={(e) => setEditFormData({ ...editFormData, area: e.target.value })}
                       placeholder="e.g. PONNAYUR, SOMANDURAI"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <LocationInputField
+                      label="Customer Location (Lat, Lng)"
+                      value={editFormData.locationText}
+                      onChange={(val) => setEditFormData({ ...editFormData, locationText: val })}
                     />
                   </div>
                   <div className="sm:col-span-2">
@@ -1713,6 +1781,10 @@ export const Customers: React.FC = () => {
           </div>
         );
       })()}
+      <CustomerLocationModal
+        customer={locationModalCustomer}
+        onClose={() => setLocationModalCustomer(null)}
+      />
     </div>
   );
 };

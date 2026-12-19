@@ -1,5 +1,4 @@
 import React, { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
 import { useScopedState } from '../hooks/useScopedState';
@@ -36,6 +35,8 @@ import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { Enquiry, EnquiryMemberKYC } from '../types';
+import { LocationInputField } from '../components/CustomerLocationModal';
+import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
 
 const GlassEnquiryCardSkeleton: React.FC = () => (
   <div className="glass-skeleton rounded-2xl p-5 space-y-4">
@@ -94,6 +95,7 @@ export const LoanEnquiries: React.FC = () => {
       m.memberName?.trim() &&
       m.spouseName?.trim() &&
       m.nomineeName?.trim() &&
+      (m.location?.lat != null || parseLocationInput(m.locationText || '')) &&
       m.smartCardNumber?.trim() &&
       m.aadharNumber?.trim() &&
       m.voterIdNumber?.trim() &&
@@ -211,17 +213,20 @@ export const LoanEnquiries: React.FC = () => {
             for (let i = 0; i < count; i++) {
               const existingSaved = data.enquiry.kyc.members.find((sm: any) => sm.memberIndex === i + 1);
               if (existingSaved) {
-                merged.push({ ...existingSaved });
+                merged.push({ ...existingSaved, locationText: formatLocationText(existingSaved.location) });
               } else if (prev[i]) {
                 merged.push({ ...prev[i], memberIndex: i + 1 });
               } else {
                 merged.push({
                   memberIndex: i + 1,
                   memberName: '',
+                  guardianRelation: 'W/O',
                   spouseName: '',
                   nomineeName: '',
                   nomineeRelationship: 'Spouse',
                   phone: '',
+                  location: null,
+                  locationText: '',
                   smartCardNumber: '',
                   aadharNumber: '',
                   voterIdNumber: '',
@@ -325,15 +330,23 @@ export const LoanEnquiries: React.FC = () => {
     for (let i = 0; i < Math.max(targetCount, existingMembers.length); i++) {
       const saved = existingMembers.find(m => m.memberIndex === i + 1);
       if (saved) {
-        initial.push({ ...saved, memberIndex: i + 1 });
+        initial.push({
+          ...saved,
+          guardianRelation: saved.guardianRelation || 'W/O',
+          locationText: formatLocationText(saved.location),
+          memberIndex: i + 1
+        });
       } else {
         initial.push({
           memberIndex: i + 1,
           memberName: i === 0 ? enquiry.name : '',
+          guardianRelation: 'W/O',
           spouseName: '',
           nomineeName: '',
           nomineeRelationship: 'Spouse',
           phone: i === 0 ? (enquiry.phone || '') : '',
+          location: null,
+          locationText: '',
           smartCardNumber: i === 0 ? (enquiry.kyc?.smartCardNumber || '') : '',
           aadharNumber: i === 0 ? (enquiry.kyc?.aadharNumber || '') : '',
           voterIdNumber: i === 0 ? (enquiry.kyc?.voterIdNumber || '') : '',
@@ -344,7 +357,7 @@ export const LoanEnquiries: React.FC = () => {
     setKycMembers(initial);
 
     // Pick first unverified member tab (all 7 mandatory fields), or 0
-    const firstUnsaved = initial.findIndex(m => !(m.memberName && m.spouseName && m.nomineeName && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber));
+    const firstUnsaved = initial.findIndex(m => !(m.memberName && m.spouseName && m.nomineeName && (m.location?.lat != null || parseLocationInput(m.locationText || '')) && m.smartCardNumber && m.aadharNumber && m.voterIdNumber && m.panNumber));
     setActiveMemberTab(firstUnsaved >= 0 ? firstUnsaved : 0);
   };
 
@@ -387,16 +400,25 @@ export const LoanEnquiries: React.FC = () => {
       setKycError(memPhErr);
       return;
     }
+    const parsedMemLoc = cur.location?.lat != null && !cur.locationText
+      ? { lat: cur.location.lat, lng: cur.location.lng }
+      : parseLocationInput(cur.locationText ?? formatLocationText(cur.location));
+    if (!parsedMemLoc) {
+      setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Location is required before saving KYC (click Add Location or enter valid coordinates).`);
+      return;
+    }
 
     setKycError('');
     setMemberSuccessMsg('');
     const targetIdx = cur.memberIndex || (activeMemberTab + 1);
     setSavingMemberIndex(targetIdx);
 
+    const { locationText: _omitText, ...restCur } = cur;
     saveMemberMutation.mutate({
       id: kycModalEnquiry._id,
       payload: {
-        ...cur,
+        ...restCur,
+        location: parsedMemLoc,
         memberIndex: targetIdx,
         totalGroupMembers: kycMembers.length,
         remarks: kycRemarks
@@ -423,10 +445,13 @@ export const LoanEnquiries: React.FC = () => {
       {
         memberIndex: prev.length + 1,
         memberName: '',
+        guardianRelation: 'W/O',
         spouseName: '',
         nomineeName: '',
         nomineeRelationship: 'Spouse',
         phone: '',
+        location: null,
+        locationText: '',
         smartCardNumber: '',
         aadharNumber: '',
         voterIdNumber: '',
@@ -463,6 +488,7 @@ export const LoanEnquiries: React.FC = () => {
     e.preventDefault();
     if (!kycModalEnquiry) return;
 
+    const payloadMembers: any[] = [];
     for (let i = 0; i < kycMembers.length; i++) {
       const m = kycMembers[i];
       if (!m.memberName || !m.memberName.trim()) {
@@ -477,6 +503,12 @@ export const LoanEnquiries: React.FC = () => {
       }
       if (!m.nomineeName || !m.nomineeName.trim()) {
         setKycError(`Member #${i + 1} (${m.memberName}): Nominee Name is required.`);
+        setActiveMemberTab(i);
+        return;
+      }
+      const mLoc = parseLocationInput(m.locationText ?? formatLocationText(m.location));
+      if (!mLoc) {
+        setKycError(`Member #${i + 1} (${m.memberName}): Location is required before saving KYC (click Add Location or enter valid coordinates).`);
         setActiveMemberTab(i);
         return;
       }
@@ -500,12 +532,14 @@ export const LoanEnquiries: React.FC = () => {
         setActiveMemberTab(i);
         return;
       }
+      const { locationText: _omitText, ...restM } = m;
+      payloadMembers.push({ ...restM, location: mLoc });
     }
 
     submitKycMutation.mutate({
       id: kycModalEnquiry._id,
       payload: {
-        members: kycMembers,
+        members: payloadMembers,
         remarks: kycRemarks
       }
     });
@@ -801,13 +835,24 @@ export const LoanEnquiries: React.FC = () => {
                             {/* Render members (either first only or all if expanded or 1) */}
                             {(isExpanded ? members : members.slice(0, 1)).map((m: any, mIdx: number) => (
                               <div key={mIdx} className="bg-white p-2.5 rounded-lg border border-stone-200 space-y-1.5 shadow-xs">
-                                <div className="flex items-center justify-between border-b border-stone-100 pb-1 text-[11px]">
-                                  <span className="font-bold text-stone-900">
-                                    #{m.memberIndex || mIdx + 1}. {m.memberName}
+                                <div className="flex items-center justify-between border-b border-stone-100 pb-1 text-[11px] gap-2">
+                                  <span className="font-bold text-stone-900 inline-flex items-center gap-1.5 flex-wrap">
+                                    <span>#{m.memberIndex || mIdx + 1}. {m.memberName}</span>
+                                    {m.location?.lat != null && m.location?.lng != null && (
+                                      <a
+                                        href={buildGoogleMapsUrl(m.location)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center justify-center p-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition"
+                                        title={`Open Member Location (${Number(m.location.lat).toFixed(5)}, ${Number(m.location.lng).toFixed(5)})`}
+                                      >
+                                        <MapPin className="w-3 h-3" />
+                                      </a>
+                                    )}
                                   </span>
                                   {m.spouseName && (
                                     <span className="text-[10px] text-stone-500">
-                                      Spouse: <strong className="text-stone-700">{m.spouseName}</strong>
+                                      {[m.guardianRelation, m.spouseName].filter(Boolean).join(' ') || m.spouseName}
                                     </span>
                                   )}
                                 </div>
@@ -1430,8 +1475,13 @@ export const LoanEnquiries: React.FC = () => {
                                   key={c._id}
                                   onClick={() => {
                                     updateCurrentMember('memberName', c.name || '');
+                                    updateCurrentMember('guardianRelation', c.guardianRelation || 'W/O');
                                     updateCurrentMember('spouseName', c.spouseName || '');
                                     updateCurrentMember('phone', c.phone || '');
+                                    if (c.location?.lat != null) {
+                                      updateCurrentMember('location', c.location);
+                                      updateCurrentMember('locationText', formatLocationText(c.location));
+                                    }
                                     updateCurrentMember('nomineeName', c.nomineeName || '');
                                     updateCurrentMember('nomineeRelationship', c.nomineeRelationship || 'Spouse');
                                     updateCurrentMember('smartCardNumber', c.smartCardNumber || '');
@@ -1492,7 +1542,7 @@ export const LoanEnquiries: React.FC = () => {
                         <span>Member & Family Information</span>
                       </span>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
+                        <div className="sm:col-span-2">
                           <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
                             Member Full Name <span className="text-rose-500">*</span>
                           </label>
@@ -1503,20 +1553,6 @@ export const LoanEnquiries: React.FC = () => {
                             value={cur.memberName}
                             onChange={(e) => updateCurrentMember('memberName', e.target.value)}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-bold"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                            Spouse / Husband / Father Name <span className="text-rose-500">*</span>
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            placeholder="Enter spouse or father name"
-                            value={cur.spouseName}
-                            onChange={(e) => updateCurrentMember('spouseName', e.target.value)}
-                            className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-medium"
                           />
                         </div>
 
@@ -1533,6 +1569,61 @@ export const LoanEnquiries: React.FC = () => {
                             value={cur.phone || ''}
                             onChange={(e) => updateCurrentMember('phone', sanitizePhoneInput(e.target.value))}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                            Relation (W/O / D/O)
+                          </label>
+                          <select
+                            value={cur.guardianRelation || 'W/O'}
+                            onChange={(e) => updateCurrentMember('guardianRelation', e.target.value as '' | 'W/O' | 'D/O' | 'S/O' | 'C/O')}
+                            className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 focus:outline-hidden focus:border-emerald-600 font-bold"
+                          >
+                            <option value="W/O">W/O (Wife of / Husband)</option>
+                            <option value="D/O">D/O (Daughter of / Father)</option>
+                            <option value="S/O">S/O (Son of)</option>
+                            <option value="C/O">C/O (Care of)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
+                            Spouse / Husband / Father Name <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            placeholder="Enter spouse or father name"
+                            value={cur.spouseName}
+                            onChange={(e) => updateCurrentMember('spouseName', e.target.value)}
+                            className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-medium"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <LocationInputField
+                            label="Location (Lat, Lng)"
+                            required
+                            captureLabel="Add Location"
+                            value={cur.locationText ?? formatLocationText(cur.location)}
+                            onChange={(val) => {
+                              const parsed = parseLocationInput(val);
+                              setKycMembers(prev => {
+                                const copy = [...prev];
+                                if (copy[activeMemberTab]) {
+                                  copy[activeMemberTab] = {
+                                    ...copy[activeMemberTab],
+                                    locationText: val,
+                                    location: parsed ? { lat: parsed.lat, lng: parsed.lng } : null
+                                  };
+                                }
+                                return copy;
+                              });
+                            }}
                           />
                         </div>
                       </div>

@@ -1610,16 +1610,17 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             if (await Payment.exists({ receiptNumber: candidateRcpt })) {
               candidateRcpt = await getNextReceiptNumber(bCode);
             }
+            const syncedDate = inst.paidDate || inst.dueDate;
             let attempts = 0;
             while (attempts < 5) {
               try {
-                await Payment.create({
+                const createdPay = await Payment.create({
                   receiptNumber: candidateRcpt,
                   loanId: loan._id,
                   customerId: loan.customerId,
                   groupId: loan.groupId,
                   branchId: loan.branchId,
-                  paymentDate: inst.paidDate || inst.dueDate,
+                  paymentDate: syncedDate,
                   amount: inst.paidAmount,
                   paymentMethod: 'CASH',
                   allocations: [
@@ -1633,6 +1634,12 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
                     }
                   ]
                 });
+                if (syncedDate) {
+                  await Payment.collection.updateOne(
+                    { _id: createdPay._id },
+                    { $set: { createdAt: new Date(syncedDate), updatedAt: new Date(syncedDate) } }
+                  );
+                }
                 break;
               } catch (err: any) {
                 if (err.code === 11000) {

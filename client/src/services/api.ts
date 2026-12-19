@@ -171,6 +171,17 @@ export async function apiRequest<T = any>(
     throw new ApiError(data.message || `Request failed with status ${res.status}`, res.status, false);
   }
 
+  const reqMethod = String(options.method || 'GET').toUpperCase();
+  if (
+    typeof window !== 'undefined' &&
+    reqMethod !== 'GET' &&
+    reqMethod !== 'HEAD' &&
+    !endpoint.startsWith('/auth/login') &&
+    !endpoint.startsWith('/notifications/')
+  ) {
+    window.dispatchEvent(new CustomEvent('app:mutation-success', { detail: { endpoint, method: reqMethod } }));
+  }
+
   return data;
 }
 

@@ -6,10 +6,16 @@ export type EnquiryStatus = 'PENDING' | 'APPROVED' | 'KYC_SUBMITTED' | 'REJECTED
 export interface IEnquiryMemberKYC {
   memberIndex: number;
   memberName: string;
+  guardianRelation?: 'W/O' | 'D/O' | 'S/O' | 'C/O' | '';
   spouseName: string;
   nomineeName: string;
   nomineeRelationship: string;
   phone?: string;
+  location?: {
+    lat: number;
+    lng: number;
+    updatedAt?: Date | null;
+  } | null;
   smartCardNumber: string;
   aadharNumber: string;
   voterIdNumber: string;
@@ -76,10 +82,16 @@ const EnquirySchema: Schema = new Schema(
         {
           memberIndex: { type: Number, required: true },
           memberName: { type: String, required: true, trim: true },
+          guardianRelation: { type: String, enum: ['', 'W/O', 'D/O', 'S/O', 'C/O'], default: '' },
           spouseName: { type: String, default: '', trim: true },
           nomineeName: { type: String, default: '', trim: true },
           nomineeRelationship: { type: String, default: 'Spouse', trim: true },
           phone: { type: String, default: '', trim: true },
+          location: {
+            lat: { type: Number },
+            lng: { type: Number },
+            updatedAt: { type: Date }
+          },
           smartCardNumber: { type: String, default: '', trim: true },
           aadharNumber: { type: String, default: '', trim: true },
           voterIdNumber: { type: String, default: '', trim: true },

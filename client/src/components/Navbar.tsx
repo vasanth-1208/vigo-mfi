@@ -58,28 +58,33 @@ export const Navbar: React.FC = () => {
     queryKey: ['notifications', 'navbar', 20],
     queryFn: () => api.getNotifications({ limit: 20 }),
     enabled: Boolean(user) && isOnline,
-    refetchInterval: isOnline ? 3000 : false,
-    refetchIntervalInBackground: true,
+    refetchInterval: isOnline ? 5 * 60 * 1000 : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
-    staleTime: 0,
-    gcTime: 60 * 1000,
+    staleTime: 60 * 1000,
+    gcTime: 5 * 60 * 1000,
     networkMode: 'online'
   });
 
   useEffect(() => {
     if (!user || !isOnline) return;
-    queryClient.invalidateQueries({ queryKey: ['notifications'] });
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
-        queryClient.invalidateQueries({ queryKey: ['notifications'] });
+        void queryClient.refetchQueries({ queryKey: ['notifications'], type: 'active', stale: true });
       }
+    };
+    const onMutationSuccess = () => {
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     };
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
+    window.addEventListener('app:mutation-success', onMutationSuccess);
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.removeEventListener('app:mutation-success', onMutationSuccess);
     };
   }, [user, isOnline, queryClient]);
 
