@@ -69,6 +69,7 @@ import {
   isValidLatLng,
   promptGpsErrorCard,
   promptOpenMapsCard,
+  refreshGpsStatus,
   requestEnableGps,
   subscribeGpsStatus
 } from '../utils/location';
@@ -1058,7 +1059,9 @@ export const Collections: React.FC = () => {
   // Sync live GPS permission / device status so top banner appears only when Location is OFF / blocked / not yet enabled
   useEffect(() => {
     if (!isCollectionStaffRole) return;
-    return subscribeGpsStatus(setGpsStatus);
+    const unsub = subscribeGpsStatus(setGpsStatus);
+    void refreshGpsStatus();
+    return unsub;
   }, [isCollectionStaffRole]);
 
   // Enforce strict GPS for COLLECTION_STAFF; show non-staff confirmation warning otherwise

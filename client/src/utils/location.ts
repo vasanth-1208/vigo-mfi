@@ -214,9 +214,20 @@ export type GpsUiPromptPayload =
 
 let gpsUiPromptHandler: ((req: GpsUiPromptPayload) => Promise<boolean>) | null = null;
 let gpsAcquiringHandler: ((acquiring: boolean) => void) | null = null;
+const pendingGpsHandlerCallbacks: Array<() => void> = [];
 
 export function setGpsUiPromptHandler(handler: ((req: GpsUiPromptPayload) => Promise<boolean>) | null): void {
   gpsUiPromptHandler = handler;
+  if (handler && pendingGpsHandlerCallbacks.length > 0) {
+    const callbacks = pendingGpsHandlerCallbacks.splice(0);
+    callbacks.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // Ignore queued callback errors
+      }
+    });
+  }
 }
 
 export function setGpsAcquiringHandler(handler: ((acquiring: boolean) => void) | null): void {
@@ -265,6 +276,7 @@ export async function promptOpenMapsCard(
 export function prewarmGpsLocation(): void {
   if (typeof navigator === 'undefined' || !navigator.geolocation) return;
   try {
+    // maximumAge: 0 guarantees we actually verify live device GPS / Location is ON right now
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         setGpsStatus('ready');
@@ -285,7 +297,7 @@ export function prewarmGpsLocation(): void {
         if (code === 1) setGpsStatus('denied');
         else if (code === 2) setGpsStatus('off');
       },
-      { enableHighAccuracy: false, maximumAge: 20000, timeout: 4000 }
+      { enableHighAccuracy: false, maximumAge: 0, timeout: 4000 }
     );
   } catch {
     // Ignore pre-warm errors
@@ -306,6 +318,74 @@ export function stopStaffGpsWatcher(): void {
   activeStaffWatcherCleanup = null;
 }
 
+async function queryBrowserGeoPermission(): Promise<PermissionState | 'unsupported'> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return 'denied';
+  if (!navigator.permissions || typeof navigator.permissions.query !== 'function') return 'unsupported';
+  try {
+    const perm = await navigator.permissions.query({ name: 'geolocation' });
+    return perm.state;
+  } catch {
+    return 'unsupported';
+  }
+}
+
+let activeRefreshPromise: Promise<GpsDeviceStatus> | null = null;
+
+/**
+ * Re-checks both browser geolocation permission AND live OS Device Location status
+ * (for example when returning to Collections or returning from Phone Settings).
+ */
+export function refreshGpsStatus(): Promise<GpsDeviceStatus> {
+  if (activeRefreshPromise) return activeRefreshPromise;
+  activeRefreshPromise = (async (): Promise<GpsDeviceStatus> => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('off');
+      return 'off';
+    }
+    const permState = await queryBrowserGeoPermission();
+    if (permState === 'denied') {
+      stopStaffGpsWatcher();
+      setGpsStatus('denied');
+      return 'denied';
+    }
+    if (permState === 'prompt') {
+      stopStaffGpsWatcher();
+      setGpsStatus('prompt');
+      return 'prompt';
+    }
+    if (permState === 'unsupported' && currentGpsStatus !== 'ready' && currentGpsStatus !== 'off') {
+      // Do not trigger native geolocation popup silently on browsers without Permissions API (e.g. Safari)
+      setGpsStatus('prompt');
+      return 'prompt';
+    }
+    // Permission is 'granted' (or previously active on Safari): probe OS GPS live (maximumAge: 0)
+    try {
+      const captured = await captureCurrentGps(3500, { enableHighAccuracy: false, maximumAge: 0 });
+      saveLastKnownGps(captured);
+      setGpsStatus('ready');
+      ensureStaffGpsWatcher();
+      return 'ready';
+    } catch (err: any) {
+      const code = Number(err?.code || 0);
+      if (code === 1) {
+        stopStaffGpsWatcher();
+        setGpsStatus('denied');
+        return 'denied';
+      }
+      if (code === 2) {
+        setGpsStatus('off');
+        return 'off';
+      }
+      // code 3 timeout: keep watcher alive if permission granted, keep 'off' if never locked yet
+      ensureStaffGpsWatcher();
+      return currentGpsStatus === 'ready' ? 'ready' : 'off';
+    }
+  })().finally(() => {
+    activeRefreshPromise = null;
+  });
+  return activeRefreshPromise;
+}
+
 export async function requestEnableGps(showErrorCardOnFail = true): Promise<{
   ok: boolean;
   status: GpsDeviceStatus;
@@ -321,7 +401,7 @@ export async function requestEnableGps(showErrorCardOnFail = true): Promise<{
   }
 
   try {
-    await captureFastGps(6000);
+    await runParallelRaceGps(6000, 0, 0);
     setGpsStatus('ready');
     ensureStaffGpsWatcher();
     return { ok: true, status: 'ready' };
@@ -343,14 +423,25 @@ export async function requestEnableGps(showErrorCardOnFail = true): Promise<{
       }
       return { ok: false, status: 'off', error: msg };
     }
-    // code === 3 means OS permission is granted & Location is ON, just weak indoor signal
-    setGpsStatus('ready');
-    ensureStaffGpsWatcher();
-    const msg = 'GPS enabled, though indoor signal is weak right now. It will lock automatically outdoors.';
-    if (showErrorCardOnFail) {
-      await promptGpsErrorCard({ title: 'Weak Indoor GPS Signal', message: msg, code: 3 });
+    // code === 3: verify real permission state and don't falsely mark 'ready' before any fix is acquired
+    const permState = await queryBrowserGeoPermission();
+    if (permState === 'denied') {
+      setGpsStatus('denied');
+      return { ok: false, status: 'denied', error: 'Location permission is blocked in browser.' };
     }
-    return { ok: true, status: 'ready', error: msg };
+    if (permState === 'prompt') {
+      setGpsStatus('prompt');
+      return { ok: false, status: 'prompt', error: 'Please allow Location permission in browser.' };
+    }
+    ensureStaffGpsWatcher();
+    const nextStatus: GpsDeviceStatus = currentGpsStatus === 'ready' ? 'ready' : 'off';
+    setGpsStatus(nextStatus);
+    const msg =
+      'Unable to confirm a live GPS fix yet (device Location may be OFF or indoor signal is very weak). Please ensure phone Location is ON.';
+    if (showErrorCardOnFail) {
+      await promptGpsErrorCard({ title: 'Live GPS Signal Not Confirmed', message: msg, code: 3 });
+    }
+    return { ok: false, status: nextStatus, error: msg };
   }
 }
 
@@ -363,6 +454,7 @@ export function initStaffGpsOnLogin(): () => void {
   let cancelled = false;
   let permStatusObj: PermissionStatus | null = null;
   let handlePermChange: (() => void) | null = null;
+  let lastFocusCheckAt = 0;
 
   const promptConsentIfNotDismissed = async () => {
     if (cancelled) return;
@@ -371,7 +463,13 @@ export function initStaffGpsOnLogin(): () => void {
     } catch {
       // Ignore storage errors
     }
-    if (!gpsUiPromptHandler) return;
+    if (!gpsUiPromptHandler) {
+      // Wait for <GpsPromptHost /> to mount instead of dropping the login UI prompt
+      pendingGpsHandlerCallbacks.push(() => {
+        if (!cancelled) void promptConsentIfNotDismissed();
+      });
+      return;
+    }
     const accepted = await gpsUiPromptHandler({ kind: 'login-consent' });
     if (cancelled) return;
     if (accepted) {
@@ -388,9 +486,9 @@ export function initStaffGpsOnLogin(): () => void {
   const evaluateState = (state: PermissionState | 'unsupported') => {
     if (cancelled) return;
     if (state === 'granted') {
-      setGpsStatus('ready');
-      prewarmGpsLocation();
+      // Do not blindly assume OS GPS is ON — probe live with maximumAge: 0 and start watcher
       ensureStaffGpsWatcher();
+      prewarmGpsLocation();
       return;
     }
     if (state === 'denied') {
@@ -420,10 +518,33 @@ export function initStaffGpsOnLogin(): () => void {
     evaluateState('unsupported');
   }
 
+  // Re-check live OS Location status whenever staff returns from Phone Settings or switches back to app
+  const handleAppReturn = () => {
+    if (cancelled) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastFocusCheckAt < 2000) return;
+    lastFocusCheckAt = now;
+    void refreshGpsStatus();
+  };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', handleAppReturn);
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleAppReturn);
+  }
+
   return () => {
     cancelled = true;
     if (permStatusObj && handlePermChange) {
       permStatusObj.removeEventListener?.('change', handlePermChange);
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', handleAppReturn);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleAppReturn);
     }
     stopStaffGpsWatcher();
   };
@@ -521,8 +642,8 @@ export function captureFastGps(timeoutMs = 5500): Promise<CapturedLocation> {
 
 /**
  * Strict GPS capture for COLLECTION_STAFF receipts:
- * - Always queries live OS geolocation first so turning OFF Location (code 2) or denying permission (code 1) blocks immediately.
- * - Parallel high-accuracy GNSS (7s ceiling, <=10s warm fix) + instant A-GPS assist (<=15s warm, 250ms GNSS preference window)
+ * - Always queries live OS geolocation with maximumAge=0 so turning OFF Location (code 2) or denying permission (code 1) blocks immediately even 1 second later.
+ * - Parallel live high-accuracy GNSS (7s ceiling) + live A-GPS assist (250ms GNSS preference window)
  * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> prompts user via React UI card to reuse last saved device GPS fix
  */
 export async function captureStrictCollectionLocation(): Promise<{
@@ -541,7 +662,7 @@ export async function captureStrictCollectionLocation(): Promise<{
   }
 
   try {
-    const loc = await runParallelRaceGps(7000, 10000, 15000);
+    const loc = await runParallelRaceGps(7000, 0, 0);
     setGpsStatus('ready');
     return { location: loc };
   } catch (err: any) {
