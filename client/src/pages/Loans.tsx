@@ -59,6 +59,7 @@ import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumbe
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { MemoFreeze } from '../components/MemoFreeze';
 import { useScopedState } from '../hooks/useScopedState';
+import { uiAlert } from '../utils/uiConfirm';
 
 const EMPTY_STRING_ARRAY: string[] = [];
 
@@ -616,7 +617,7 @@ export const Loans: React.FC = () => {
       setReturnRemarks('');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to return savings');
+      uiAlert(err?.message || 'Failed to return savings');
     }
   });
 
@@ -1255,10 +1256,10 @@ export const Loans: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['enquiries'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setIsApplyModalOpen(false);
-      alert(res?.message || 'Loan created successfully and entered into the ledger!');
+      uiAlert(res?.message || 'Loan created successfully and entered into the ledger!');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create loan');
+      uiAlert(err.message || 'Failed to create loan');
     }
   });
 
@@ -1316,7 +1317,7 @@ export const Loans: React.FC = () => {
   const handleManagerLoanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedBranchId || selectedBranchId === 'ALL' || isReadOnlyBranch) {
-      alert('Please select a specific active branch in the top header before creating a loan.');
+      uiAlert('Please select a specific active branch in the top header before creating a loan.');
       return;
     }
     const custErr = validateRequiredPhone10(managerLoanForm.customerPhone, 'Customer Phone No');
@@ -1338,21 +1339,21 @@ export const Loans: React.FC = () => {
     if (slabs.length === 0) missing.push('Loan Tier / Amortization Schedule');
 
     if (missing.length > 0) {
-      alert(`Please fill all mandatory fields:\n• ${missing.join('\n• ')}`);
+      uiAlert(`Please fill all mandatory fields:\n• ${missing.join('\n• ')}`);
       return;
     }
     if (effectiveFirstInstallmentDate < managerLoanForm.loanDate) {
-      alert('First Installment Date cannot be earlier than Loan Date.');
+      uiAlert('First Installment Date cannot be earlier than Loan Date.');
       return;
     }
     const invalidSlab = slabs.find((s) => s.fromWeek < 1 || s.toWeek < s.fromWeek || s.principal < 0 || s.interest < 0 || s.savings < 0);
     if (invalidSlab) {
-      alert('Invalid amortization slab range or negative installment amount.');
+      uiAlert('Invalid amortization slab range or negative installment amount.');
       return;
     }
     const expandedSchedule = expandSlabsToSchedule(slabs);
     if (expandedSchedule.length !== Number(managerLoanForm.noOfWeeks)) {
-      alert(`Amortization schedule covers ${expandedSchedule.length} period(s), which must match No of Weeks / Months (${managerLoanForm.noOfWeeks}).`);
+      uiAlert(`Amortization schedule covers ${expandedSchedule.length} period(s), which must match No of Weeks / Months (${managerLoanForm.noOfWeeks}).`);
       return;
     }
     const schedTotal = expandedSchedule.reduce((s, row) => s + Number(row.total || 0), 0);
@@ -1361,14 +1362,14 @@ export const Loans: React.FC = () => {
       (Number(managerLoanForm.interest) || 0) +
       (Number(managerLoanForm.savingsAmount) || 0);
     if (Math.abs(schedTotal - formTotal) > 1) {
-      alert(`Amortization schedule total (₹${schedTotal.toLocaleString('en-IN')}) must match Principal + Interest + Savings (₹${formTotal.toLocaleString('en-IN')}).`);
+      uiAlert(`Amortization schedule total (₹${schedTotal.toLocaleString('en-IN')}) must match Principal + Interest + Savings (₹${formTotal.toLocaleString('en-IN')}).`);
       return;
     }
     const parsedLoc = managerLoanForm.location.trim()
       ? parseLocationInput(managerLoanForm.location)
       : undefined;
     if (managerLoanForm.location.trim() && !parsedLoc) {
-      alert('Invalid Customer Location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or paste a Google Maps link.');
+      uiAlert('Invalid Customer Location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or paste a Google Maps link.');
       return;
     }
     const { location: _omitLoc, ...restForm } = managerLoanForm;
@@ -1411,10 +1412,10 @@ export const Loans: React.FC = () => {
       setSelectedLoanIds([]);
       setTransferTargetLoanIds([]);
       setTransferRemarks('');
-      alert(res?.message || 'Loans successfully transferred!');
+      uiAlert(res?.message || 'Loans successfully transferred!');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to transfer loans');
+      uiAlert(err?.message || 'Failed to transfer loans');
     }
   });
 

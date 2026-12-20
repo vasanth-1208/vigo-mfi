@@ -31,6 +31,7 @@ import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumbe
 import { sanitizePhoneInput, validateOptionalPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
 import { CustomerLocationModal } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl } from '../utils/location';
+import { uiAlert } from '../utils/uiConfirm';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -83,7 +84,7 @@ export const LoanDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
     },
-    onError: (err: any) => alert(err?.message || 'Failed to approve loan')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to approve loan')
   });
 
   const rejectMutation = useMutation({
@@ -92,7 +93,7 @@ export const LoanDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
     },
-    onError: (err: any) => alert(err?.message || 'Failed to reject loan')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to reject loan')
   });
 
   const { data, isLoading } = useQuery({
@@ -123,7 +124,7 @@ export const LoanDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
     },
-    onError: (err: any) => alert(err?.message || 'Failed to disburse loan')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to disburse loan')
   });
 
   const settleMutation = useMutation({
@@ -136,7 +137,7 @@ export const LoanDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       setIsSettleModalOpen(false);
     },
-    onError: (err: any) => alert(err?.message || 'Failed to settle loan')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to settle loan')
   });
 
   const { data: staffUsersData } = useQuery({
@@ -152,10 +153,10 @@ export const LoanDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
       setIsAssignModalOpen(false);
-      alert(res?.message || 'Staff transferred successfully!');
+      uiAlert(res?.message || 'Staff transferred successfully!');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to transfer staff');
+      uiAlert(err.message || 'Failed to transfer staff');
     }
   });
 

@@ -22,6 +22,7 @@ import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { BranchPermissionsMap, PermissionLevel } from '../types';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import {
   ALL_PAGE_PERMISSIONS,
   buildEditableBranchPermissions,
@@ -112,7 +113,7 @@ export const Staff: React.FC = () => {
       setCreateForm({ username: '', password: '', name: '', role: 'COLLECTION_STAFF', branchId: '', phone: '', collectionsViewMode: 'MODERN' });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create staff account');
+      uiAlert(err.message || 'Failed to create staff account');
     }
   });
 
@@ -131,7 +132,7 @@ export const Staff: React.FC = () => {
       setEditingUser(null);
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to update staff account');
+      uiAlert(err.message || 'Failed to update staff account');
     }
   });
 
@@ -148,7 +149,7 @@ export const Staff: React.FC = () => {
       }
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to switch collections view mode');
+      uiAlert(err.message || 'Failed to switch collections view mode');
     }
   });
 
@@ -160,7 +161,7 @@ export const Staff: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['staffUsersList'] });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to delete user account');
+      uiAlert(err.message || 'Failed to delete user account');
     }
   });
 
@@ -169,20 +170,20 @@ export const Staff: React.FC = () => {
     const cleanUsername = createForm.username.trim().toLowerCase();
     const cleanName = createForm.name.trim();
     if (!cleanUsername || /\s/.test(cleanUsername)) {
-      alert('Please enter a valid username without spaces.');
+      uiAlert('Please enter a valid username without spaces.');
       return;
     }
     if (!createForm.password || !cleanName) return;
     const phoneErr = validateOptionalPhone10(createForm.phone, 'Contact Phone');
     if (phoneErr) {
-      alert(phoneErr);
+      uiAlert(phoneErr);
       return;
     }
     const effectiveBranchId = isAdmin
       ? (createForm.role === 'MAIN_ADMIN' ? null : createForm.branchId)
       : myBranchId;
     if (isAdmin && createForm.role !== 'MAIN_ADMIN' && !effectiveBranchId) {
-      alert('Please select a branch for this staff account.');
+      uiAlert('Please select a branch for this staff account.');
       return;
     }
     createUserMutation.mutate({
@@ -213,18 +214,18 @@ export const Staff: React.FC = () => {
     if (!editingUser) return;
     const cleanUsername = editForm.username.trim().toLowerCase();
     if (!cleanUsername || /\s/.test(cleanUsername)) {
-      alert('Please enter a valid username without spaces.');
+      uiAlert('Please enter a valid username without spaces.');
       return;
     }
     const phoneErr = validateOptionalPhone10(editForm.phone, 'Contact Phone', editingUser?.phone || '');
     if (phoneErr) {
-      alert(phoneErr);
+      uiAlert(phoneErr);
       return;
     }
     const effectiveRole = isAdmin ? editForm.role : editingUser.role;
     const effectiveBranchId = isAdmin ? (effectiveRole === 'MAIN_ADMIN' ? null : editForm.branchId) : (editingUser.branchId?._id || editingUser.branchId);
     if (isAdmin && effectiveRole !== 'MAIN_ADMIN' && !effectiveBranchId) {
-      alert('Please select a branch for this staff account.');
+      uiAlert('Please select a branch for this staff account.');
       return;
     }
     const payload: any = {
@@ -339,10 +340,10 @@ export const Staff: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['users'] });
       queryClient.invalidateQueries({ queryKey: ['staffUsersList'] });
       setPermissionsUser(null);
-      alert(res?.message || 'Per-branch permissions updated successfully!');
+      uiAlert(res?.message || 'Per-branch permissions updated successfully!');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to update permissions');
+      uiAlert(err.message || 'Failed to update permissions');
     }
   });
 
@@ -681,8 +682,16 @@ export const Staff: React.FC = () => {
                             )}
                             {canDeleteUser && (
                               <button
-                                onClick={() => {
-                                  if (window.confirm(`Are you sure you want to permanently delete user account "${u.name}" (${u.username})? This action cannot be undone.`)) {
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Delete User Account',
+                                    subtitle: `${u.name} (${u.username})`,
+                                    message: `Are you sure you want to permanently delete user account "${u.name}" (${u.username})?`,
+                                    details: 'This action cannot be undone.',
+                                    tone: 'danger',
+                                    confirmLabel: 'Yes, Delete Account'
+                                  });
+                                  if (ok) {
                                     deleteUserMutation.mutate(u._id);
                                   }
                                 }}

@@ -15,6 +15,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 interface SlabItem {
   fromWeek: number;
@@ -81,7 +82,7 @@ export const LoanTiers: React.FC = () => {
       setIsModalOpen(false);
       setEditingTierId(null);
     },
-    onError: (err: any) => alert(err.message || 'Failed to update loan tier')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update loan tier')
   });
 
   const createMutation = useMutation({
@@ -92,7 +93,7 @@ export const LoanTiers: React.FC = () => {
       setIsModalOpen(false);
       setEditingTierId(null);
     },
-    onError: (err: any) => alert(err.message || 'Failed to create loan tier')
+    onError: (err: any) => uiAlert(err.message || 'Failed to create loan tier')
   });
 
   const deleteMutation = useMutation({
@@ -101,7 +102,7 @@ export const LoanTiers: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['loanTiers'] });
       queryClient.invalidateQueries({ queryKey: ['loanPresets'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete loan tier')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete loan tier')
   });
 
   const handleOpenCreate = () => {
@@ -196,24 +197,24 @@ export const LoanTiers: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name.trim()) return alert('Tier name is required.');
-    if (formData.slabs.length === 0) return alert('At least one amortization slab is required.');
+    if (!formData.name.trim()) return uiAlert('Tier name is required.');
+    if (formData.slabs.length === 0) return uiAlert('At least one amortization slab is required.');
     const sortedSlabs = [...formData.slabs].sort((a, b) => a.fromWeek - b.fromWeek);
     let expectedNext = 1;
     for (const s of sortedSlabs) {
       if (!Number.isInteger(s.fromWeek) || !Number.isInteger(s.toWeek) || s.fromWeek > s.toWeek || s.fromWeek < 1 || s.principal < 0 || s.interest < 0 || (s.savings || 0) < 0) {
-        return alert('Please fix invalid slab week range or negative amounts before saving.');
+        return uiAlert('Please fix invalid slab week range or negative amounts before saving.');
       }
       if (s.fromWeek < expectedNext) {
-        return alert(`Overlapping slab range at ${unitShort} ${s.fromWeek}–${s.toWeek} (previous slab ended at ${unitShort} ${expectedNext - 1}).`);
+        return uiAlert(`Overlapping slab range at ${unitShort} ${s.fromWeek}–${s.toWeek} (previous slab ended at ${unitShort} ${expectedNext - 1}).`);
       }
       if (s.fromWeek > expectedNext) {
-        return alert(`Gap in slab sequence before ${unitShort} ${s.fromWeek} (expected ${unitShort} ${expectedNext}).`);
+        return uiAlert(`Gap in slab sequence before ${unitShort} ${s.fromWeek} (expected ${unitShort} ${expectedNext}).`);
       }
       expectedNext = s.toWeek + 1;
     }
     if (!isPrincipalMatched) {
-      return alert(`Slab principal sum (₹${calcPrincipalSum.toLocaleString('en-IN')}) must equal Principal (₹${Number(formData.principal).toLocaleString('en-IN')}).`);
+      return uiAlert(`Slab principal sum (₹${calcPrincipalSum.toLocaleString('en-IN')}) must equal Principal (₹${Number(formData.principal).toLocaleString('en-IN')}).`);
     }
 
     const payload = {
@@ -463,8 +464,15 @@ export const LoanTiers: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={deleteMutation.isPending}
-                                onClick={() => {
-                                  if (confirm(`Delete inactive tier ${tier.name}?`)) {
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Delete Loan Tier',
+                                    subtitle: tier.name,
+                                    message: `Permanently delete inactive tier "${tier.name}"?`,
+                                    tone: 'danger',
+                                    confirmLabel: 'Yes, Delete Tier'
+                                  });
+                                  if (ok) {
                                     deleteMutation.mutate(tier._id);
                                   }
                                 }}

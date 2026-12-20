@@ -23,6 +23,7 @@ import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { getIstDateString } from '../utils/dateUtils';
@@ -110,7 +111,7 @@ export const Transfers: React.FC = () => {
       });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create branch transfer');
+      uiAlert(err.message || 'Failed to create branch transfer');
     }
   });
 
@@ -132,7 +133,7 @@ export const Transfers: React.FC = () => {
       invalidateTransferCaches();
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to delete branch transfer');
+      uiAlert(err.message || 'Failed to delete branch transfer');
     }
   });
 
@@ -194,12 +195,16 @@ export const Transfers: React.FC = () => {
     });
   };
 
-  const handleDeleteTransfer = (t: any) => {
-    if (
-      window.confirm(
-        `Are you sure you want to permanently delete branch transfer ${t.transferNumber} of ₹${t.amount?.toLocaleString('en-IN')}? This will automatically reverse the linked cashbook ledger entries and adjust vault balances.`
-      )
-    ) {
+  const handleDeleteTransfer = async (t: any) => {
+    const ok = await uiConfirm({
+      title: 'Delete Branch Transfer',
+      subtitle: `${t.transferNumber || 'Transfer'} • ₹${Number(t.amount || 0).toLocaleString('en-IN')}`,
+      message: `Are you sure you want to permanently delete branch transfer ${t.transferNumber} of ₹${t.amount?.toLocaleString('en-IN')}?`,
+      details: 'This will automatically reverse the linked cashbook ledger entries and adjust vault balances.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Transfer'
+    });
+    if (ok) {
       deleteTransferMutation.mutate(t._id);
     }
   };
@@ -207,16 +212,16 @@ export const Transfers: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.sourceBranchId || !formData.destinationBranchId || !formData.amount) {
-      alert('Please fill all required transfer fields');
+      uiAlert('Please fill all required transfer fields');
       return;
     }
     if (formData.sourceBranchId === formData.destinationBranchId) {
-      alert('Source and destination branches must be different.');
+      uiAlert('Source and destination branches must be different.');
       return;
     }
     const amt = parseFloat(formData.amount);
     if (!Number.isFinite(amt) || amt <= 0) {
-      alert('Please enter a valid positive transfer amount.');
+      uiAlert('Please enter a valid positive transfer amount.');
       return;
     }
     transferMutation.mutate({

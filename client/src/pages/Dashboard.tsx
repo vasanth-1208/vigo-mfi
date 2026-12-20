@@ -24,6 +24,7 @@ import { StatCard } from '../components/StatCard';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { Link } from 'react-router-dom';
 import { getIstDateString } from '../utils/dateUtils';
+import { uiAlert } from '../utils/uiConfirm';
 
 export const Dashboard: React.FC = () => {
   const { user } = useAuth();
@@ -83,7 +84,7 @@ export const Dashboard: React.FC = () => {
       link.click();
       document.body.removeChild(link);
     } catch (err: any) {
-      alert(err?.message || 'Unable to capture dashboard screenshot.');
+      uiAlert(err?.message || 'Unable to capture dashboard screenshot.');
     } finally {
       setIsCapturingScreenshot(false);
     }

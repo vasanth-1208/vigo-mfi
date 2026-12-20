@@ -40,6 +40,7 @@ import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { matchesLoanNumberSearch } from '../utils/loanNumber';
+import { uiAlert } from '../utils/uiConfirm';
 
 type ReportTab = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'PENDING_EMI' | 'PROFIT_LOSS';
 
@@ -354,7 +355,7 @@ export const Reports: React.FC = () => {
       document.body.removeChild(link);
       window.URL.revokeObjectURL(blobUrl);
     } catch (err: any) {
-      alert(`Excel Export Failed: ${err.message || 'Please check your connection and try again.'}`);
+      uiAlert(`Excel Export Failed: ${err.message || 'Please check your connection and try again.'}`);
     } finally {
       setExportLoading(null);
     }

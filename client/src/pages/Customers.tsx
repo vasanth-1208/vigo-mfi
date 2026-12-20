@@ -41,6 +41,7 @@ import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { uiAlert } from '../utils/uiConfirm';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
   <GlassTableSkeleton rows={6} columns={7} density="compact" hasActionColumn={true} />
@@ -369,9 +370,9 @@ export const Customers: React.FC = () => {
       setMergeTargetSearch('');
       setShowMergeSourceList(false);
       setShowMergeTargetList(false);
-      alert(res?.message || 'Customers merged successfully!');
+      uiAlert(res?.message || 'Customers merged successfully!');
     },
-    onError: (err: any) => alert(err?.message || 'Failed to merge customers')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to merge customers')
   });
   const counts = data?.counts || {
     total: 0,
@@ -431,7 +432,7 @@ export const Customers: React.FC = () => {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
-      alert(err?.message || 'Failed to export customers Excel file.');
+      uiAlert(err?.message || 'Failed to export customers Excel file.');
     } finally {
       setIsExporting(false);
     }

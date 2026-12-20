@@ -28,6 +28,7 @@ import {
 import { useAuth, useBranch, useSidebar } from '../context/appContexts';
 import { hasPageAccess } from '../utils/permissions';
 import { getOutboxItems } from '../utils/offlineDb';
+import { uiConfirm } from '../utils/uiConfirm';
 
 export const Sidebar: React.FC = () => {
   const { user, logout } = useAuth();
@@ -41,9 +42,15 @@ export const Sidebar: React.FC = () => {
       if (uid) {
         const unsynced = await getOutboxItems(uid);
         if (unsynced.length > 0) {
-          const ok = window.confirm(
-            `You have ${unsynced.length} unsynced offline collection${unsynced.length > 1 ? 's' : ''} queued on this device. Logging out clears your session while offline receipts remain stored locally for this user. Do you still want to log out?`
-          );
+          const ok = await uiConfirm({
+            title: 'Unsynced Offline Collections',
+            subtitle: 'Logout Warning',
+            message: `You have ${unsynced.length} unsynced offline collection${unsynced.length > 1 ? 's' : ''} queued on this device.`,
+            details: 'Logging out clears your session while offline receipts remain stored locally for this user. Do you still want to log out?',
+            tone: 'warning',
+            confirmLabel: 'Log Out Anyway',
+            cancelLabel: 'Stay Logged In'
+          });
           if (!ok) return;
         }
       }

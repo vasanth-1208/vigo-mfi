@@ -41,6 +41,7 @@ import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 
 type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
@@ -522,9 +523,9 @@ export const MasterData: React.FC = () => {
       setMergeTargetSearch('');
       setShowMergeSourceList(false);
       setShowMergeTargetList(false);
-      alert(res?.message || 'Customers merged successfully!');
+      uiAlert(res?.message || 'Customers merged successfully!');
     },
-    onError: (err: any) => alert(err?.message || 'Failed to merge customers')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to merge customers')
   });
 
   const { data: staffUsersData } = useQuery({
@@ -617,10 +618,10 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingCustomer) {
         setEditingCustomer(null);
-        alert('Customer updated successfully in master database!');
+        uiAlert('Customer updated successfully in master database!');
       }
     },
-    onError: (err: any) => alert(err.message || 'Failed to update customer')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update customer')
   });
 
   const deleteMasterCustomerMutation = useMutation({
@@ -631,29 +632,38 @@ export const MasterData: React.FC = () => {
         setSelectedLoanId('');
       }
       invalidateMasterPortfolioQueries();
-      alert(res?.message || 'Customer deleted successfully from master database.');
+      uiAlert(res?.message || 'Customer deleted successfully from master database.');
     },
-    onError: (err: any) => alert(err?.message || 'Failed to delete customer')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to delete customer')
   });
 
-  const handleDeleteMasterCustomer = (customer: any) => {
+  const handleDeleteMasterCustomer = async (customer: any) => {
     if (!customer?._id) return;
     const linkedLoansCount = Array.isArray(customer.loans) ? customer.loans.length : 0;
     const activeLoansCount = Array.isArray(customer.loans)
       ? customer.loans.filter((ln: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'].includes(String(ln.status || '').toUpperCase())).length
       : 0;
     if (linkedLoansCount > 0) {
-      const ok = window.confirm(
-        `WARNING: Customer "${customer.name}" (${customer.customerId || ''}) has ${linkedLoansCount} linked loan(s) (${activeLoansCount} active/overdue).\n\nDeleting this customer from Master Data will PERMANENTLY delete the customer along with all their linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverse affected branch vault balances.\n\nAre you sure you want to permanently delete "${customer.name}" and all their linked records?`
-      );
+      const ok = await uiConfirm({
+        title: 'Cascade Delete Customer & Loans',
+        subtitle: `${customer.name}${customer.customerId ? ` (${customer.customerId})` : ''}`,
+        message: `Are you sure you want to permanently delete "${customer.name}" and all ${linkedLoansCount} linked loan(s)?`,
+        details: `Customer has ${linkedLoansCount} linked loan(s) (${activeLoansCount} active/overdue). This permanently deletes the customer, linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverses affected branch vault balances.`,
+        tone: 'danger',
+        confirmLabel: 'Yes, Delete Customer & Loans'
+      });
       if (!ok) return;
       deleteMasterCustomerMutation.mutate({ id: customer._id, cascade: true });
       return;
     }
 
-    const ok = window.confirm(
-      `Are you sure you want to permanently delete customer "${customer.name}" (${customer.customerId || ''})?`
-    );
+    const ok = await uiConfirm({
+      title: 'Delete Customer',
+      subtitle: `${customer.name}${customer.customerId ? ` (${customer.customerId})` : ''}`,
+      message: `Are you sure you want to permanently delete customer "${customer.name}" (${customer.customerId || ''})?`,
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Customer'
+    });
     if (!ok) return;
     deleteMasterCustomerMutation.mutate({ id: customer._id, cascade: false });
   };
@@ -691,10 +701,10 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
       if (editingLoan) {
         setEditingLoan(null);
-        alert('Loan updated successfully in master database!');
+        uiAlert('Loan updated successfully in master database!');
       }
     },
-    onError: (err: any) => alert(err.message || 'Failed to update loan')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update loan')
   });
 
   // ================= TAB 3: INSTALLMENTS & SCHEDULE EDITOR STATE =================
@@ -748,10 +758,10 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       if (editingInstallment) {
         setEditingInstallment(null);
-        alert('Installment updated successfully!');
+        uiAlert('Installment updated successfully!');
       }
     },
-    onError: (err: any) => alert(err.message || 'Failed to update installment')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update installment')
   });
 
   const updatePaymentMutation = useMutation({
@@ -769,7 +779,7 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to update payment')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update payment')
   });
 
   const realignDatesMutation = useMutation({
@@ -780,9 +790,9 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      alert(res?.message || 'Schedule dates realigned successfully!');
+      uiAlert(res?.message || 'Schedule dates realigned successfully!');
     },
-    onError: (err: any) => alert(err.message || 'Failed to realign schedule dates')
+    onError: (err: any) => uiAlert(err.message || 'Failed to realign schedule dates')
   });
 
   const invalidateMasterPortfolioQueries = () => {
@@ -820,17 +830,22 @@ export const MasterData: React.FC = () => {
       if (selectedLoanId === deletedId) setSelectedLoanId('');
       if (editingLoan?._id === deletedId) setEditingLoan(null);
       invalidateMasterPortfolioQueries();
-      alert(res?.message || 'Loan account deleted successfully from master database.');
+      uiAlert(res?.message || 'Loan account deleted successfully from master database.');
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete loan account')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete loan account')
   });
 
-  const handleDeleteMasterLoan = (loan: any) => {
+  const handleDeleteMasterLoan = async (loan: any) => {
     if (!loan?._id) return;
     const customerName = loan.customerName || loan.customerId?.name || 'Unknown Customer';
-    const ok = window.confirm(
-      `Are you sure you want to PERMANENTLY delete loan ${formatShortLoanNumber(loan.loanNumber)} (${customerName}, Principal ₹${Number(loan.principal || 0).toLocaleString('en-IN')})?\n\nThis will delete all its installment schedules, payment receipts, follow-ups, and linked cashbook entries, and reverse affected branch vault balances.`
-    );
+    const ok = await uiConfirm({
+      title: 'Delete Loan Account',
+      subtitle: `${formatShortLoanNumber(loan.loanNumber)} • ${customerName}`,
+      message: `Are you sure you want to PERMANENTLY delete loan ${formatShortLoanNumber(loan.loanNumber)} (${customerName}, Principal ₹${Number(loan.principal || 0).toLocaleString('en-IN')})?`,
+      details: 'This deletes all installment schedules, payment receipts, follow-ups, and linked cashbook entries, and reverses affected branch vault balances.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Loan'
+    });
     if (!ok) return;
     deleteMasterLoanMutation.mutate(loan._id);
   };
@@ -939,10 +954,10 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingGroup) {
         setEditingGroup(null);
-        alert('Group updated successfully!');
+        uiAlert('Group updated successfully!');
       }
     },
-    onError: (err: any) => alert(err.message || 'Failed to update group')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update group')
   });
 
   const deleteMasterGroupMutation = useMutation({
@@ -955,26 +970,35 @@ export const MasterData: React.FC = () => {
       }
       if (instGroupFilter === vars.id) setInstGroupFilter('ALL');
       invalidateMasterPortfolioQueries();
-      alert(res?.message || 'Group deleted successfully from master database.');
+      uiAlert(res?.message || 'Group deleted successfully from master database.');
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete group')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete group')
   });
 
-  const handleDeleteMasterGroup = (group: any) => {
+  const handleDeleteMasterGroup = async (group: any) => {
     if (!group?._id) return;
     const totalLoans = Number(group.totalLoans || 0);
     if (totalLoans > 0) {
-      const ok = window.confirm(
-        `WARNING: Group "${group.name}" (#${group.groupCode}) has ${totalLoans} linked loan(s) (${group.activeLoans || 0} active).\n\nDeleting this group from Master Data will PERMANENTLY delete the group along with all its linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverse affected branch vault balances.\n\nAre you sure you want to permanently delete "${group.name}" and all its linked records?`
-      );
+      const ok = await uiConfirm({
+        title: 'Cascade Delete Group & Loans',
+        subtitle: `${group.name} (#${group.groupCode})`,
+        message: `Are you sure you want to permanently delete "${group.name}" and all ${totalLoans} linked loan(s)?`,
+        details: `Group has ${totalLoans} linked loan(s) (${group.activeLoans || 0} active). This permanently deletes the group, linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverses affected branch vault balances.`,
+        tone: 'danger',
+        confirmLabel: 'Yes, Delete Group & Loans'
+      });
       if (!ok) return;
       deleteMasterGroupMutation.mutate({ id: group._id, cascade: true });
       return;
     }
 
-    const ok = window.confirm(
-      `Are you sure you want to permanently delete empty group "${group.name}" (#${group.groupCode})?`
-    );
+    const ok = await uiConfirm({
+      title: 'Delete Empty Group',
+      subtitle: `${group.name} (#${group.groupCode})`,
+      message: `Are you sure you want to permanently delete empty group "${group.name}" (#${group.groupCode})?`,
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Group'
+    });
     if (!ok) return;
     deleteMasterGroupMutation.mutate({ id: group._id, cascade: false });
   };
@@ -1039,7 +1063,7 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['branches'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to update payment receipt')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update payment receipt')
   });
 
   const deleteMasterPaymentMutation = useMutation({
@@ -1059,9 +1083,9 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
-      alert('Payment receipt successfully deleted, linked installment reverted, and ledger updated.');
+      uiAlert('Payment receipt successfully deleted, linked installment reverted, and ledger updated.');
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete payment receipt')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete payment receipt')
   });
 
   // ================= TAB 6: CASHBOOK TRANSACTIONS MASTER STATE =================
@@ -1123,7 +1147,7 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['branches'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to update cashbook transaction')
+    onError: (err: any) => uiAlert(err.message || 'Failed to update cashbook transaction')
   });
 
   const deleteMasterTxMutation = useMutation({
@@ -1140,9 +1164,9 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      alert('Cashbook transaction voucher successfully deleted and daily ledger recalculated.');
+      uiAlert('Cashbook transaction voucher successfully deleted and daily ledger recalculated.');
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete cashbook transaction')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete cashbook transaction')
   });
 
   // Filtered loans for Tab 3 Schedule Selector
@@ -1753,10 +1777,18 @@ export const MasterData: React.FC = () => {
               {/* Realignment tool */}
               {canEdit && selectedLoanId && scheduleLoan && (
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const u = getInstallmentUnits(scheduleLoan);
                     const cadenceDesc = u.isMonthly ? 'exact monthly schedule intervals starting from month 1' : 'exact 7-day intervals starting from week 1';
-                    if (window.confirm(`Re-align all ${installments.length} installment dates for loan ${formatShortLoanNumber(scheduleLoan.loanNumber)} based on its collection route (${scheduleLoan.collectionDay}) on ${cadenceDesc}? This will fix any ledger sheet typos or discrepancies.`)) {
+                    const ok = await uiConfirm({
+                      title: 'Auto-Align Schedule Dates',
+                      subtitle: `${formatShortLoanNumber(scheduleLoan.loanNumber)} • ${scheduleLoan.collectionDay || ''}`,
+                      message: `Re-align all ${installments.length} installment dates for loan ${formatShortLoanNumber(scheduleLoan.loanNumber)} based on its collection route (${scheduleLoan.collectionDay}) on ${cadenceDesc}?`,
+                      details: 'This will fix any ledger sheet date typos or discrepancies and record the realignment in DB Logs.',
+                      tone: 'warning',
+                      confirmLabel: 'Yes, Re-align Dates'
+                    });
+                    if (ok) {
                       realignDatesMutation.mutate(selectedLoanId);
                     }
                   }}
@@ -2376,7 +2408,7 @@ export const MasterData: React.FC = () => {
                             onSave={async (val) => {
                               const err = validateOptionalPhone10(val, 'Customer Phone', c.phone || '');
                               if (err) {
-                                alert(err);
+                                uiAlert(err);
                                 throw new Error(err);
                               }
                               await updateCustMutation.mutateAsync({
@@ -2394,7 +2426,7 @@ export const MasterData: React.FC = () => {
                             onSave={async (val) => {
                               const err = validateOptionalPhone10(val, 'Nominee Phone', c.nomineePhone || '');
                               if (err) {
-                                alert(err);
+                                uiAlert(err);
                                 throw new Error(err);
                               }
                               await updateCustMutation.mutateAsync({
@@ -3074,8 +3106,16 @@ export const MasterData: React.FC = () => {
                           {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(p.branchId) || selectedBranchId).canDelete && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Are you sure you want to permanently delete payment receipt ${p.receiptNumber} of ₹${(p.amount || 0).toLocaleString('en-IN')}? This will automatically revert the loan installment's paid amount and remove it from daily cashbook ledger.`)) {
+                              onClick={async () => {
+                                const ok = await uiConfirm({
+                                  title: 'Delete Payment Receipt',
+                                  subtitle: `${p.receiptNumber || 'Receipt'} • ₹${(p.amount || 0).toLocaleString('en-IN')}`,
+                                  message: `Are you sure you want to permanently delete payment receipt ${p.receiptNumber} of ₹${(p.amount || 0).toLocaleString('en-IN')}?`,
+                                  details: "This will automatically revert the loan installment's paid amount and remove it from the daily cashbook ledger.",
+                                  tone: 'danger',
+                                  confirmLabel: 'Yes, Delete Receipt'
+                                });
+                                if (ok) {
                                   deleteMasterPaymentMutation.mutate(p._id);
                                 }
                               }}
@@ -3396,8 +3436,16 @@ export const MasterData: React.FC = () => {
                           {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(tx.branchId) || selectedBranchId).canDelete && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Are you sure you want to permanently delete cash transaction voucher ${tx.vNo || 'entry'} of ₹${(tx.amount || 0).toLocaleString('en-IN')}? This will remove it from the double-entry daily ledger.`)) {
+                              onClick={async () => {
+                                const ok = await uiConfirm({
+                                  title: 'Delete Cashbook Voucher',
+                                  subtitle: `${tx.vNo || 'Voucher'} • ₹${(tx.amount || 0).toLocaleString('en-IN')}`,
+                                  message: `Are you sure you want to permanently delete cash transaction voucher ${tx.vNo || 'entry'} of ₹${(tx.amount || 0).toLocaleString('en-IN')}?`,
+                                  details: 'This will remove it from the double-entry daily ledger.',
+                                  tone: 'danger',
+                                  confirmLabel: 'Yes, Delete Voucher'
+                                });
+                                if (ok) {
                                   deleteMasterTxMutation.mutate(tx._id);
                                 }
                               }}
@@ -3477,12 +3525,12 @@ export const MasterData: React.FC = () => {
                 e.preventDefault();
                 const phErr = validateOptionalPhone10(custForm.phone, 'Primary Mobile Phone', editingCustomer?.phone || '');
                 if (phErr) {
-                  alert(phErr);
+                  uiAlert(phErr);
                   return;
                 }
                 const nomErr = validateOptionalPhone10(custForm.nomineePhone, 'Nominee Contact Phone', editingCustomer?.nomineePhone || '');
                 if (nomErr) {
-                  alert(nomErr);
+                  uiAlert(nomErr);
                   return;
                 }
                 updateCustMutation.mutate({ id: editingCustomer._id, data: custForm });

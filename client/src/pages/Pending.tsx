@@ -27,6 +27,7 @@ import { ShowFilterBar } from '../components/ShowFilterBar';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumber';
+import { uiAlert } from '../utils/uiConfirm';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 
@@ -313,7 +314,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
-      alert(err?.message || 'Failed to export Excel file.');
+      uiAlert(err?.message || 'Failed to export Excel file.');
     } finally {
       setIsExporting(false);
     }

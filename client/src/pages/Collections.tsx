@@ -79,6 +79,7 @@ import {
   resolveConflictDiscard,
   syncOfflineOutbox
 } from '../utils/offlineSync';
+import { uiConfirm, uiPrompt, uiAlert } from '../utils/uiConfirm';
 
 const WEEKLY_DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 const DAYS = [...WEEKLY_DAYS, 'MONTHLY'];
@@ -311,7 +312,7 @@ export const Collections: React.FC = () => {
       setTimeout(() => setReversalFeedbackMsg(null), 6000);
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to submit reversal request');
+      uiAlert(err.message || 'Failed to submit reversal request');
     }
   });
 
@@ -706,10 +707,10 @@ export const Collections: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
-      alert('Staff denomination handover tally successfully saved.');
+      uiAlert('Staff denomination handover tally successfully saved.');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to save staff denominations');
+      uiAlert(err.message || 'Failed to save staff denominations');
     }
   });
 
@@ -724,14 +725,14 @@ export const Collections: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setRejectTargetStaff(null);
       setRejectReasonText('');
-      alert(
+      uiAlert(
         vars.action === 'APPROVE'
           ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.`
           : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`
       );
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to review staff denomination');
+      uiAlert(err.message || 'Failed to review staff denomination');
     }
   });
 
@@ -739,7 +740,7 @@ export const Collections: React.FC = () => {
 
   const handleSaveStaffSession = (sessNum: 1 | 2, singleStaffKey?: string) => {
     if (isPastDenomDate) {
-      alert('Denominations for yesterday and previous days cannot be altered.');
+      uiAlert('Denominations for yesterday and previous days cannot be altered.');
       return;
     }
     const targetList = singleStaffKey
@@ -762,7 +763,7 @@ export const Collections: React.FC = () => {
         });
         if (!s1Saved || s1Saved.approvalStatus !== 'APPROVED') {
           if (singleStaffKey || modalStaffTab !== 'ALL') {
-            alert(`Session #1 handover for ${s.name} must be approved before saving Session #2.`);
+            uiAlert(`Session #1 handover for ${s.name} must be approved before saving Session #2.`);
             return;
           }
           continue;
@@ -775,7 +776,7 @@ export const Collections: React.FC = () => {
       });
       if (isCollectionStaff && existingSessEntry?.approvalStatus === 'APPROVED') {
         if (singleStaffKey || modalStaffTab !== 'ALL') {
-          alert(`Session #${sessNum} handover for ${s.name} is already approved and locked.`);
+          uiAlert(`Session #${sessNum} handover for ${s.name} is already approved and locked.`);
           return;
         }
         continue;
@@ -791,7 +792,7 @@ export const Collections: React.FC = () => {
     }
 
     if (payloadStaffDenoms.length === 0) {
-      alert(`No eligible Session #${sessNum} handovers to save right now.`);
+      uiAlert(`No eligible Session #${sessNum} handovers to save right now.`);
       return;
     }
 
@@ -1049,7 +1050,7 @@ export const Collections: React.FC = () => {
           return next;
         });
       }
-      alert(err.message || 'Failed to record collection');
+      uiAlert(err.message || 'Failed to record collection');
     }
   });
 
@@ -1064,25 +1065,49 @@ export const Collections: React.FC = () => {
     return unsub;
   }, [isCollectionStaffRole]);
 
-  // Enforce strict GPS for COLLECTION_STAFF; show non-staff confirmation warning otherwise
+  // Enforce strict GPS verification on any Mark Paid / Full Group Paid / Action collection
+  // for all non-admin roles (COLLECTION_STAFF, BRANCH_MANAGER, etc.);
+  // Only MAIN_ADMIN & BRANCH_ADMIN skip GPS. Non-staff users are asked only when tapping Mark Paid / Collect.
+  const isAnyAdminRole = isAdmin || isBranchAdmin || user?.role === 'MAIN_ADMIN' || user?.role === 'BRANCH_ADMIN';
+  const requiresCollectionGps = Boolean(user) && !isAnyAdminRole;
+
   const resolveCollectionSubmitAuthAndLocation = async (): Promise<{
     ok: boolean;
     collectionLocation?: CapturedLocation;
   } | null> => {
-    if (isCollectionStaffRole) {
+    if (requiresCollectionGps) {
       const gpsRes = await captureStrictCollectionLocation();
       if (gpsRes.error || !gpsRes.location) {
-        await promptGpsErrorCard({
-          title: 'Location Required Before Marking Paid',
-          message: gpsRes.error || 'Location is required before marking paid.',
-          code: gpsRes.errorCode
-        });
+        if (!gpsRes.cancelledByUser) {
+          await promptGpsErrorCard({
+            title: 'Location Required Before Marking Paid',
+            message: gpsRes.error || 'Location is required before marking paid.',
+            code: gpsRes.errorCode
+          });
+        }
         return null;
+      }
+      if (!isCollectionStaffRole) {
+        const actorName = String(user?.name || user?.username || 'Manager').trim();
+        const confirmed = await uiConfirm({
+          title: 'Confirm Manager Collection',
+          subtitle: actorName,
+          message: `Are you sure you want to mark paid from ${actorName}?`,
+          tone: 'success',
+          confirmLabel: 'Yes, Mark Paid'
+        });
+        if (!confirmed) return null;
       }
       return { ok: true, collectionLocation: gpsRes.location };
     }
-    const actorName = String(user?.name || user?.username || 'Staff').trim();
-    const confirmed = window.confirm(`Are you sure you want to mark paid from ${actorName}?`);
+    const actorName = String(user?.name || user?.username || 'Admin').trim();
+    const confirmed = await uiConfirm({
+      title: 'Confirm Admin Collection',
+      subtitle: actorName,
+      message: `Are you sure you want to mark paid from ${actorName}?`,
+      tone: 'warning',
+      confirmLabel: 'Yes, Mark Paid'
+    });
     if (!confirmed) return null;
     return { ok: true };
   };
@@ -1105,7 +1130,7 @@ export const Collections: React.FC = () => {
     if (alreadyQueued) return;
 
     if (!navigator.onLine && !canUseOfflineOutbox) {
-      alert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
+      uiAlert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
       return;
     }
 
@@ -1170,7 +1195,7 @@ export const Collections: React.FC = () => {
 
     if (!navigator.onLine) {
       if (!canUseOfflineOutbox) {
-        alert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
+        uiAlert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
         return;
       }
       executeQuickMarkPaid(member, groupObj, 'CASH');
@@ -1213,7 +1238,7 @@ export const Collections: React.FC = () => {
     if (unpaidMembers.length === 0) return;
 
     if (!navigator.onLine && !canUseOfflineOutbox) {
-      alert('You are currently offline. Only Field Collection Staff can queue offline group receipts.');
+      uiAlert('You are currently offline. Only Field Collection Staff can queue offline group receipts.');
       return;
     }
 
@@ -1343,7 +1368,7 @@ export const Collections: React.FC = () => {
       if (isOfflineOrNetworkError(err) && canUseOfflineOutbox) {
         await queueGroupItemsOffline();
       } else {
-        alert(err.message || 'Failed to record group collection');
+        uiAlert(err.message || 'Failed to record group collection');
       }
     } finally {
       setPayingGroupId(null);
@@ -1363,7 +1388,7 @@ export const Collections: React.FC = () => {
 
     if (!navigator.onLine) {
       if (!canUseOfflineOutbox) {
-        alert('You are currently offline. Only Field Collection Staff can queue offline group receipts.');
+        uiAlert('You are currently offline. Only Field Collection Staff can queue offline group receipts.');
         return;
       }
       void executeMarkWholeGroupPaid(item, 'CASH');
@@ -1478,11 +1503,11 @@ export const Collections: React.FC = () => {
 
     if (!navigator.onLine) {
       if (!canUseOfflineOutbox) {
-        alert('Internet connection required to record collections.');
+        uiAlert('Internet connection required to record collections.');
         return;
       }
       if (paymentMethod !== 'CASH') {
-        alert('Offline mode strictly supports CASH collections only.');
+        uiAlert('Offline mode strictly supports CASH collections only.');
         return;
       }
     }
@@ -1681,7 +1706,17 @@ export const Collections: React.FC = () => {
       collectionDay: member.collectionDay || groupObj?.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
     });
     const currentIso = member.paidDate ? getLocalDateString(member.paidDate) : getTodayDateString();
-    const newDateStr = window.prompt(`Edit collected date for ${member.customer?.name || 'Customer'} (${mUnits.singular} ${member.installmentNumber}):\nEnter format: YYYY-MM-DD`, currentIso);
+    const newDateStr = await uiPrompt({
+      title: 'Edit Collected Date',
+      subtitle: `${member.customer?.name || 'Customer'} • ${mUnits.singular} ${member.installmentNumber}`,
+      message: `Select or enter the collected date for ${member.customer?.name || 'Customer'} (${mUnits.singular} ${member.installmentNumber}).`,
+      inputLabel: 'Collected Date (YYYY-MM-DD)',
+      inputType: 'date',
+      defaultValue: currentIso,
+      required: true,
+      tone: 'info',
+      confirmLabel: 'Save Date'
+    });
     if (!newDateStr || newDateStr.trim() === currentIso) return;
     
     try {
@@ -1690,7 +1725,7 @@ export const Collections: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     } catch (err: any) {
-      alert(err.message || 'Failed to update collected date');
+      uiAlert(err.message || 'Failed to update collected date');
     }
   };
 
@@ -2066,7 +2101,7 @@ export const Collections: React.FC = () => {
 
   const handleDownloadRoutesOffline = async () => {
     if (!navigator.onLine) {
-      alert('Connect to internet once to download all 7 weekday routes onto this phone.');
+      uiAlert('Connect to internet once to download all 7 weekday routes onto this phone.');
       return;
     }
     if (!activeBranchId || !activeUserId) return;
@@ -2079,7 +2114,7 @@ export const Collections: React.FC = () => {
       setLastPrefetchAt(Date.now());
       setOfflineBannerMsg(`Downloaded ${res.cachedDays} weekday route schedules cleanly to your phone for offline use.`);
     } catch (err: any) {
-      alert(err?.message || 'Failed to download offline routes');
+      uiAlert(err?.message || 'Failed to download offline routes');
     } finally {
       setIsPrefetchingRoutes(false);
     }
@@ -2087,7 +2122,7 @@ export const Collections: React.FC = () => {
 
   const handleManualSyncNow = async () => {
     if (!navigator.onLine) {
-      alert('Still offline. Sync will run automatically as soon as mobile data / Wi-Fi returns.');
+      uiAlert('Still offline. Sync will run automatically as soon as mobile data / Wi-Fi returns.');
       return;
     }
     setIsManualSyncing(true);
@@ -3695,8 +3730,17 @@ export const Collections: React.FC = () => {
                                         </span>
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            if (offlineQueuedCollect && window.confirm(`Remove offline queued payment of ₹${offlineQueuedCollect.amount} for ${m.customer?.name}?`)) {
+                                          onClick={async () => {
+                                            if (!offlineQueuedCollect) return;
+                                            const ok = await uiConfirm({
+                                              title: 'Undo Offline Queued Payment',
+                                              subtitle: m.customer?.name || 'Customer',
+                                              message: `Remove offline queued payment of ₹${offlineQueuedCollect.amount} for ${m.customer?.name}?`,
+                                              details: 'This unsynced offline receipt will be discarded from this device.',
+                                              tone: 'danger',
+                                              confirmLabel: 'Yes, Remove'
+                                            });
+                                            if (ok) {
                                               void removeOutboxItem(offlineQueuedCollect.clientMutationId);
                                             }
                                           }}

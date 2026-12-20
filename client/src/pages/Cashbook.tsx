@@ -34,6 +34,7 @@ import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
+import { uiAlert } from '../utils/uiConfirm';
 
 type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER';
 
@@ -257,10 +258,10 @@ export const Cashbook: React.FC = () => {
       setEditedDenomState(null);
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      alert('Denomination tally successfully saved.');
+      uiAlert('Denomination tally successfully saved.');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to save denominations');
+      uiAlert(err.message || 'Failed to save denominations');
     }
   });
 
@@ -273,10 +274,10 @@ export const Cashbook: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      alert(vars.action === 'APPROVE' ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.` : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`);
+      uiAlert(vars.action === 'APPROVE' ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.` : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`);
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to review staff denomination');
+      uiAlert(err.message || 'Failed to review staff denomination');
     }
   });
 
@@ -372,7 +373,7 @@ export const Cashbook: React.FC = () => {
   const handleSaveDenominations = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isPastDenomDate) {
-      alert('Denominations for yesterday and previous days cannot be altered.');
+      uiAlert('Denominations for yesterday and previous days cannot be altered.');
       return;
     }
     if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
@@ -432,14 +433,14 @@ export const Cashbook: React.FC = () => {
       });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to record partner cash entry');
+      uiAlert(err.message || 'Failed to record partner cash entry');
     }
   });
 
   const handleEntrySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isConsolidated) {
-      alert('Please select a specific branch before recording Partner Cash entries.');
+      uiAlert('Please select a specific branch before recording Partner Cash entries.');
       return;
     }
     if (!partnerFormData.amount || parseFloat(partnerFormData.amount) <= 0) return;
@@ -513,7 +514,7 @@ export const Cashbook: React.FC = () => {
       document.body.removeChild(link);
       window.URL.revokeObjectURL(blobUrl);
     } catch (err: any) {
-      alert(`Cashbook Export Failed: ${err.message || 'Please check your connection and try again.'}`);
+      uiAlert(`Cashbook Export Failed: ${err.message || 'Please check your connection and try again.'}`);
     } finally {
       setIsExporting(false);
     }

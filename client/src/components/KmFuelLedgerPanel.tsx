@@ -16,6 +16,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { getIstDateString } from '../utils/dateUtils';
 import { SortableTh } from './SortableTh';
 import { useTableSort } from '../utils/tableSort';
+import { uiConfirm, uiPrompt, uiAlert } from '../utils/uiConfirm';
 
 interface KmFuelLedgerPanelProps {
   embeddedInCashbook?: boolean;
@@ -102,10 +103,10 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
       setTravelledKm('');
       setRouteNote('');
-      alert(res?.message || 'Trip KM recorded');
+      uiAlert(res?.message || 'Trip KM recorded');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to record KM trip');
+      uiAlert(err?.message || 'Failed to record KM trip');
     }
   });
 
@@ -118,7 +119,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       setRejectReason('');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to update KM trip status');
+      uiAlert(err?.message || 'Failed to update KM trip status');
     }
   });
 
@@ -127,10 +128,10 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       api.approveStaffKmLogs(payload),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
-      if (res?.message) alert(res.message);
+      if (res?.message) uiAlert(res.message);
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to approve staff KM trips');
+      uiAlert(err?.message || 'Failed to approve staff KM trips');
     }
   });
 
@@ -140,7 +141,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to delete KM trip');
+      uiAlert(err?.message || 'Failed to delete KM trip');
     }
   });
 
@@ -148,10 +149,10 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
     mutationFn: ({ id, reason }: { id: string; reason?: string }) => api.requestDeleteKmLog(id, reason),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
-      alert(res?.message || 'Deletion request submitted for manager approval');
+      uiAlert(res?.message || 'Deletion request submitted for manager approval');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to submit deletion request');
+      uiAlert(err?.message || 'Failed to submit deletion request');
     }
   });
 
@@ -159,10 +160,10 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
     mutationFn: ({ id, action }: { id: string; action: 'APPROVE' | 'REJECT' }) => api.reviewKmDeleteRequest(id, action),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
-      alert(res?.message || 'Deletion request updated');
+      uiAlert(res?.message || 'Deletion request updated');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to process deletion request');
+      uiAlert(err?.message || 'Failed to process deletion request');
     }
   });
 
@@ -177,21 +178,21 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setSelectedPayIds({});
       setRatePerKmInput('');
-      alert(res?.message || 'Fuel allowance paid and booked in Expenses & Cashbook');
+      uiAlert(res?.message || 'Fuel allowance paid and booked in Expenses & Cashbook');
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to process KM payout');
+      uiAlert(err?.message || 'Failed to process KM payout');
     }
   });
 
   const handleSubmitTrip = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedBranchId || selectedBranchId === 'ALL' || isReadOnlyBranch) {
-      alert('Please select a specific active branch to add a KM trip.');
+      uiAlert('Please select a specific active branch to add a KM trip.');
       return;
     }
     if (isNaN(parsedTotalKm) || parsedTotalKm <= 0) {
-      alert('Enter valid travelled KM greater than 0.');
+      uiAlert('Enter valid travelled KM greater than 0.');
       return;
     }
     createMutation.mutate({
@@ -270,11 +271,11 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
 
   const handlePaySelected = () => {
     if (selectedApprovedLogs.length === 0) {
-      alert('Select at least one approved KM trip to pay.');
+      uiAlert('Select at least one approved KM trip to pay.');
       return;
     }
     if (isNaN(parsedRate) || parsedRate <= 0) {
-      alert('Please enter the ₹ / KM rate.');
+      uiAlert('Please enter the ₹ / KM rate.');
       return;
     }
     payMutation.mutate({
@@ -439,16 +440,19 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                   <button
                     type="button"
                     disabled={approveStaffMutation.isPending || !canAddTrip}
-                    onClick={() => {
+                    onClick={async () => {
                       if (!canAddTrip) {
-                        alert('Select a specific branch in the top bar before bulk-approving.');
+                        uiAlert('Select a specific branch in the top bar before bulk-approving.');
                         return;
                       }
-                      if (
-                        window.confirm(
-                          `Approve ${st.approvableCount} pending trip(s) (${st.totalKm} km) for ${st.staffName}?`
-                        )
-                      ) {
+                      const ok = await uiConfirm({
+                        title: 'Approve Staff KM Trips',
+                        subtitle: st.staffName,
+                        message: `Approve ${st.approvableCount} pending trip(s) totaling ${st.totalKm} km for ${st.staffName}?`,
+                        tone: 'success',
+                        confirmLabel: 'Approve Trips'
+                      });
+                      if (ok) {
                         approveStaffMutation.mutate({
                           branchId: selectedBranchId,
                           staffId: st.staffId,
@@ -793,8 +797,16 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                               <button
                                 type="button"
                                 disabled={reviewDeleteMutation.isPending}
-                                onClick={() => {
-                                  if (window.confirm(`Approve deletion of Trip #${l.tripNumber || 1} (${l.totalKm} km)?`)) {
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Approve Trip Deletion',
+                                    subtitle: `Trip #${l.tripNumber || 1} • ${l.totalKm} km`,
+                                    message: `Approve staff request to permanently delete Trip #${l.tripNumber || 1} (${l.totalKm} km)?`,
+                                    details: l.deletionReason ? `Staff Reason: ${l.deletionReason}` : undefined,
+                                    tone: 'danger',
+                                    confirmLabel: 'Approve Deletion'
+                                  });
+                                  if (ok) {
                                     reviewDeleteMutation.mutate({ id: lid, action: 'APPROVE' });
                                   }
                                 }}
@@ -817,8 +829,15 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                           {isManagerOrAdmin && l.status !== 'PAID' && canDeleteKm && !isReadOnlyBranch && (
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Delete Trip #${l.tripNumber || 1} (${l.totalKm} km)?`)) {
+                              onClick={async () => {
+                                const ok = await uiConfirm({
+                                  title: 'Delete KM Trip',
+                                  subtitle: `Trip #${l.tripNumber || 1} • ${l.totalKm} km`,
+                                  message: `Permanently delete Trip #${l.tripNumber || 1} (${l.totalKm} km)? This will be archived in 7-day Deleted Records.`,
+                                  tone: 'danger',
+                                  confirmLabel: 'Yes, Delete Trip'
+                                });
+                                if (ok) {
                                   deleteMutation.mutate(lid);
                                 }
                               }}
@@ -832,8 +851,17 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                             <button
                               type="button"
                               disabled={requestDeleteMutation.isPending}
-                              onClick={() => {
-                                const reason = window.prompt(`Reason to request deletion for Trip #${l.tripNumber || 1} (${l.totalKm} km)?`, '');
+                              onClick={async () => {
+                                const reason = await uiPrompt({
+                                  title: 'Request KM Trip Deletion',
+                                  subtitle: `Trip #${l.tripNumber || 1} • ${l.totalKm} km`,
+                                  message: `Submit a deletion request for Trip #${l.tripNumber || 1} (${l.totalKm} km) to your Branch Manager.`,
+                                  inputLabel: 'Reason for Deletion',
+                                  inputType: 'textarea',
+                                  placeholder: 'e.g. Wrong odometer reading entered...',
+                                  tone: 'warning',
+                                  confirmLabel: 'Submit Request'
+                                });
                                 if (reason === null) return;
                                 requestDeleteMutation.mutate({ id: lid, reason: reason.trim() });
                               }}

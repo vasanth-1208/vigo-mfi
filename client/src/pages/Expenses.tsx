@@ -8,6 +8,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { getLocalDateString } from '../utils/dateUtils';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number; hasActionColumn?: boolean }> = ({
   columnsCount,
@@ -59,7 +60,7 @@ export const Expenses: React.FC = () => {
       setIsNewCatModalOpen(false);
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create category');
+      uiAlert(err.message || 'Failed to create category');
     }
   });
 
@@ -81,7 +82,7 @@ export const Expenses: React.FC = () => {
       }
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to remove category');
+      uiAlert(err.message || 'Failed to remove category');
     }
   });
 
@@ -162,7 +163,7 @@ export const Expenses: React.FC = () => {
       });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to record expense');
+      uiAlert(err.message || 'Failed to record expense');
     }
   });
 
@@ -191,7 +192,7 @@ export const Expenses: React.FC = () => {
       invalidateExpenseCaches();
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to delete expense');
+      uiAlert(err.message || 'Failed to delete expense');
     }
   });
 
@@ -237,8 +238,16 @@ export const Expenses: React.FC = () => {
     });
   };
 
-  const handleDeleteExpense = (e: any) => {
-    if (window.confirm(`Are you sure you want to permanently delete this expense of ₹${e.amount} (${e.category})? This action cannot be undone.`)) {
+  const handleDeleteExpense = async (e: any) => {
+    const ok = await uiConfirm({
+      title: 'Delete Expense Voucher',
+      subtitle: `${e.category || 'Expense'} • ₹${Number(e.amount || 0).toLocaleString('en-IN')}`,
+      message: `Are you sure you want to permanently delete this expense of ₹${Number(e.amount || 0).toLocaleString('en-IN')} (${e.category})?`,
+      details: 'This action reverses the ledger entry and cannot be undone.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Expense'
+    });
+    if (ok) {
       deleteExpenseMutation.mutate(e._id);
     }
   };
@@ -248,12 +257,12 @@ export const Expenses: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isConsolidated) {
-      alert('Select a specific branch (not Consolidated) before recording an expense.');
+      uiAlert('Select a specific branch (not Consolidated) before recording an expense.');
       return;
     }
     const rawAmt = parseFloat(formData.amount);
     if (!Number.isFinite(rawAmt) || rawAmt === 0) {
-      alert('Please enter a non-zero expense amount.');
+      uiAlert('Please enter a non-zero expense amount.');
       return;
     }
     const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : formData.voucherType;
@@ -1030,11 +1039,19 @@ export const Expenses: React.FC = () => {
                     <button
                       type="button"
                       disabled={isLast || deleteCategoryMutation.isPending}
-                      onClick={() => {
+                      onClick={async () => {
                         const msg = usedCount > 0
-                          ? `Remove "${cat}" from the category list? Existing ${usedCount} voucher(s) will remain unchanged.`
+                          ? `Remove "${cat}" from the category list?`
                           : `Remove expense category "${cat}" from the database?`;
-                        if (window.confirm(msg)) {
+                        const ok = await uiConfirm({
+                          title: 'Remove Expense Category',
+                          subtitle: cat,
+                          message: msg,
+                          details: usedCount > 0 ? `Existing ${usedCount} voucher(s) will remain unchanged.` : undefined,
+                          tone: 'danger',
+                          confirmLabel: 'Yes, Remove'
+                        });
+                        if (ok) {
                           deleteCategoryMutation.mutate(cat);
                         }
                       }}

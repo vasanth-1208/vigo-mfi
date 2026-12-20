@@ -154,7 +154,7 @@ export function startBackgroundGpsWatcher(): () => void {
 }
 
 export function captureCurrentGps(
-  timeoutMs = 7000,
+  timeoutMs = 5000,
   opts?: { enableHighAccuracy?: boolean; maximumAge?: number }
 ): Promise<CapturedLocation> {
   return new Promise((resolve, reject) => {
@@ -403,7 +403,7 @@ export async function requestEnableGps(showErrorCardOnFail = true): Promise<{
   }
 
   try {
-    await runParallelRaceGps(6000, 0, 0);
+    await runParallelRaceGps(3500, 0, 0);
     setGpsStatus('ready');
     ensureStaffGpsWatcher();
     return { ok: true, status: 'ready' };
@@ -604,7 +604,7 @@ function runParallelRaceGps(timeoutMs: number, primaryMaxAge: number, assistMaxA
 
     // Immediate parallel Wi-Fi/Cell A-GPS assist: holds 250ms so outdoor GNSS wins if fast,
     // otherwise unlocks indoor/urban fix in ~250ms instead of stalling 1.8s+
-    const assistTimeout = Math.min(timeoutMs, 6000);
+    const assistTimeout = Math.min(timeoutMs, 3500);
     captureCurrentGps(assistTimeout, { enableHighAccuracy: false, maximumAge: assistMaxAge })
       .then((assistLoc) => {
         assistFinished = true;
@@ -638,15 +638,15 @@ function runParallelRaceGps(timeoutMs: number, primaryMaxAge: number, assistMaxA
  * Fast GPS lock for forms & customer location pickers (CustomerLocationModal, Loans, Enquiries):
  * - Parallel GNSS + A-GPS race (~10ms-250ms when warm or Wi-Fi/cell assisted)
  */
-export function captureFastGps(timeoutMs = 5500): Promise<CapturedLocation> {
+export function captureFastGps(timeoutMs = 3500): Promise<CapturedLocation> {
   return runParallelRaceGps(timeoutMs, 10000, 15000);
 }
 
 /**
- * Strict GPS capture for COLLECTION_STAFF receipts:
+ * Strict GPS capture for receipts:
  * - Always queries live OS geolocation with maximumAge=0 so turning OFF Location (code 2) or denying permission (code 1) blocks immediately even 1 second later.
- * - Parallel live high-accuracy GNSS (7s ceiling) + live A-GPS assist (250ms GNSS preference window)
- * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> prompts user via React UI card to reuse last saved device GPS fix
+ * - Parallel live high-accuracy GNSS (3.5s ceiling) + live A-GPS assist (250ms GNSS preference window)
+ * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> auto-uses <200m saved fix silently or prompts via React UI card otherwise
  */
 function formatSavedGpsAge(capturedAt?: string): { ageText: string; isOver30m: boolean } {
   const ts = capturedAt ? new Date(capturedAt).getTime() : NaN;
@@ -666,6 +666,7 @@ export async function captureStrictCollectionLocation(): Promise<{
   location?: CapturedLocation;
   error?: string;
   errorCode?: number;
+  cancelledByUser?: boolean;
 }> {
   const priorStatus = getGpsStatus();
   let acquiringTimer: ReturnType<typeof setTimeout> | null = null;
@@ -679,7 +680,7 @@ export async function captureStrictCollectionLocation(): Promise<{
   }
 
   try {
-    const loc = await runParallelRaceGps(7000, 0, 0);
+    const loc = await runParallelRaceGps(3500, 0, 0);
     setGpsStatus('ready');
     return { location: loc };
   } catch (err: any) {
@@ -705,7 +706,7 @@ export async function captureStrictCollectionLocation(): Promise<{
         setGpsStatus('off');
         return {
           errorCode: 2,
-          error: 'Device GPS / Location is turned OFF. Please turn ON phone Location and tap Enable GPS before marking Paid.'
+          error: 'Device GPS / Location is turned OFF. Please turn ON phone Location and try again.'
         };
       }
       const permState = await queryBrowserGeoPermission();
@@ -720,7 +721,7 @@ export async function captureStrictCollectionLocation(): Promise<{
         setGpsStatus('prompt');
         return {
           errorCode: 1,
-          error: 'Location permission is not enabled yet. Please tap Enable GPS and allow Location.'
+          error: 'Location permission is not enabled yet. Please allow Location access in your browser and try again.'
         };
       }
 
@@ -731,6 +732,18 @@ export async function captureStrictCollectionLocation(): Promise<{
           error: 'Weak GPS signal and no previous location is saved on this device yet. Please step outside / retry.'
         };
       }
+
+      // When Location is ON (not off/denied/prompt) and last saved accuracy is tighter than ±200m,
+      // directly reuse the saved location without interrupting with a Yes/No prompt.
+      if (typeof cached.accuracy === 'number' && cached.accuracy < 200) {
+        return {
+          location: {
+            ...cached,
+            isCachedFallback: true
+          }
+        };
+      }
+
       const savedWhen = new Date(cached.capturedAt).toLocaleString('en-IN', {
         day: '2-digit',
         month: 'short',
@@ -763,6 +776,7 @@ export async function captureStrictCollectionLocation(): Promise<{
       if (!ok) {
         return {
           errorCode: 3,
+          cancelledByUser: true,
           error: 'Cancelled: waiting for stronger GPS signal before marking paid.'
         };
       }

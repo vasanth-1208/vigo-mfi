@@ -12,6 +12,7 @@ import { BranchCardConfig, EMPTY_COLLECTION_CARD_CONFIG, formatCardGroupName, me
 import { splitAiswaryaPulliRuns, splitAiswaryaSegments } from '../utils/tamilAiswarya';
 import { generateCollectionCardVectorPdf } from '../utils/collectionCardPdf';
 import { sanitizePhoneInput, validateOptionalPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
+import { uiAlert } from '../utils/uiConfirm';
 
 const AiswaryaText: React.FC<{ text: string; color?: string }> = ({ text, color }) => {
   const segments = useMemo(() => splitAiswaryaSegments(text), [text]);
@@ -878,7 +879,7 @@ export const CollectionCard: React.FC = () => {
       setIsEditCardModalOpen(false);
     },
     onError: (err: any) => {
-      alert(err?.message || 'Failed to save branch collection card settings');
+      uiAlert(err?.message || 'Failed to save branch collection card settings');
     }
   });
 
@@ -886,7 +887,7 @@ export const CollectionCard: React.FC = () => {
     e.preventDefault();
     const cardPhErr = validateOptionalPhone10(cardForm.phone, 'Branch Phone', cardConfig.phone || '');
     if (cardPhErr) {
-      alert(cardPhErr);
+      uiAlert(cardPhErr);
       return;
     }
     const pledgeItems = pledgeText
@@ -929,7 +930,7 @@ export const CollectionCard: React.FC = () => {
       pdf.save(fileName);
     } catch (err: any) {
       console.error('Collection card PDF error:', err);
-      alert(err?.message || 'Could not generate PDF. You can use Print Card -> Save as PDF.');
+      uiAlert(err?.message || 'Could not generate PDF. You can use Print Card -> Save as PDF.');
     } finally {
       setIsGeneratingPdf(false);
     }

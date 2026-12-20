@@ -28,6 +28,7 @@ import { syncOfflineOutbox } from '../utils/offlineSync';
 import { api, withForceRefresh } from '../services/api';
 import { getPageCapabilities, getRoutePageKey } from '../utils/permissions';
 import { useScopedState } from '../hooks/useScopedState';
+import { uiConfirm } from '../utils/uiConfirm';
 
 export const Navbar: React.FC = () => {
   const queryClient = useQueryClient();
@@ -140,9 +141,15 @@ export const Navbar: React.FC = () => {
       const userId = String(user._id || user.id || '');
       const items = await getOutboxItems(userId);
       if (items.length > 0) {
-        const confirmed = window.confirm(
-          `⚠️ You have ${items.length} offline collection(s) waiting to sync to the server.\n\nYour records stay safely saved on this device, but you should connect to internet and sync first.\n\nLog out anyway?`
-        );
+        const confirmed = await uiConfirm({
+          title: 'Unsynced Offline Collections',
+          subtitle: 'Logout Warning',
+          message: `You have ${items.length} offline collection(s) waiting to sync to the server. Your records stay safely saved on this device, but you should connect to internet and sync first.`,
+          details: 'Log out anyway?',
+          tone: 'warning',
+          confirmLabel: 'Log Out Anyway',
+          cancelLabel: 'Stay Logged In'
+        });
         if (!confirmed) return;
       }
     }
@@ -383,12 +390,16 @@ export const Navbar: React.FC = () => {
                       <button
                         type="button"
                         disabled={deleteAllNotifsForAllMutation.isPending}
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              'Permanently delete ALL notifications for ALL users?'
-                            )
-                          ) {
+                        onClick={async () => {
+                          const ok = await uiConfirm({
+                            title: 'Delete All Notifications',
+                            subtitle: 'Main Admin Action • Global',
+                            message: 'Permanently delete ALL notifications for ALL users?',
+                            details: 'This clears notifications for Staff, Branch Managers, Branch Admins, and Main Admin and cannot be undone.',
+                            tone: 'danger',
+                            confirmLabel: 'Yes, Delete All'
+                          });
+                          if (ok) {
                             deleteAllNotifsForAllMutation.mutate();
                           }
                         }}
@@ -452,12 +463,15 @@ export const Navbar: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={deleteNotifForAllMutation.isPending}
-                                onClick={() => {
-                                  if (
-                                    window.confirm(
-                                      `Delete "${n.title}" for ALL users?`
-                                    )
-                                  ) {
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Delete Notification',
+                                    subtitle: 'Main Admin Action • Global',
+                                    message: `Delete "${n.title}" permanently for ALL users?`,
+                                    tone: 'danger',
+                                    confirmLabel: 'Yes, Delete'
+                                  });
+                                  if (ok) {
                                     deleteNotifForAllMutation.mutate(nId);
                                   }
                                 }}

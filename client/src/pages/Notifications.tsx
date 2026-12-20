@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/appContexts';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 type NotifFilter = 'ALL' | 'UNREAD' | 'FOLLOW_UPS' | 'TRANSFERS' | 'REVERSALS';
 
@@ -42,31 +43,31 @@ export const Notifications: React.FC = () => {
   const markReadMutation = useMutation({
     mutationFn: (id: string) => api.markNotificationRead(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-    onError: (err: any) => alert(err?.message || 'Failed to mark notification as read')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to mark notification as read')
   });
 
   const markAllMutation = useMutation({
     mutationFn: () => api.markAllNotificationsRead(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-    onError: (err: any) => alert(err?.message || 'Failed to mark all notifications as read')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to mark all notifications as read')
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteNotification(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-    onError: (err: any) => alert(err?.message || 'Failed to dismiss notification')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to dismiss notification')
   });
 
   const deleteForAllMutation = useMutation({
     mutationFn: (id: string) => api.deleteNotificationForAll(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-    onError: (err: any) => alert(err?.message || 'Failed to delete notification for all users')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to delete notification for all users')
   });
 
   const deleteAllForAllMutation = useMutation({
     mutationFn: () => api.deleteAllNotificationsForAll(),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['notifications'] }),
-    onError: (err: any) => alert(err?.message || 'Failed to clear notifications for all users')
+    onError: (err: any) => uiAlert(err?.message || 'Failed to clear notifications for all users')
   });
 
   const storedNotificationCount = notifications.filter((n) => !n.isLivePendingTransfer).length;
@@ -149,12 +150,16 @@ export const Notifications: React.FC = () => {
             <button
               type="button"
               disabled={deleteAllForAllMutation.isPending || storedNotificationCount === 0}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    'Permanently delete ALL notifications for ALL users (Staff, Branch Managers, Branch Admins, and Main Admin)? This cannot be undone.'
-                  )
-                ) {
+              onClick={async () => {
+                const ok = await uiConfirm({
+                  title: 'Delete All Notifications',
+                  subtitle: 'Main Admin Action • Global',
+                  message: 'Permanently delete ALL notifications for ALL users (Staff, Branch Managers, Branch Admins, and Main Admin)?',
+                  details: 'This action cannot be undone.',
+                  tone: 'danger',
+                  confirmLabel: 'Yes, Delete All'
+                });
+                if (ok) {
                   deleteAllForAllMutation.mutate();
                 }
               }}
@@ -298,12 +303,16 @@ export const Notifications: React.FC = () => {
                     <button
                       type="button"
                       disabled={deleteForAllMutation.isPending}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Delete notification "${n.title}" for ALL users permanently?`
-                          )
-                        ) {
+                      onClick={async () => {
+                        const ok = await uiConfirm({
+                          title: 'Delete Notification',
+                          subtitle: 'Main Admin Action • Global',
+                          message: `Permanently delete notification "${n.title}" for ALL users?`,
+                          details: 'This action cannot be undone.',
+                          tone: 'danger',
+                          confirmLabel: 'Yes, Delete'
+                        });
+                        if (ok) {
                           deleteForAllMutation.mutate(id);
                         }
                       }}

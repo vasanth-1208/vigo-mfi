@@ -9,6 +9,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { PwaProvider } from './context/PwaContext';
 import { Layout } from './components/Layout';
 import { GpsPromptHost } from './components/GpsPromptHost';
+import { UiConfirmHost } from './components/UiConfirmHost';
 import { initStaffGpsOnLogin } from './utils/location';
 import { ALL_PAGE_PERMISSIONS, hasPageAccess } from './utils/permissions';
 import { isOfflineOrNetworkError } from './services/api';
@@ -280,6 +281,7 @@ export const App: React.FC = () => {
               <SidebarProvider>
                 <OfflineBootstrap />
                 <GpsPromptHost />
+                <UiConfirmHost />
                 <BrowserRouter>
                   <Suspense fallback={<RouteFallback />}>
                     <Routes>

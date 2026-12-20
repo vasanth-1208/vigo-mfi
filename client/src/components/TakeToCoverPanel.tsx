@@ -14,6 +14,7 @@ import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { getIstDateString } from '../utils/dateUtils';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 const extractGroupId = (val: any): string => {
   if (!val) return '';
@@ -118,10 +119,10 @@ export const TakeToCoverPanel: React.FC = () => {
     onSuccess: (_res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['takeToCover'] });
       resetForm();
-      alert(vars.id ? 'Take to Cover entry updated.' : 'Take to Cover entry added.');
+      uiAlert(vars.id ? 'Take to Cover entry updated.' : 'Take to Cover entry added.');
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to save Take to Cover entry');
+      uiAlert(err.message || 'Failed to save Take to Cover entry');
     }
   });
 
@@ -131,7 +132,7 @@ export const TakeToCoverPanel: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['takeToCover'] });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to delete Take to Cover entry');
+      uiAlert(err.message || 'Failed to delete Take to Cover entry');
     }
   });
 
@@ -164,21 +165,21 @@ export const TakeToCoverPanel: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isConsolidated || !selectedBranchId) {
-      alert('Please select a specific branch before adding a Take to Cover entry.');
+      uiAlert('Please select a specific branch before adding a Take to Cover entry.');
       return;
     }
     if (!groupId || !customerId) {
-      alert('Please select both Group and Customer from the dropdowns.');
+      uiAlert('Please select both Group and Customer from the dropdowns.');
       return;
     }
     const parsedAmt = parseFloat(amount);
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
-      alert('Please enter a valid positive Amount.');
+      uiAlert('Please enter a valid positive Amount.');
       return;
     }
     const cleanRemarks = remarks.trim();
     if (!cleanRemarks) {
-      alert('Remarks are mandatory.');
+      uiAlert('Remarks are mandatory.');
       return;
     }
 
@@ -210,10 +211,15 @@ export const TakeToCoverPanel: React.FC = () => {
     setCustomerDropdownOpen(false);
   };
 
-  const handleDelete = (row: any) => {
-    if (!window.confirm(`Delete Take to Cover entry for ${row.customerName} (₹${Number(row.amount || 0).toLocaleString('en-IN')})?`)) {
-      return;
-    }
+  const handleDelete = async (row: any) => {
+    const ok = await uiConfirm({
+      title: 'Delete Take to Cover Entry',
+      subtitle: row.customerName || 'Take to Cover',
+      message: `Permanently delete Take to Cover entry for ${row.customerName} (₹${Number(row.amount || 0).toLocaleString('en-IN')})?`,
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Entry'
+    });
+    if (!ok) return;
     deleteMutation.mutate(String(row._id));
   };
 

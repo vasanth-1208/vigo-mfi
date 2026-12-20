@@ -6,6 +6,7 @@ import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 import { BranchCardConfig, EMPTY_COLLECTION_CARD_CONFIG, mergeCardConfig } from '../utils/collectionCardConfig';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 export const Branches: React.FC = () => {
   const { refreshBranches } = useBranch();
@@ -66,7 +67,7 @@ export const Branches: React.FC = () => {
       });
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to create branch');
+      uiAlert(err.message || 'Failed to create branch');
     }
   });
 
@@ -92,7 +93,7 @@ export const Branches: React.FC = () => {
       refreshBranches();
     },
     onError: (err: any) => {
-      alert(err.message || 'Failed to delete branch');
+      uiAlert(err.message || 'Failed to delete branch');
     }
   });
 
@@ -169,8 +170,16 @@ export const Branches: React.FC = () => {
     });
   };
 
-  const handleDeleteBranch = (b: any) => {
-    if (window.confirm(`Are you sure you want to permanently delete branch "${b.name}" (${b.code})? This action cannot be undone.`)) {
+  const handleDeleteBranch = async (b: any) => {
+    const ok = await uiConfirm({
+      title: 'Delete Branch',
+      subtitle: `${b.name} (${b.code})`,
+      message: `Are you sure you want to permanently delete branch "${b.name}" (${b.code})?`,
+      details: 'This action cannot be undone.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Branch'
+    });
+    if (ok) {
       deleteBranchMutation.mutate(b._id);
     }
   };
@@ -182,7 +191,7 @@ export const Branches: React.FC = () => {
     if (!cleanCode || !cleanName) return;
     const brPhErr = validateOptionalPhone10(formData.phone, 'Branch Phone');
     if (brPhErr) {
-      alert(brPhErr);
+      uiAlert(brPhErr);
       return;
     }
     const cleanedCAs = formData.currentAccounts

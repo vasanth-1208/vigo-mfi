@@ -16,6 +16,7 @@ import { useAuth, useBranch } from '../context/appContexts';
 import { useDebounce } from '../hooks/useDebounce';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 export const Logs: React.FC = () => {
   const { user } = useAuth();
@@ -133,7 +134,7 @@ export const Logs: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to approve deletion request')
+    onError: (err: any) => uiAlert(err.message || 'Failed to approve deletion request')
   });
 
   const rejectMutation = useMutation({
@@ -146,7 +147,7 @@ export const Logs: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to reject deletion request')
+    onError: (err: any) => uiAlert(err.message || 'Failed to reject deletion request')
   });
 
   const deleteLogMutation = useMutation({
@@ -156,7 +157,7 @@ export const Logs: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['collectionReversalRequests'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete log entry')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete log entry')
   });
 
   const deleteRequestMutation = useMutation({
@@ -166,30 +167,34 @@ export const Logs: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
-    onError: (err: any) => alert(err.message || 'Failed to delete deletion request record')
+    onError: (err: any) => uiAlert(err.message || 'Failed to delete deletion request record')
   });
 
-  const handleDeleteLog = (logItem: any) => {
+  const handleDeleteLog = async (logItem: any) => {
     if (!canDeleteLog) return;
-    if (
-      !window.confirm(
-        `Permanently delete audit log and linked deletion request record for ${logItem.receiptNumber} (${logItem.customerName})? This cannot be undone.`
-      )
-    ) {
-      return;
-    }
+    const ok = await uiConfirm({
+      title: 'Delete Audit Log Entry',
+      subtitle: logItem.receiptNumber || logItem.entityLabel || 'Audit Log',
+      message: `Permanently delete audit log and linked deletion request record for ${logItem.receiptNumber || logItem.entityLabel || 'this entry'}${logItem.customerName ? ` (${logItem.customerName})` : ''}?`,
+      details: 'This action cannot be undone.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Log'
+    });
+    if (!ok) return;
     deleteLogMutation.mutate(logItem._id);
   };
 
-  const handleDeleteRequest = (reqItem: any) => {
+  const handleDeleteRequest = async (reqItem: any) => {
     if (!canDeleteLog) return;
-    if (
-      !window.confirm(
-        `Permanently delete collection deletion request ${reqItem.receiptNumber} (${reqItem.customerName}) and any linked audit log? This cannot be undone.`
-      )
-    ) {
-      return;
-    }
+    const ok = await uiConfirm({
+      title: 'Delete Reversal Request',
+      subtitle: reqItem.receiptNumber || 'Collection Reversal',
+      message: `Permanently delete collection deletion request ${reqItem.receiptNumber} (${reqItem.customerName}) and any linked audit log?`,
+      details: 'This action cannot be undone.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Delete Request'
+    });
+    if (!ok) return;
     deleteRequestMutation.mutate(reqItem._id);
   };
 
