@@ -12,12 +12,24 @@ export interface IAuditInstallmentDetail {
   restoredStatus: string;
 }
 
+export type AuditLogCategory = 'REVERSAL' | 'MASTER_DB' | 'LEDGER';
+
+export interface IAuditFieldChange {
+  field: string;
+  label: string;
+  from: string;
+  to: string;
+}
+
 export interface IAuditLog extends Document {
   branchId: mongoose.Types.ObjectId;
   branchName: string;
   branchCode: string;
+  logCategory?: AuditLogCategory;
   actionType: string;
   entityType: string;
+  recordId?: string;
+  entityLabel?: string;
   receiptNumber?: string;
   loanId?: mongoose.Types.ObjectId | null;
   loanNumber?: string;
@@ -40,6 +52,7 @@ export interface IAuditLog extends Document {
   groupName?: string;
   groupCode?: number | null;
   installmentDetails: IAuditInstallmentDetail[];
+  fieldChanges?: IAuditFieldChange[];
   changesSummary: string;
   reason?: string;
   deletionRequestId?: mongoose.Types.ObjectId | null;
@@ -52,8 +65,11 @@ const AuditLogSchema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true, index: true },
     branchName: { type: String, default: '' },
     branchCode: { type: String, default: '' },
+    logCategory: { type: String, enum: ['REVERSAL', 'MASTER_DB', 'LEDGER'], default: 'REVERSAL', index: true },
     actionType: { type: String, required: true, default: 'COLLECTION_DELETED', index: true },
     entityType: { type: String, required: true, default: 'PAYMENT' },
+    recordId: { type: String, default: '' },
+    entityLabel: { type: String, default: '' },
     receiptNumber: { type: String, default: '' },
     loanId: { type: Schema.Types.ObjectId, ref: 'Loan', default: null },
     loanNumber: { type: String, default: '' },
@@ -87,6 +103,14 @@ const AuditLogSchema = new Schema(
         restoredStatus: { type: String, default: '' }
       }
     ],
+    fieldChanges: [
+      {
+        field: { type: String, default: '' },
+        label: { type: String, default: '' },
+        from: { type: String, default: '—' },
+        to: { type: String, default: '—' }
+      }
+    ],
     changesSummary: { type: String, required: true },
     reason: { type: String, default: '' },
     deletionRequestId: { type: Schema.Types.ObjectId, ref: 'CollectionDeletionRequest', default: null }
@@ -95,6 +119,8 @@ const AuditLogSchema = new Schema(
 );
 
 AuditLogSchema.index({ createdAt: -1 });
+AuditLogSchema.index({ logCategory: 1, createdAt: -1 });
+AuditLogSchema.index({ branchId: 1, logCategory: 1, createdAt: -1 });
 
 export const AuditLog = createTenantModel(
   'AuditLog',

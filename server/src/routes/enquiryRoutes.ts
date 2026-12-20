@@ -12,6 +12,7 @@ import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedB
 import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { withTenant } from '../config/tenantContext';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -465,9 +466,11 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
     const memberIdx = Number(req.params.memberIndex);
     let remainingMembers: any[] = [];
     let memberExisted = false;
+    let removedMemberSnap: any = null;
     if (enquiry.kyc && Array.isArray(enquiry.kyc.members)) {
       const plainMembers = enquiry.kyc.members.map((m: any) => (m.toObject ? m.toObject() : m));
-      memberExisted = plainMembers.some((m: any) => m.memberIndex === memberIdx);
+      removedMemberSnap = plainMembers.find((m: any) => m.memberIndex === memberIdx) || null;
+      memberExisted = Boolean(removedMemberSnap);
       remainingMembers = plainMembers
         .filter((m: any) => m.memberIndex !== memberIdx)
         .map((m: any) => ({
@@ -501,6 +504,23 @@ router.delete('/:id/member/:memberIndex', requirePagePermission('enquiries', 'DE
     }
 
     await withTenant(located.tenant, () => enquiry.save());
+
+    if (memberExisted && removedMemberSnap) {
+      await archiveDeletedRecord({
+        tenant: located.tenant,
+        branchId: enquiry.branchId,
+        sourcePage: 'Loan Enquiries',
+        entityType: 'ENQUIRY_MEMBER',
+        originalId: `${enquiry._id}#${memberIdx}`,
+        recordLabel: removedMemberSnap.memberName || `Enquiry ${enquiry.enquiryNo || ''} Member #${memberIdx}`,
+        req,
+        summaryLines: [
+          `Enquiry: ${enquiry.enquiryNo || enquiry.groupName || enquiry._id}`,
+          removedMemberSnap.aadharNumber ? `Aadhaar: ${removedMemberSnap.aadharNumber}` : ''
+        ],
+        snapshot: removedMemberSnap
+      });
+    }
 
     res.json({
       success: true,
@@ -682,6 +702,22 @@ router.delete('/:id', requirePagePermission('enquiries', 'DELETE'), async (req: 
       return;
     }
     await withTenant(located.tenant, () => Enquiry.findByIdAndDelete(req.params.id));
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: enquiry.branchId,
+      sourcePage: 'Loan Enquiries',
+      entityType: 'ENQUIRY',
+      originalId: enquiry._id,
+      recordLabel: enquiry.enquiryNo || enquiry.groupName || enquiry.customerName || 'Enquiry',
+      req,
+      amount: Number(enquiry.requestedAmount || enquiry.loanAmount || 0),
+      summaryLines: [
+        enquiry.groupName ? `Group: ${enquiry.groupName}` : '',
+        enquiry.customerName ? `Applicant: ${enquiry.customerName}` : '',
+        enquiry.status ? `Status: ${enquiry.status}` : ''
+      ],
+      snapshot: enquiry
+    });
     res.json({ success: true, message: 'Enquiry deleted' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

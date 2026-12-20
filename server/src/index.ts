@@ -1,6 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import zlib from 'zlib';
+import crypto from 'crypto';
 import { ENV } from './config/env';
 import { connectDB } from './config/db';
 import { errorHandler } from './middleware/errorHandler';
@@ -29,15 +30,10 @@ import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
 
-app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true, maxAge: 86400 }));
+app.use(cors({ origin: ENV.CORS_ORIGIN, credentials: true, maxAge: 86400, exposedHeaders: ['ETag'] }));
 app.use(express.json());
 app.use((req, res, next) => {
   const acceptEnc = String(req.headers['accept-encoding'] || '');
-  if (!acceptEnc.includes('gzip')) {
-    next();
-    return;
-  }
-
   const origJson = res.json.bind(res);
   res.json = ((body: any) => {
     if (res.headersSent) {
@@ -50,7 +46,24 @@ app.use((req, res, next) => {
       return origJson(body);
     }
     const rawBuf = Buffer.from(jsonStr, 'utf8');
-    if (rawBuf.length < 1024) {
+
+    const isCacheableGet =
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      res.statusCode === 200 &&
+      req.headers['x-force-refresh'] !== '1';
+    if (isCacheableGet) {
+      const hash = crypto.createHash('sha1').update(rawBuf).digest('base64url');
+      const etag = `"${hash}"`;
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'private, no-cache');
+      const ifNoneMatch = String(req.headers['if-none-match'] || '');
+      if (ifNoneMatch && (ifNoneMatch === '*' || ifNoneMatch.includes(etag))) {
+        res.status(304).end();
+        return res;
+      }
+    }
+
+    if (!acceptEnc.includes('gzip') || rawBuf.length < 1024) {
       return origJson(body);
     }
 

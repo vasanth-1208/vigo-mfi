@@ -6,10 +6,12 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { AuditLog } from '../models/AuditLog';
+import { DeletedRecord } from '../models/DeletedRecord';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { withTenant } from '../config/tenantContext';
 import { findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -21,36 +23,156 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
   try {
     const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'logs');
     const search = String(req.query.search || '').trim();
-    const limit = Math.min(300, Math.max(20, parseInt(String(req.query.limit || '150'), 10) || 150));
+    const category = String(req.query.category || 'REVERSAL').trim().toUpperCase();
+    const subType = String(req.query.subType || 'ALL').trim().toUpperCase();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(300, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const skip = (page - 1) * limit;
+    const isConsolidated = !targetBranchId;
 
     const branchLists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
-      const query: any = {};
-      if (branch._id) query.branchId = branch._id;
+      const andConditions: any[] = [];
+      if (branch._id) andConditions.push({ branchId: branch._id });
+
+      if (category === 'DB_LOGS') {
+        andConditions.push({ logCategory: 'MASTER_DB' });
+        if (subType === 'EDITS') {
+          andConditions.push({ actionType: { $regex: /_(EDITED|MERGED|DEDUPLICATED|REALIGNED)$/i } });
+        } else if (subType === 'DELETES') {
+          andConditions.push({ actionType: { $regex: /_DELETED$/i } });
+        }
+      } else if (category === 'MASTER_DB') {
+        andConditions.push({ logCategory: 'MASTER_DB' });
+      } else {
+        // Default REVERSAL view: strictly exclude MASTER_DB / LEDGER DB logs
+        andConditions.push({ $or: [{ logCategory: 'REVERSAL' }, { logCategory: { $exists: false } }] });
+      }
+
       if (search) {
         const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         const loanSearchRegex = buildLoanNumberSearchRegex(search);
-        query.$or = [
-          { receiptNumber: regex },
-          { loanNumber: loanSearchRegex },
-          { customerName: regex },
-          { customerCode: regex },
-          { customerPhone: regex },
-          { collectorName: regex },
-          { requestedByName: regex },
-          { approvedByName: regex },
-          { groupName: regex },
-          { reason: regex }
-        ];
+        andConditions.push({
+          $or: [
+            { receiptNumber: regex },
+            { loanNumber: loanSearchRegex },
+            { entityLabel: regex },
+            { entityType: regex },
+            { actionType: regex },
+            { changesSummary: regex },
+            { customerName: regex },
+            { customerCode: regex },
+            { customerPhone: regex },
+            { collectorName: regex },
+            { requestedByName: regex },
+            { approvedByName: regex },
+            { groupName: regex },
+            { reason: regex }
+          ]
+        });
       }
-      return AuditLog.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+
+      const query: any = andConditions.length > 1 ? { $and: andConditions } : (andConditions[0] || {});
+      const [total, logs] = await Promise.all([
+        AuditLog.countDocuments(query),
+        AuditLog.find(query)
+          .sort({ createdAt: -1 })
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + limit : limit)
+          .lean()
+      ]);
+      return { total, logs };
     });
 
-    const logs = branchLists
-      .flat()
-      .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-      .slice(0, limit);
+    const total = branchLists.reduce((sum, b) => sum + b.total, 0);
+    let logs = branchLists
+      .flatMap((b) => b.logs)
+      .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-    res.json({ success: true, logs });
+    if (branchLists.length > 1) {
+      logs = logs.slice(skip, skip + limit);
+    } else {
+      logs = logs.slice(0, limit);
+    }
+
+    res.json({
+      success: true,
+      logs,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// 7-Day Deleted Records Archive (all pages, auto-expires after 7 days via MongoDB TTL)
+router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req: Request, res: Response) => {
+  try {
+    const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'logs');
+    const search = String(req.query.search || '').trim();
+    const sourcePage = String(req.query.sourcePage || 'ALL').trim();
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const skip = (page - 1) * limit;
+    const now = new Date();
+    const isMainAdmin = req.user?.role === 'MAIN_ADMIN';
+
+    const branchLists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
+      const andConditions: any[] = [{ expiresAt: { $gt: now } }];
+      if (branch._id) {
+        if (isMainAdmin) {
+          andConditions.push({ $or: [{ branchId: branch._id }, { branchId: null }] });
+        } else {
+          andConditions.push({ branchId: branch._id });
+        }
+      }
+      if (sourcePage && sourcePage !== 'ALL') {
+        andConditions.push({ sourcePage });
+      }
+      if (search) {
+        const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        const loanSearchRegex = buildLoanNumberSearchRegex(search);
+        andConditions.push({
+          $or: [
+            { recordLabel: regex },
+            { recordLabel: loanSearchRegex },
+            { sourcePage: regex },
+            { entityType: regex },
+            { deletedByName: regex },
+            { reason: regex },
+            { summaryLines: regex }
+          ]
+        });
+      }
+      const query = andConditions.length > 1 ? { $and: andConditions } : andConditions[0];
+      return DeletedRecord.find(query).sort({ deletedAt: -1 }).limit(skip + limit).lean();
+    });
+
+    const dedupMap = new Map<string, any>();
+    for (const row of branchLists.flat()) {
+      const key = String(row._id);
+      if (!dedupMap.has(key)) dedupMap.set(key, row);
+    }
+    const merged = Array.from(dedupMap.values()).sort(
+      (a: any, b: any) => new Date(b.deletedAt).getTime() - new Date(a.deletedAt).getTime()
+    );
+    const total = merged.length;
+    const records = merged.slice(skip, skip + limit);
+
+    res.json({
+      success: true,
+      records,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -76,6 +198,24 @@ router.delete('/:id', requirePagePermission('logs', 'DELETE'), async (req: Reque
 
     const logDoc: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'logs', 'DELETE', logDoc.branchId)) return;
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: logDoc.branchId,
+      sourcePage: 'Logs',
+      entityType: 'AUDIT_LOG',
+      originalId: logDoc._id,
+      recordLabel: logDoc.entityLabel || logDoc.receiptNumber || logDoc.actionType || 'Audit Log',
+      req,
+      amount: Number(logDoc.amount || 0),
+      reason: logDoc.reason || logDoc.changesSummary || '',
+      summaryLines: [
+        `Action: ${logDoc.actionType}`,
+        logDoc.customerName ? `Customer: ${logDoc.customerName}` : '',
+        logDoc.changesSummary || ''
+      ],
+      snapshot: logDoc
+    });
 
     await withTenant(located.tenant, async () => {
       await AuditLog.deleteOne({ _id: logDoc._id });

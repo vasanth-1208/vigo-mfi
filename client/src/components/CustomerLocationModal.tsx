@@ -2,7 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MapPin, X, Crosshair, ExternalLink, Loader2, Save } from 'lucide-react';
 import { api } from '../services/api';
-import { buildGoogleMapsUrl, captureCurrentGps, formatLocationText, parseLocationInput } from '../utils/location';
+import {
+  buildGoogleMapsUrl,
+  captureFastGps,
+  formatLocationText,
+  parseLocationInput,
+  prewarmGpsLocation,
+  promptGpsErrorCard
+} from '../utils/location';
 
 interface LocationInputFieldProps {
   value: string;
@@ -31,10 +38,16 @@ export const LocationInputField: React.FC<LocationInputFieldProps> = ({
     setGpsErr('');
     setCapturing(true);
     try {
-      const loc = await captureCurrentGps(8000);
+      const loc = await captureFastGps(6000);
       onChange(formatLocationText(loc));
     } catch (err: any) {
-      setGpsErr(err?.message || 'Unable to get GPS location. Please allow Location permission or type coordinates.');
+      const msg = err?.message || 'Unable to get GPS location. Please allow Location permission or type coordinates.';
+      setGpsErr(msg);
+      void promptGpsErrorCard({
+        title: 'Unable to Capture GPS',
+        message: msg,
+        code: Number(err?.code || 0) || undefined
+      });
     } finally {
       setCapturing(false);
     }
@@ -127,6 +140,7 @@ export const CustomerLocationModal: React.FC<CustomerLocationModalProps> = ({ cu
     if (customer) {
       setLocInput(formatLocationText(customer.location));
       setErrorMsg('');
+      prewarmGpsLocation();
     }
   }, [customer]);
 
@@ -155,10 +169,16 @@ export const CustomerLocationModal: React.FC<CustomerLocationModalProps> = ({ cu
     setErrorMsg('');
     setCapturing(true);
     try {
-      const gps = await captureCurrentGps(8000);
+      const gps = await captureFastGps(6000);
       setLocInput(formatLocationText(gps));
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to capture GPS coordinates. Check Location permissions.');
+      const msg = err?.message || 'Failed to capture GPS coordinates. Check Location permissions.';
+      setErrorMsg(msg);
+      void promptGpsErrorCard({
+        title: 'Unable to Capture GPS',
+        message: msg,
+        code: Number(err?.code || 0) || undefined
+      });
     } finally {
       setCapturing(false);
     }

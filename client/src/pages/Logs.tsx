@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
@@ -22,9 +22,18 @@ export const Logs: React.FC = () => {
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const queryClient = useQueryClient();
 
-  const [reqStatusFilter, setReqStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
+  const [reqStatusFilter, setReqStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' | 'DB_LOGS' | 'DELETED_7D'>('PENDING');
+  const [dbSubFilter, setDbSubFilter] = useState<'ALL' | 'EDITS' | 'DELETES'>('ALL');
+  const isDbLogsMode = reqStatusFilter === 'DB_LOGS';
+  const isDeleted7dMode = reqStatusFilter === 'DELETED_7D';
+  const isReversalMode = !isDbLogsMode && !isDeleted7dMode;
   const [logSearch, setLogSearch] = useState('');
   const debouncedLogSearch = useDebounce(logSearch, 300);
+  const [delSourceFilter, setDelSourceFilter] = useState('ALL');
+  const [delSearch, setDelSearch] = useState('');
+  const debouncedDelSearch = useDebounce(delSearch, 300);
+  const [delPage, setDelPage] = useState(1);
+  const [viewingDeletedItem, setViewingDeletedItem] = useState<any | null>(null);
   const [reviewingReq, setReviewingReq] = useState<{ item: any; action: 'APPROVE' | 'REJECT' } | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
 
@@ -39,24 +48,58 @@ export const Logs: React.FC = () => {
     queryFn: () =>
       api.getReversalRequests({
         branchId: selectedBranchId || undefined,
-        status: reqStatusFilter
+        status: isReversalMode ? reqStatusFilter : 'ALL'
       }),
-    refetchInterval: 20000
+    enabled: isReversalMode,
+    refetchInterval: 5 * 60 * 1000
   });
 
+  const [logPage, setLogPage] = useState(1);
+  const logLimit = 50;
+
+  useEffect(() => {
+    setLogPage(1);
+  }, [selectedBranchId, debouncedLogSearch, reqStatusFilter, dbSubFilter]);
+
+  useEffect(() => {
+    setDelPage(1);
+  }, [selectedBranchId, delSourceFilter, debouncedDelSearch]);
+
   const { data: logsData, isLoading: logsLoading } = useQuery({
-    queryKey: ['auditLogs', selectedBranchId, debouncedLogSearch.trim()],
+    queryKey: ['auditLogs', selectedBranchId, debouncedLogSearch.trim(), logPage, logLimit, isDbLogsMode ? 'DB_LOGS' : 'REVERSAL', dbSubFilter],
     queryFn: () =>
       api.getLogs({
         branchId: selectedBranchId || undefined,
         search: debouncedLogSearch.trim() || undefined,
-        limit: 200
+        category: isDbLogsMode ? 'DB_LOGS' : 'REVERSAL',
+        subType: isDbLogsMode ? dbSubFilter : undefined,
+        page: logPage,
+        limit: logLimit
       }),
-    refetchInterval: 25000
+    enabled: !isDeleted7dMode,
+    refetchInterval: 5 * 60 * 1000
   });
+
+  const { data: deletedData, isLoading: deletedLoading } = useQuery({
+    queryKey: ['deletedRecords7d', selectedBranchId, delSourceFilter, debouncedDelSearch.trim(), delPage],
+    queryFn: () =>
+      api.getDeletedRecords({
+        branchId: selectedBranchId || undefined,
+        sourcePage: delSourceFilter !== 'ALL' ? delSourceFilter : undefined,
+        search: debouncedDelSearch.trim() || undefined,
+        page: delPage,
+        limit: 50
+      }),
+    enabled: isDeleted7dMode,
+    refetchInterval: 5 * 60 * 1000
+  });
+
+  const deletedRecords: any[] = deletedData?.records || [];
+  const delPagination = deletedData?.pagination || { page: 1, limit: 50, total: deletedRecords.length, pages: 1 };
 
   const requests: any[] = requestsData?.requests || [];
   const rawLogs: any[] = useMemo(() => logsData?.logs || [], [logsData?.logs]);
+  const logPagination = logsData?.pagination || { page: 1, limit: 50, total: rawLogs.length, pages: 1 };
 
   const filteredLogs = useMemo(() => {
     const q = logSearch.trim().toLowerCase();
@@ -65,6 +108,10 @@ export const Logs: React.FC = () => {
       (l) =>
         (l.receiptNumber || '').toLowerCase().includes(q) ||
         matchesLoanNumberSearch(l.loanNumber, q) ||
+        (l.entityLabel || '').toLowerCase().includes(q) ||
+        (l.entityType || '').toLowerCase().includes(q) ||
+        (l.actionType || '').toLowerCase().includes(q) ||
+        (l.changesSummary || '').toLowerCase().includes(q) ||
         (l.customerName || '').toLowerCase().includes(q) ||
         (l.collectorName || '').toLowerCase().includes(q) ||
         (l.requestedByName || '').toLowerCase().includes(q) ||
@@ -189,7 +236,7 @@ export const Logs: React.FC = () => {
 
       {/* SECTION 1: Pending Collection Reversal / Deletion Requests */}
       <div className="bg-white/90 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-xs p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
+        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isReversalMode ? 'border-b border-[#cde0d3] dark:border-[#244733] pb-3' : ''}`}>
           <div>
             <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
               <Undo2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
@@ -200,25 +247,33 @@ export const Logs: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-1 bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] self-start sm:self-auto">
-            {(['PENDING', 'APPROVED', 'REJECTED', 'ALL'] as const).map((st) => (
+          <div className="flex items-center gap-1 bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] self-start sm:self-auto flex-wrap">
+            {(['PENDING', 'APPROVED', 'REJECTED', 'ALL', 'DB_LOGS', 'DELETED_7D'] as const).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => setReqStatusFilter(st)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                   reqStatusFilter === st
-                    ? 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
-                    : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
+                    ? st === 'DB_LOGS'
+                      ? 'bg-sky-700 text-white shadow-xs'
+                      : st === 'DELETED_7D'
+                        ? 'bg-rose-700 text-white shadow-xs'
+                        : 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
+                    : st === 'DB_LOGS'
+                      ? 'text-sky-800 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40'
+                      : st === 'DELETED_7D'
+                        ? 'text-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                        : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
                 }`}
               >
-                {st}
+                {st === 'DB_LOGS' ? 'DB LOGS' : st === 'DELETED_7D' ? 'DELETED (7D)' : st}
               </button>
             ))}
           </div>
         </div>
 
-        {requestsLoading ? (
+        {!isReversalMode ? null : requestsLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {[0, 1].map((idx) => (
               <div key={idx} className="glass-skeleton p-3.5 rounded-xl space-y-2">
@@ -355,28 +410,236 @@ export const Logs: React.FC = () => {
         )}
       </div>
 
-      {/* SECTION 2: Immutable Audit Log History */}
+      {/* SECTION 2: Immutable Audit Log History OR 7-Day Deleted Records Table */}
+      {isDeleted7dMode ? (
+        <div className="bg-white/90 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-xs p-4 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <span>Deleted Records Archive — Last 7 Days ({delPagination.total})</span>
+              </h2>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                Stores any record deleted from any page for 7 days before automatic removal.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-nowrap">
+              <select
+                value={delSourceFilter}
+                onChange={(e) => setDelSourceFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shrink-0"
+              >
+                <option value="ALL">All Pages</option>
+                <option value="Master Data">Master Data</option>
+                <option value="Loans">Loans</option>
+                <option value="Customers">Customers</option>
+                <option value="Groups">Groups</option>
+                <option value="Collections">Collections</option>
+                <option value="Expenses">Expenses</option>
+                <option value="Transfers">Transfers</option>
+                <option value="Cashbook">Cashbook</option>
+                <option value="KM Tracker">KM Tracker</option>
+                <option value="Loan Enquiries">Loan Enquiries</option>
+                <option value="Loan Tiers">Loan Tiers</option>
+                <option value="Branches">Branches</option>
+                <option value="Staff">Staff</option>
+                <option value="Logs">Logs</option>
+              </select>
+
+              <div className="relative w-48 sm:w-56 shrink-0">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={delSearch}
+                  onChange={(e) => setDelSearch(e.target.value)}
+                  placeholder="Search deleted record..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+          </div>
+
+          {deletedLoading ? (
+            <div className="py-10 text-center text-xs text-stone-500 dark:text-stone-400">
+              Loading 7-day deleted archive...
+            </div>
+          ) : deletedRecords.length === 0 ? (
+            <div className="py-10 text-center text-xs text-stone-500 dark:text-stone-400">
+              No deleted records found within the last 7 days.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] dark:bg-[#163322] text-[10px] font-black uppercase tracking-wider text-stone-600 dark:text-amber-300 border-b border-[#cde0d3] dark:border-[#244733]">
+                  <tr>
+                    <th className="px-3 py-2.5">#</th>
+                    <th className="px-3 py-2.5">Page / Type</th>
+                    <th className="px-3 py-2.5">Deleted Record</th>
+                    <th className="px-3 py-2.5">Amount</th>
+                    <th className="px-3 py-2.5">Details</th>
+                    <th className="px-3 py-2.5">Deleted By</th>
+                    <th className="px-3 py-2.5">Deleted At (IST)</th>
+                    <th className="px-3 py-2.5">Retention</th>
+                    <th className="px-3 py-2.5 text-right">Snapshot</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#dfece3] dark:divide-[#1e3e2b] text-[11px]">
+                  {deletedRecords.map((rec: any, idx: number) => {
+                    const delTime = rec.deletedAt
+                      ? new Date(rec.deletedAt).toLocaleString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          timeZone: 'Asia/Kolkata'
+                        })
+                      : '-';
+                    const expMs = rec.expiresAt ? new Date(rec.expiresAt).getTime() - Date.now() : 0;
+                    const daysLeft = Math.max(0, Math.ceil(expMs / (24 * 60 * 60 * 1000)));
+                    return (
+                      <tr key={rec._id} className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#163322]/60">
+                        <td className="px-3 py-2.5 font-mono text-stone-500">{(delPage - 1) * 50 + idx + 1}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 font-bold border border-rose-200 dark:border-rose-800/60">
+                            {rec.sourcePage}
+                          </span>
+                          <span className="block text-[10px] text-stone-500 dark:text-stone-400 mt-0.5 font-mono">
+                            {rec.entityType}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-bold text-stone-900 dark:text-amber-100">
+                          {rec.recordLabel}
+                          {rec.branchCode && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#edf5ef] dark:bg-[#173122] text-stone-600 dark:text-amber-300">
+                              {rec.branchCode}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono font-bold text-stone-900 dark:text-stone-100 whitespace-nowrap">
+                          {Number(rec.amount || 0) > 0 ? `₹${Number(rec.amount).toLocaleString('en-IN')}` : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-stone-600 dark:text-stone-300 max-w-xs">
+                          {Array.isArray(rec.summaryLines) && rec.summaryLines.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {rec.summaryLines.map((ln: string, i: number) => (
+                                <p key={i} className="truncate" title={ln}>{ln}</p>
+                              ))}
+                            </div>
+                          ) : (
+                            <span>{rec.reason || '—'}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="font-bold text-stone-900 dark:text-stone-100">{rec.deletedByName}</span>
+                          {rec.deletedByRole && (
+                            <span className="block text-[10px] text-stone-500 dark:text-stone-400">{rec.deletedByRole}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap text-stone-600 dark:text-stone-300">{delTime}</td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300">
+                            {daysLeft}d left
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setViewingDeletedItem(rec)}
+                            className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#163322] hover:bg-[#edf5ef] text-[11px] font-bold text-stone-800 dark:text-amber-200 cursor-pointer"
+                          >
+                            View JSON
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {delPagination.pages > 1 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733] text-xs">
+              <span className="text-stone-500 dark:text-stone-400 font-medium">
+                Page <strong className="text-stone-800 dark:text-amber-200">{delPagination.page}</strong> of{' '}
+                <strong className="text-stone-800 dark:text-amber-200">{delPagination.pages}</strong> ({delPagination.total} total)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={delPage <= 1}
+                  onClick={() => setDelPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={delPage >= delPagination.pages}
+                  onClick={() => setDelPage((p) => Math.min(delPagination.pages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="bg-white/90 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-xs p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
           <div>
             <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
               <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <span>Audit Log History ({filteredLogs.length})</span>
+              <span>
+                {isDbLogsMode
+                  ? `Master DB Audit Logs (${logPagination.total})`
+                  : `Collection Deletion Audit Logs (${logPagination.total})`}
+              </span>
             </h2>
             <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
-              Records who requested, who approved, collector & customer details, installment changes, and deleted receipts.
+              {isDbLogsMode
+                ? 'Master Data edits, merges, schedule realignments & deletes with who changed, IST time, and From -> To values.'
+                : 'Records who requested, who approved, collector & customer details, installment changes, and deleted receipts.'}
             </p>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={logSearch}
-              onChange={(e) => setLogSearch(e.target.value)}
-              placeholder="Search receipt, customer, staff, approver..."
-              className="w-full pl-8 pr-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
-            />
+          <div className="flex items-center gap-2 flex-nowrap">
+            {isDbLogsMode && (
+              <div className="flex items-center gap-1 bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] shrink-0">
+                {([
+                  { key: 'ALL', label: 'All' },
+                  { key: 'EDITS', label: 'Edits' },
+                  { key: 'DELETES', label: 'Deletes' }
+                ] as const).map((sub) => (
+                  <button
+                    key={sub.key}
+                    type="button"
+                    onClick={() => setDbSubFilter(sub.key)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer whitespace-nowrap ${
+                      dbSubFilter === sub.key
+                        ? 'bg-sky-700 text-white shadow-xs'
+                        : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className={`relative shrink-0 ${isDbLogsMode ? 'w-44 sm:w-48' : 'w-full sm:w-64'}`}>
+              <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={logSearch}
+                onChange={(e) => setLogSearch(e.target.value)}
+                placeholder={isDbLogsMode ? 'Search user, loan, field...' : 'Search receipt, customer, staff...'}
+                className="w-full pl-8 pr-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+              />
+            </div>
           </div>
         </div>
 
@@ -412,6 +675,11 @@ export const Logs: React.FC = () => {
                   })
                 : '-';
               const payDate = log.paymentDate ? new Date(log.paymentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-';
+              const isDbEntry = log.logCategory === 'MASTER_DB' || log.logCategory === 'LEDGER';
+              const isDeleteAction = /_(DELETED|WITHDRAWN)$/i.test(String(log.actionType || ''));
+              const fieldChanges: Array<{ field?: string; label: string; from: string; to: string }> = Array.isArray(log.fieldChanges)
+                ? log.fieldChanges
+                : [];
               return (
                 <div
                   key={log._id}
@@ -420,27 +688,46 @@ export const Logs: React.FC = () => {
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 text-[10px] font-black border border-rose-300/70 dark:border-rose-800">
-                          {log.actionType || 'COLLECTION_DELETED'}
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                            isDeleteAction || !isDbEntry
+                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300/70 dark:border-rose-800'
+                              : log.logCategory === 'LEDGER'
+                                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300/70 dark:border-amber-800'
+                                : 'bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-300 border-sky-300/70 dark:border-sky-800'
+                          }`}
+                        >
+                          {String(log.actionType || 'COLLECTION_DELETED').replace(/_/g, ' ')}
                         </span>
-                        <span className="font-mono text-xs font-black text-stone-900 dark:text-amber-200">
-                          {log.receiptNumber}
-                        </span>
-                        <span className="text-xs font-black text-stone-900 dark:text-amber-100">
-                          ₹{Number(log.amount || 0).toLocaleString('en-IN')}
-                        </span>
+                        {isDbEntry && (
+                          <span className="px-1.5 py-0.5 rounded bg-stone-100 dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 text-[10px] font-bold border border-[#cde0d3] dark:border-[#244733]">
+                            {log.logCategory === 'LEDGER' ? 'Ledger' : 'Master DB'} • {log.entityType}
+                          </span>
+                        )}
+                        {(log.entityLabel || log.receiptNumber) && (
+                          <span className="font-mono text-xs font-black text-stone-900 dark:text-amber-200">
+                            {log.entityLabel || log.receiptNumber}
+                          </span>
+                        )}
+                        {Number(log.amount || 0) > 0 && (
+                          <span className="text-xs font-black text-stone-900 dark:text-amber-100">
+                            ₹{Number(log.amount || 0).toLocaleString('en-IN')}
+                          </span>
+                        )}
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-amber-300">
                           {log.branchName || log.branchCode || 'Branch'}
                         </span>
-                        <span className="text-[11px] text-stone-500 dark:text-stone-400">{logTime}</span>
+                        <span className="text-[11px] font-semibold text-stone-500 dark:text-stone-400">{logTime}</span>
                       </div>
-                      <p className="text-xs text-stone-800 dark:text-stone-200 font-bold">
-                        {log.customerName}
-                        {log.customerCode ? ` (${log.customerCode})` : ''}
-                        {log.customerPhone ? ` • ${log.customerPhone}` : ''}
-                        {log.loanNumber ? <> • Loan <span title={log.loanNumber}>{formatShortLoanNumber(log.loanNumber)}</span></> : ''}
-                        {log.groupName ? ` • ${log.groupName}` : ''}
-                      </p>
+                      {(log.customerName || log.loanNumber || log.groupName) && (
+                        <p className="text-xs text-stone-800 dark:text-stone-200 font-bold">
+                          {log.customerName || ''}
+                          {log.customerCode ? ` (${log.customerCode})` : ''}
+                          {log.customerPhone ? ` • ${log.customerPhone}` : ''}
+                          {log.loanNumber ? <>{log.customerName ? ' • ' : ''}Loan <span title={log.loanNumber}>{formatShortLoanNumber(log.loanNumber)}</span></> : ''}
+                          {log.groupName ? ` • ${log.groupName}` : ''}
+                        </p>
+                      )}
                     </div>
 
                     {canDeleteLog && (
@@ -449,7 +736,7 @@ export const Logs: React.FC = () => {
                         disabled={deleteLogMutation.isPending}
                         onClick={() => handleDeleteLog(log)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-[11px] font-bold cursor-pointer transition self-end sm:self-start shrink-0"
-                        title="Main Admin only: permanently delete log & linked request"
+                        title="Main Admin only: permanently delete log"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Delete Log</span>
@@ -457,26 +744,74 @@ export const Logs: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-[#edf5ef] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] p-2.5 rounded-xl">
-                    <div>
-                      <span className="text-stone-500 dark:text-stone-400 block font-semibold">Collection Staff</span>
-                      <span className="font-bold text-stone-900 dark:text-stone-100">
-                        {log.collectorName || '-'} ({log.paymentMethod || 'CASH'} • {payDate})
-                      </span>
+                  {isDbEntry ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-[#edf5ef] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] p-2.5 rounded-xl">
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 block font-semibold">Changed By</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100">
+                            {log.requestedByName} {log.requestedByRole ? `(${log.requestedByRole})` : ''}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 block font-semibold">Changed At (IST)</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100">{logTime}</span>
+                        </div>
+                        <div>
+                          <span className="text-stone-500 dark:text-stone-400 block font-semibold">Module &amp; Record</span>
+                          <span className="font-bold text-stone-900 dark:text-stone-100">
+                            {log.logCategory === 'LEDGER' ? 'Cashbook Ledger' : 'Master Database'} • {log.entityType}
+                          </span>
+                        </div>
+                      </div>
+
+                      {fieldChanges.length > 0 && (
+                        <div className="rounded-xl border border-[#cde0d3] dark:border-[#244733] overflow-hidden">
+                          <div className="grid grid-cols-12 bg-[#edf5ef] dark:bg-[#163322] text-[10px] font-black uppercase tracking-wider text-stone-600 dark:text-amber-300 px-3 py-1.5 border-b border-[#cde0d3] dark:border-[#244733]">
+                            <div className="col-span-4">Field</div>
+                            <div className="col-span-4">From (Before)</div>
+                            <div className="col-span-4">To (After)</div>
+                          </div>
+                          <div className="divide-y divide-[#dfece3] dark:divide-[#1e3e2b] text-[11px]">
+                            {fieldChanges.map((fc, idx) => (
+                              <div key={idx} className="grid grid-cols-12 px-3 py-1.5 items-center gap-2 bg-white/80 dark:bg-[#0d1d14]">
+                                <div className="col-span-4 font-bold text-stone-800 dark:text-stone-200 truncate">
+                                  {fc.label}
+                                </div>
+                                <div className="col-span-4 font-mono text-rose-700 dark:text-rose-300 break-words">
+                                  {fc.from}
+                                </div>
+                                <div className="col-span-4 font-mono font-bold text-emerald-700 dark:text-emerald-300 break-words">
+                                  &rarr; {fc.to}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <span className="text-stone-500 dark:text-stone-400 block font-semibold">Requested By</span>
-                      <span className="font-bold text-stone-900 dark:text-stone-100">
-                        {log.requestedByName} {log.requestedByRole ? `(${log.requestedByRole})` : ''}
-                      </span>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] bg-[#edf5ef] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] p-2.5 rounded-xl">
+                      <div>
+                        <span className="text-stone-500 dark:text-stone-400 block font-semibold">Collection Staff</span>
+                        <span className="font-bold text-stone-900 dark:text-stone-100">
+                          {log.collectorName || '-'} ({log.paymentMethod || 'CASH'} • {payDate})
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-stone-500 dark:text-stone-400 block font-semibold">Requested By</span>
+                        <span className="font-bold text-stone-900 dark:text-stone-100">
+                          {log.requestedByName} {log.requestedByRole ? `(${log.requestedByRole})` : ''}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-stone-500 dark:text-stone-400 block font-semibold">Approved By</span>
+                        <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                          {log.approvedByName} {log.approvedByRole ? `(${log.approvedByRole})` : ''}
+                        </span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-stone-500 dark:text-stone-400 block font-semibold">Approved By</span>
-                      <span className="font-bold text-emerald-800 dark:text-emerald-300">
-                        {log.approvedByName} {log.approvedByRole ? `(${log.approvedByRole})` : ''}
-                      </span>
-                    </div>
-                  </div>
+                  )}
 
                   {Array.isArray(log.installmentDetails) && log.installmentDetails.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
@@ -494,11 +829,11 @@ export const Logs: React.FC = () => {
 
                   <div className="text-xs space-y-0.5">
                     <p className="text-stone-800 dark:text-stone-200 font-medium">
-                      <strong>Changes:</strong> {log.changesSummary}
+                      <strong>Summary:</strong> {log.changesSummary}
                     </p>
                     {log.reason && (
                       <p className="text-stone-600 dark:text-stone-400 text-[11px]">
-                        <strong>Reason:</strong> {log.reason}
+                        <strong>Reason / Note:</strong> {log.reason}
                       </p>
                     )}
                   </div>
@@ -507,7 +842,79 @@ export const Logs: React.FC = () => {
             })}
           </div>
         )}
+
+        {logPagination.pages > 1 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#e8dfcf] dark:border-[#382316] text-xs">
+            <span className="text-stone-500 dark:text-stone-400 font-medium">
+              Page <strong className="text-stone-800 dark:text-amber-200">{logPagination.page}</strong> of{' '}
+              <strong className="text-stone-800 dark:text-amber-200">{logPagination.pages}</strong> ({logPagination.total} total)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={logPage <= 1}
+                onClick={() => setLogPage(1)}
+                className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+              >
+                First
+              </button>
+              <button
+                type="button"
+                disabled={logPage <= 1}
+                onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={logPage >= logPagination.pages}
+                onClick={() => setLogPage((p) => Math.min(logPagination.pages, p + 1))}
+                className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+              <button
+                type="button"
+                disabled={logPage >= logPagination.pages}
+                onClick={() => setLogPage(logPagination.pages)}
+                className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+              >
+                Last
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+      )}
+
+      {/* Snapshot Modal for 7-Day Deleted Record */}
+      {viewingDeletedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4">
+          <div className="bg-[#ffffff] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl max-w-2xl w-full p-5 space-y-3 shadow-2xl max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 border-b border-[#cde0d3] dark:border-[#244733] pb-2.5">
+              <div>
+                <h3 className="text-sm font-black text-stone-900 dark:text-amber-100">
+                  Deleted Snapshot — {viewingDeletedItem.recordLabel}
+                </h3>
+                <p className="text-[11px] text-stone-500 dark:text-stone-400">
+                  {viewingDeletedItem.sourcePage} • {viewingDeletedItem.entityType} • Deleted by {viewingDeletedItem.deletedByName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingDeletedItem(null)}
+                className="px-3 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] text-xs font-bold text-stone-700 dark:text-stone-300 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <pre className="text-[11px] font-mono bg-[#edf5ef] dark:bg-[#09140e] border border-[#cde0d3] dark:border-[#244733] rounded-xl p-3 overflow-auto flex-1 text-stone-800 dark:text-stone-200">
+              {JSON.stringify(viewingDeletedItem.snapshot || {}, null, 2)}
+            </pre>
+          </div>
+        </div>
+      )}
 
       {/* Approve / Reject Confirmation Modal */}
       {reviewingReq && (

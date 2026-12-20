@@ -60,7 +60,7 @@ export const Customers: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState('default');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
 
   const initialFormData = {
     name: '',
@@ -188,7 +188,7 @@ export const Customers: React.FC = () => {
         limit: pageSize === 'ALL' ? 'all' : pageSize,
         sortBy
       }),
-    staleTime: 30 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const handlePageChange = (newPage: number) => {
@@ -382,7 +382,7 @@ export const Customers: React.FC = () => {
     activeLoansCount: 0,
     closedLoansCount: 0
   };
-  const pagination = data?.pagination || { page: 1, limit: 100, total: 0, pages: 1 };
+  const pagination = data?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
 
   const [custSortCol, setCustSortCol] = useState<string>('');
   const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('asc');

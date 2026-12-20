@@ -369,7 +369,7 @@ export const Reports: React.FC = () => {
       ? api.getDailyReport({ branchId: selectedBranchId, startDate, endDate, staffId: staffParam, mode: dailyPendingMode })
       : api.getDailyReport({ branchId: selectedBranchId, date: selectedDate, staffId: staffParam, mode: dailyPendingMode }),
     enabled: activeTab === 'DAILY',
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   useEffect(() => {
@@ -387,14 +387,14 @@ export const Reports: React.FC = () => {
     queryKey: ['reportWeekly', selectedBranchId, reportStaffFilter, weeklyMode],
     queryFn: () => api.getWeeklyReport({ branchId: selectedBranchId, staffId: staffParam, mode: weeklyMode }),
     enabled: activeTab === 'WEEKLY',
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: monthlyData, isLoading: isMonthlyLoading } = useQuery({
     queryKey: ['reportMonthly', selectedBranchId, selectedYear, selectedMonth, reportStaffFilter, monthlyMode],
     queryFn: () => api.getMonthlyReport({ branchId: selectedBranchId, year: selectedYear, month: selectedMonth, staffId: staffParam, mode: monthlyMode }),
     enabled: activeTab === 'MONTHLY',
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: pendingData, isLoading: isPendingLoading } = useQuery({
@@ -408,7 +408,7 @@ export const Reports: React.FC = () => {
       staffId: staffParam
     }),
     enabled: activeTab === 'PENDING_EMI',
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: plData, isLoading: isPlLoading } = useQuery({
@@ -420,7 +420,7 @@ export const Reports: React.FC = () => {
       staffId: staffParam
     }),
     enabled: plQueryReady,
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const months = [

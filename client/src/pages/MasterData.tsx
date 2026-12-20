@@ -623,6 +623,41 @@ export const MasterData: React.FC = () => {
     onError: (err: any) => alert(err.message || 'Failed to update customer')
   });
 
+  const deleteMasterCustomerMutation = useMutation({
+    mutationFn: ({ id, cascade }: { id: string; cascade?: boolean }) => api.deleteMasterCustomer(id, cascade),
+    onSuccess: (res: any, vars) => {
+      if (editingCustomer?._id === vars.id) setEditingCustomer(null);
+      if (scheduleLoan?.customerId?._id === vars.id || scheduleLoan?.customerId === vars.id) {
+        setSelectedLoanId('');
+      }
+      invalidateMasterPortfolioQueries();
+      alert(res?.message || 'Customer deleted successfully from master database.');
+    },
+    onError: (err: any) => alert(err?.message || 'Failed to delete customer')
+  });
+
+  const handleDeleteMasterCustomer = (customer: any) => {
+    if (!customer?._id) return;
+    const linkedLoansCount = Array.isArray(customer.loans) ? customer.loans.length : 0;
+    const activeLoansCount = Array.isArray(customer.loans)
+      ? customer.loans.filter((ln: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD'].includes(String(ln.status || '').toUpperCase())).length
+      : 0;
+    if (linkedLoansCount > 0) {
+      const ok = window.confirm(
+        `WARNING: Customer "${customer.name}" (${customer.customerId || ''}) has ${linkedLoansCount} linked loan(s) (${activeLoansCount} active/overdue).\n\nDeleting this customer from Master Data will PERMANENTLY delete the customer along with all their linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverse affected branch vault balances.\n\nAre you sure you want to permanently delete "${customer.name}" and all their linked records?`
+      );
+      if (!ok) return;
+      deleteMasterCustomerMutation.mutate({ id: customer._id, cascade: true });
+      return;
+    }
+
+    const ok = window.confirm(
+      `Are you sure you want to permanently delete customer "${customer.name}" (${customer.customerId || ''})?`
+    );
+    if (!ok) return;
+    deleteMasterCustomerMutation.mutate({ id: customer._id, cascade: false });
+  };
+
   // ================= TAB 2: LOANS STATE =================
   const [loanSearch, setLoanSearch] = useState('');
   const debouncedLoanSearch = useDebounce(loanSearch, 300);
@@ -680,7 +715,7 @@ export const MasterData: React.FC = () => {
   // Query ALL loans across the database for full selector access (all loans)
   const { data: allLoansData, isLoading: isAllLoansLoading } = useQuery({
     queryKey: ['masterAllLoans', selectedBranchId],
-    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all' }),
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all', compact: 'true' }),
     enabled: activeTab === 'INSTALLMENTS'
   });
   const allLoans: any[] = React.useMemo(() => allLoansData?.loans || [], [allLoansData?.loans]);
@@ -2439,17 +2474,30 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 text-right">
-                          {canEdit ? (
-                            <button
-                              onClick={() => handleOpenEditCust(c)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3 text-amber-700" />
-                              <span>Edit</span>
-                            </button>
-                          ) : (
-                            <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
-                          )}
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {canEdit ? (
+                              <button
+                                onClick={() => handleOpenEditCust(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold rounded-lg text-xs border border-amber-300 transition cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3 text-amber-700" />
+                                <span>Edit</span>
+                              </button>
+                            ) : (
+                              <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
+                            )}
+                            {canDelete && getPageCapabilities(user, 'master-data', extractBranchId(c.branchId) || selectedBranchId).canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMasterCustomer(c)}
+                                disabled={deleteMasterCustomerMutation.isPending}
+                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50"
+                                title="Permanently delete customer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))

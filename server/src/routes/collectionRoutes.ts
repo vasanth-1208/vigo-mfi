@@ -37,6 +37,7 @@ import {
 } from '../utils/loanStatus';
 import { doesMonthlyScheduleMatchDate, getIstTodayNoonUtc, getIstTodayStartUtc } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -65,7 +66,7 @@ router.use((req: Request, res: Response, next) => {
   requirePagePermission('collections', 'VIEW')(req, res, next);
 });
 
-const COLLECTIONS_CACHE_TTL_MS = 25 * 1000;
+const COLLECTIONS_CACHE_TTL_MS = 5 * 60 * 1000;
 const collectionsSheetCache = new Map<string, { payload: any; expiresAt: number }>();
 
 /**
@@ -3481,6 +3482,24 @@ router.post('/reversal-requests/:id/approve', async (req: Request, res: Response
       return { logDoc, branch };
     });
 
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: delReq.branchId,
+      sourcePage: 'Collections',
+      entityType: 'PAYMENT',
+      originalId: delReq.paymentId || delReq._id,
+      recordLabel: delReq.receiptNumber || formatShortLoanNumber(delReq.loanNumber),
+      req,
+      amount: Number(delReq.amount || 0),
+      reason: delReq.reason || '',
+      summaryLines: [
+        `Customer: ${delReq.customerName || ''}${delReq.customerPhone ? ` (${delReq.customerPhone})` : ''}`,
+        `Loan: ${formatShortLoanNumber(delReq.loanNumber)} • Mode: ${delReq.paymentMethod || 'CASH'}`,
+        `Paid On: ${formatAuditFieldValue(delReq.paymentDate, 'date')} • Collector: ${delReq.collectorName || '-'}`
+      ],
+      snapshot: delReq
+    });
+
     await createNotification({
       recipientUserId: delReq.requestedById,
       type: 'REVERSAL_APPROVED',
@@ -3593,6 +3612,22 @@ router.delete('/reversal-requests/:id', async (req: Request, res: Response) => {
     }
 
     const delReq: any = located.doc;
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: delReq.branchId,
+      sourcePage: 'Logs',
+      entityType: 'REVERSAL_REQUEST',
+      originalId: delReq._id,
+      recordLabel: delReq.receiptNumber || delReq.customerName || 'Reversal Request',
+      req,
+      amount: Number(delReq.amount || 0),
+      reason: delReq.reason || '',
+      summaryLines: [
+        `Customer: ${delReq.customerName || ''} • Loan: ${formatShortLoanNumber(delReq.loanNumber)}`,
+        `Status: ${delReq.status} • Requested By: ${delReq.requestedByName || ''}`
+      ],
+      snapshot: delReq
+    });
     await withTenant(located.tenant, async () => {
       await CollectionDeletionRequest.deleteOne({ _id: delReq._id });
       const logOr: any[] = [{ deletionRequestId: delReq._id }];

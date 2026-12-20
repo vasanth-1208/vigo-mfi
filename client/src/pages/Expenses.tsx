@@ -41,7 +41,7 @@ export const Expenses: React.FC = () => {
   const { data: categoriesData } = useQuery({
     queryKey: ['expenseCategories'],
     queryFn: () => api.getExpenseCategories(),
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const allCategories: string[] = Array.isArray(categoriesData?.categories)

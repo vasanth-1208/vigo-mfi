@@ -19,6 +19,7 @@ import {
 } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -685,6 +686,24 @@ router.delete('/:id', requirePagePermission('transfers', 'DELETE'), async (req: 
     }
 
     invalidateDashboardCache();
+
+    await archiveDeletedRecord({
+      tenant: pair.primary.tenant,
+      branchId: transfer.sourceBranchId,
+      sourcePage: 'Transfers',
+      entityType: 'TRANSFER',
+      originalId: transfer._id,
+      recordLabel: transfer.transferNumber || 'Branch Transfer',
+      req,
+      amount: Number(transfer.amount || 0),
+      reason: transfer.purpose || transfer.remarks || '',
+      summaryLines: [
+        `Amount: ${formatAuditFieldValue(transfer.amount, 'currency')} (${transfer.accountType || 'CASH'})`,
+        `Date: ${formatAuditFieldValue(transfer.transferDate, 'date')}`,
+        transfer.purpose ? `Purpose: ${transfer.purpose}` : ''
+      ],
+      snapshot: transfer
+    });
 
     res.json({
       success: true,

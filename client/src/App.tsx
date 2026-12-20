@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext';
@@ -8,6 +8,8 @@ import { SidebarProvider } from './context/SidebarContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { PwaProvider } from './context/PwaContext';
 import { Layout } from './components/Layout';
+import { GpsPromptHost } from './components/GpsPromptHost';
+import { initStaffGpsOnLogin } from './utils/location';
 import { ALL_PAGE_PERMISSIONS, hasPageAccess } from './utils/permissions';
 import { isOfflineOrNetworkError } from './services/api';
 import { getOfflineMeta } from './utils/offlineDb';
@@ -20,35 +22,50 @@ import {
 
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
-import { Customers } from './pages/Customers';
-import { CustomerDetail } from './pages/CustomerDetail';
-import { Groups } from './pages/Groups';
-import { GroupDetail } from './pages/GroupDetail';
-import { Loans } from './pages/Loans';
-import { LoanDetail } from './pages/LoanDetail';
-import { CollectionCard } from './pages/CollectionCard';
-import { LoanEnquiries } from './pages/LoanEnquiries';
-import { LoanTiers } from './pages/LoanTiers';
-import { ReloanEligible } from './pages/ReloanEligible';
-import { MasterData } from './pages/MasterData';
 import { Collections } from './pages/Collections';
-import { Pending, OverduePage, BadDebtsPage } from './pages/Pending';
-import { Cashbook } from './pages/Cashbook';
-import { Expenses } from './pages/Expenses';
-import { Transfers } from './pages/Transfers';
-import { Notifications } from './pages/Notifications';
-import { Logs } from './pages/Logs';
-import { Reports } from './pages/Reports';
-import { Branches } from './pages/Branches';
-import { Staff } from './pages/Staff';
-import { KmTracker } from './pages/KmTracker';
+
+const Customers = lazy(() => import('./pages/Customers').then((m) => ({ default: m.Customers })));
+const CustomerDetail = lazy(() => import('./pages/CustomerDetail').then((m) => ({ default: m.CustomerDetail })));
+const Groups = lazy(() => import('./pages/Groups').then((m) => ({ default: m.Groups })));
+const GroupDetail = lazy(() => import('./pages/GroupDetail').then((m) => ({ default: m.GroupDetail })));
+const Loans = lazy(() => import('./pages/Loans').then((m) => ({ default: m.Loans })));
+const LoanDetail = lazy(() => import('./pages/LoanDetail').then((m) => ({ default: m.LoanDetail })));
+const CollectionCard = lazy(() => import('./pages/CollectionCard').then((m) => ({ default: m.CollectionCard })));
+const LoanEnquiries = lazy(() => import('./pages/LoanEnquiries').then((m) => ({ default: m.LoanEnquiries })));
+const LoanTiers = lazy(() => import('./pages/LoanTiers').then((m) => ({ default: m.LoanTiers })));
+const ReloanEligible = lazy(() => import('./pages/ReloanEligible').then((m) => ({ default: m.ReloanEligible })));
+const MasterData = lazy(() => import('./pages/MasterData').then((m) => ({ default: m.MasterData })));
+const Pending = lazy(() => import('./pages/Pending').then((m) => ({ default: m.Pending })));
+const OverduePage = lazy(() => import('./pages/Pending').then((m) => ({ default: m.OverduePage })));
+const BadDebtsPage = lazy(() => import('./pages/Pending').then((m) => ({ default: m.BadDebtsPage })));
+const Cashbook = lazy(() => import('./pages/Cashbook').then((m) => ({ default: m.Cashbook })));
+const Expenses = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.Expenses })));
+const Transfers = lazy(() => import('./pages/Transfers').then((m) => ({ default: m.Transfers })));
+const Notifications = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.Notifications })));
+const Logs = lazy(() => import('./pages/Logs').then((m) => ({ default: m.Logs })));
+const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
+const Branches = lazy(() => import('./pages/Branches').then((m) => ({ default: m.Branches })));
+const Staff = lazy(() => import('./pages/Staff').then((m) => ({ default: m.Staff })));
+const KmTracker = lazy(() => import('./pages/KmTracker').then((m) => ({ default: m.KmTracker })));
+
+const RouteFallback: React.FC = () => (
+  <div className="flex items-center justify-center min-h-[45vh] text-xs font-semibold text-emerald-800 dark:text-emerald-200/80">
+    Loading page...
+  </div>
+);
+
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       networkMode: 'offlineFirst',
       refetchOnWindowFocus: false,
-      staleTime: 30 * 1000, // 30s cache - instant 0ms tab switches!
+      refetchOnReconnect: 'always',
+      refetchOnMount: true,
+      staleTime: CACHE_TTL_MS,
+      refetchInterval: CACHE_TTL_MS,
+      refetchIntervalInBackground: false,
       gcTime: 24 * 60 * 60 * 1000, // Keep persisted routes/data for 24h in memory/IndexedDB
       retry: (failureCount, error) => !isOfflineOrNetworkError(error) && failureCount < 1
     }
@@ -62,6 +79,19 @@ const queryClient = new QueryClient({
 const OfflineBootstrap: React.FC = () => {
   const { user, token, isOnline, isStaff } = useAuth();
   const { selectedBranchId } = useBranch();
+
+  useEffect(() => {
+    if (!user || !token || !isStaff) return;
+    // Defer GPS prompt slightly until <GpsPromptHost /> finishes mounting, then check permission cleanly
+    let cleanupGps: (() => void) | null = null;
+    const timer = window.setTimeout(() => {
+      cleanupGps = initStaffGpsOnLogin();
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      cleanupGps?.();
+    };
+  }, [user, token, isStaff]);
 
   useEffect(() => {
     if (!user || !token || !isStaff) return;
@@ -215,9 +245,21 @@ export const App: React.FC = () => {
         if (active) setCacheHydrated(true);
       });
 
+    let invalidateTimer: number | null = null;
+    const handleGlobalMutation = () => {
+      if (invalidateTimer) window.clearTimeout(invalidateTimer);
+      invalidateTimer = window.setTimeout(() => {
+        invalidateTimer = null;
+        void queryClient.invalidateQueries();
+      }, 150);
+    };
+    window.addEventListener('app:mutation-success', handleGlobalMutation);
+
     return () => {
       active = false;
       unsubscribe();
+      window.removeEventListener('app:mutation-success', handleGlobalMutation);
+      if (invalidateTimer) window.clearTimeout(invalidateTimer);
     };
   }, []);
 
@@ -237,8 +279,10 @@ export const App: React.FC = () => {
             <PwaProvider>
               <SidebarProvider>
                 <OfflineBootstrap />
+                <GpsPromptHost />
                 <BrowserRouter>
-              <Routes>
+                  <Suspense fallback={<RouteFallback />}>
+                    <Routes>
               <Route path="/login" element={<PublicOnlyRoute><Login /></PublicOnlyRoute>} />
 
               <Route
@@ -282,7 +326,8 @@ export const App: React.FC = () => {
                 <Route path="settings" element={<Navigate to="/" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
-            </Routes>
+              </Routes>
+                  </Suspense>
           </BrowserRouter>
               </SidebarProvider>
             </PwaProvider>

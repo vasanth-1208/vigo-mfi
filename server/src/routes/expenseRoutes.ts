@@ -18,6 +18,7 @@ import {
 import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -114,6 +115,17 @@ router.delete('/categories', requirePagePermission('expenses', 'EDIT'), async (r
       { $set: { expenseCategories: remaining, expenseCategoriesInitialized: true } },
       { new: true }
     );
+    await archiveDeletedRecord({
+      tenant: '',
+      branchId: null,
+      sourcePage: 'Expenses',
+      entityType: 'EXPENSE_CATEGORY',
+      originalId: cleanName,
+      recordLabel: cleanName,
+      req,
+      summaryLines: [`Removed expense category "${cleanName}"`],
+      snapshot: { name: cleanName, remainingCategories: remaining }
+    });
     res.json({
       success: true,
       removed: cleanName,
@@ -572,6 +584,23 @@ router.delete('/:id', requirePagePermission('expenses', 'DELETE'), async (req: R
         }
       );
       await invalidateLedgerCache(expense.branchId, expense.expenseDate);
+    });
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: expense.branchId,
+      sourcePage: 'Expenses',
+      entityType: 'EXPENSE',
+      originalId: expense._id,
+      recordLabel: `${expense.category || 'Expense'}${expense.billRef ? ` (${expense.billRef})` : ''}`,
+      req,
+      amount: Math.abs(Number(expense.amount || 0)),
+      reason: expense.description || '',
+      summaryLines: [
+        `Amount: ${formatAuditFieldValue(expense.amount, 'currency')}`,
+        `Mode: ${expense.paymentMethod || 'CASH'} • Date: ${formatAuditFieldValue(expense.expenseDate, 'date')}`,
+        expense.description ? `Description: ${expense.description}` : ''
+      ],
+      snapshot: expense
     });
     res.json({ success: true, message: `Expense of ₹${expense.amount} (${expense.category}) deleted successfully` });
   } catch (error: any) {

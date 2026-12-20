@@ -125,7 +125,7 @@ self.addEventListener('fetch', (event) => {
 
 // Background Sync notification bridge for open PWA tabs
 self.addEventListener('sync', (event) => {
-  if (event.tag === 'athiveera-sync-collections') {
+  if (event.tag === 'vigo-sync-collections') {
     event.waitUntil(
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
         clients.forEach((client) => {

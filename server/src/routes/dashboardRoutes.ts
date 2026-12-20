@@ -31,10 +31,17 @@ router.use(requirePagePermission('dashboard', 'VIEW'));
 
 const DASHBOARD_CACHE_TTL_MS = 5 * 60 * 1000;
 const dashboardMetricsCache = new Map<string, { metrics: any; expiresAt: number }>();
+const dashboardChartsCache = new Map<string, { payload: any; expiresAt: number }>();
+const extraDashboardInvalidators = new Set<(branchId?: any) => void>();
 const dashboardVersionByBranch = new Map<string, number>();
 let globalDashboardVersion = 0;
 const pendingSnapshotInvalidations = new Set<Promise<any>>();
 const dashboardInFlight = new Map<string, Promise<any>>();
+
+/** Register secondary route caches (Pending, Reports) to auto-clear alongside Dashboard invalidation. */
+export function onDashboardCacheInvalidate(listener: (branchId?: any) => void): void {
+  extraDashboardInvalidators.add(listener);
+}
 
 const resolveMinCutoffKey = (fromDate?: Date | string | null): string | undefined => {
   if (!fromDate) return undefined;
@@ -57,6 +64,14 @@ const trackPendingInvalidation = (p: Promise<any>) => {
 
 export function invalidateDashboardCache(branchId?: any, fromDate?: Date | string | null) {
   invalidateCollectionsCache(branchId);
+  dashboardChartsCache.clear();
+  for (const cb of extraDashboardInvalidators) {
+    try {
+      cb(branchId);
+    } catch {
+      // non-fatal cache listener error
+    }
+  }
   const cutoffKey = resolveMinCutoffKey(fromDate);
   const todayKey = getIstDateKey();
 
@@ -1267,6 +1282,14 @@ router.get('/charts', async (req: Request, res: Response) => {
   try {
     const { branchId } = req.query;
     const targetBranchId: any = resolveScopedBranchId(req, branchId, 'dashboard');
+    const forceRefresh = req.headers['x-force-refresh'] === '1';
+    const userScope = req.user?.role === 'MAIN_ADMIN' ? 'ADMIN' : String(req.user?._id || req.user?.id || '');
+    const chartsCacheKey = `${targetBranchId ? String(targetBranchId) : 'ALL'}:${userScope}`;
+    const cachedCharts = !forceRefresh ? dashboardChartsCache.get(chartsCacheKey) : undefined;
+    if (cachedCharts && cachedCharts.expiresAt > Date.now()) {
+      res.json(cachedCharts.payload);
+      return;
+    }
 
     let weekdayDistribution: any[] = [];
     let ageingBuckets: any[] = [];
@@ -1356,7 +1379,7 @@ router.get('/charts', async (req: Request, res: Response) => {
       }
     }
 
-    res.json({
+    const chartsPayload = {
       success: true,
       charts: {
         weekdayDistribution,
@@ -1366,7 +1389,9 @@ router.get('/charts', async (req: Request, res: Response) => {
         priorityFollowups,
         branchComparison
       }
-    });
+    };
+    dashboardChartsCache.set(chartsCacheKey, { payload: chartsPayload, expiresAt: Date.now() + DASHBOARD_CACHE_TTL_MS });
+    res.json(chartsPayload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

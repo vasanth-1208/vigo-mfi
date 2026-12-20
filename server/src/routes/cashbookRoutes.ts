@@ -26,6 +26,7 @@ import { attachBranchRef, mapAcrossBranches, mapAcrossUserBranches, resolveScope
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
 export const isTakeToCoverEntry = (item: any): boolean => {
   const s = `${item?.particulars || ''} ${item?.category || ''} ${item?.details || ''} ${item?.description || ''} ${item?.vNo || ''}`;
@@ -929,7 +930,7 @@ const computeSingleDayTransactions = async (
 };
 
 // In-memory TTL cache + MongoDB persistent snapshot invalidation
-const DAILY_CLOSING_CACHE_TTL_MS = 30 * 1000;
+const DAILY_CLOSING_CACHE_TTL_MS = 5 * 60 * 1000;
 const dailyClosingCache = new Map<string, { value: number; expiresAt: number }>();
 
 const getCachedDailyClosing = (key: string): number | undefined => {
@@ -3621,6 +3622,24 @@ router.delete('/take-to-cover/:id', requirePagePermission('cashbook', 'DELETE'),
       res.status(404).json({ success: false, message: 'Take to Cover entry not found' });
       return;
     }
+
+    await archiveDeletedRecord({
+      tenant: branchId,
+      branchId,
+      sourcePage: 'Cashbook',
+      entityType: 'TAKE_TO_COVER',
+      originalId: deleted._id,
+      recordLabel: `${deleted.customerName} (${deleted.dateKey})`,
+      req,
+      amount: Number(deleted.amount || 0),
+      reason: deleted.remarks || '',
+      summaryLines: [
+        `Group: ${deleted.groupName || ''} • Customer: ${deleted.customerName || ''}`,
+        `Amount: ${formatAuditFieldValue(deleted.amount, 'currency')} • Date: ${formatAuditFieldValue(deleted.date, 'date')}`,
+        deleted.remarks ? `Remarks: ${deleted.remarks}` : ''
+      ],
+      snapshot: deleted
+    });
 
     res.json({ success: true, message: 'Take to Cover entry deleted' });
   } catch (error: any) {

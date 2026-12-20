@@ -28,6 +28,7 @@ import { executeCustomerMerge } from '../services/customerMergeService';
 import ExcelJS from 'exceljs';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 import { formatIstDateTime, formatIstDmy, getIstTodayDateKey } from '../utils/dateUtils';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const customerOverdueSyncMap = new Map<string, number>();
 const CUSTOMER_OD_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
@@ -193,7 +194,8 @@ function formatMonthlySched(grp: any): string {
 }
 
 async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
-  const { search, area, branchId, page = 1, limit = 100, sortBy = 'default', status, staffId, assignedStaffId } = req.query;
+  const { search, area, branchId, page = 1, limit = 50, sortBy = 'default', status, staffId, assignedStaffId, compact } = req.query;
+  const isCompact = !forceAllLimit && (compact === 'true' || compact === '1');
   const targetBranchId = resolveScopedBranchId(req, branchId, 'customers');
   const baseQuery: any = {};
   const statusFilter = status && status !== 'ALL' ? String(status) : '';
@@ -236,8 +238,8 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
   const p = forceAllLimit ? 1 : Math.max(1, parseInt(String(page)) || 1);
   let l = forceAllLimit
     ? 50000
-    : (limit === 'all' || limit === 'ALL' || limit === '0' ? 5000 : (parseInt(String(limit)) || 100));
-  if (l <= 0) l = 100;
+    : (limit === 'all' || limit === 'ALL' || limit === '0' ? 5000 : (parseInt(String(limit)) || 50));
+  if (l <= 0) l = 50;
 
   const sortStr = String(sortBy || 'default');
   let sortObj: any = { customerId: 1 };
@@ -253,6 +255,31 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
   const isConsolidated = !targetBranchId;
 
   const perBranchResults = await mapAcrossUserBranches(req, branchId, 'customers', async (branch) => {
+    if (isCompact) {
+      const compactQuery: any = { ...baseQuery };
+      if (branch._id) compactQuery.branchId = branch._id;
+      const [cTotal, cDocs] = await Promise.all([
+        Customer.countDocuments(compactQuery),
+        Customer.find(compactQuery)
+          .select('_id name customerId phone area address location activeGroupId branchId status spouseName guardianRelation nomineeName nomineePhone nomineeRelationship aadharNumber smartCardNumber voterIdNumber panNumber')
+          .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
+          .sort(sortObj)
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + l : l)
+          .lean()
+      ]);
+      return {
+        total: cTotal,
+        activeCount: 0,
+        closedCount: 0,
+        activeBorrowersCount: 0,
+        closedBorrowersCount: 0,
+        activeLoansCount: 0,
+        closedLoansCount: 0,
+        customers: cDocs.map((c: any) => attachBranchRef(c, branch))
+      };
+    }
+
     const syncKey = String(branch._id || branch.code || 'PP');
     const now = Date.now();
     if (now - (customerOverdueSyncMap.get(syncKey) || 0) >= CUSTOMER_OD_SYNC_COOLDOWN_MS) {
@@ -1182,6 +1209,22 @@ router.delete('/:id', requirePagePermission('customers', 'DELETE'), async (req: 
       });
       return;
     }
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: customer.branchId,
+      sourcePage: 'Customers',
+      entityType: 'CUSTOMER',
+      originalId: customer._id,
+      recordLabel: `${customer.name}${customer.customerId ? ` (${customer.customerId})` : ''}`,
+      req,
+      summaryLines: [
+        customer.phone ? `Phone: ${customer.phone}` : '',
+        customer.area ? `Area: ${customer.area}` : '',
+        customer.aadharNumber ? `Aadhaar: ${customer.aadharNumber}` : ''
+      ],
+      snapshot: customer
+    });
 
     res.json({ success: true, message: `Customer ${customer.name} deleted successfully` });
   } catch (error: any) {

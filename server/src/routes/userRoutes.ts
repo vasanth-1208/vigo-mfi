@@ -23,6 +23,7 @@ import {
   syncAllowedPagesFromBranchPermissions
 } from '../utils/permissions';
 import { resolveScopedBranchId } from '../utils/branchScope';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -481,6 +482,20 @@ router.delete('/:id', requirePagePermission('staff', 'DELETE'), async (req: Requ
 
     await withTenant('PP', () => User.findByIdAndDelete(req.params.id));
     invalidateUserAuthCache(String(req.params.id));
+    await archiveDeletedRecord({
+      tenant: '',
+      branchId: user.branchId || null,
+      sourcePage: 'Staff',
+      entityType: 'USER',
+      originalId: user._id,
+      recordLabel: `${user.name} (@${user.username})`,
+      req,
+      summaryLines: [
+        `Role: ${user.role}`,
+        user.phone ? `Phone: ${user.phone}` : ''
+      ],
+      snapshot: { ...user.toObject(), passwordHash: '[REDACTED]', password: '[REDACTED]' }
+    });
     res.json({ success: true, message: `Staff member ${user.name} deleted successfully` });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

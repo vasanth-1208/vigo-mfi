@@ -255,7 +255,7 @@ export const Loans: React.FC = () => {
   const [hasExplicitSort, setHasExplicitSort] = useState(false);
 
   // Multi-select & Bulk Transfer + Pagination States
-  const [pageSize, setPageSize] = useState<number | 'ALL'>(100);
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
   const [selectionMode, setSelectionMode] = useState<'CUSTOMER' | 'GROUP'>('CUSTOMER');
   const loanPageScope = `${selectedBranchId}|${selectedDayFilter}|${statusFilter}|${staffFilter}|${debouncedSearch}|${dateFilter}|${String(showClosed)}|${String(showSavingsPending)}|${selectionMode}|${String(pageSize)}`;
   const [selectedLoanIds, setSelectedLoanIds] = useScopedState<string[]>(EMPTY_STRING_ARRAY, loanPageScope);
@@ -407,12 +407,12 @@ export const Loans: React.FC = () => {
       limit: isServerPaginated ? pageSize : 'ALL'
     }),
     placeholderData: (previousData) => previousData,
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: customersData } = useQuery({
     queryKey: ['customersList', selectedBranchId],
-    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 10000 }),
+    queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 10000, compact: 'true' }),
     enabled: isApplyModalOpen,
     staleTime: 5 * 60 * 1000
   });
@@ -453,7 +453,7 @@ export const Loans: React.FC = () => {
     queryKey: ['autoUrlCustomerLoans', selectedBranchId, autoUrlCustomer?._id],
     queryFn: () => api.getLoans({ branchId: selectedBranchId, customerId: autoUrlCustomer._id, limit: 100 }),
     enabled: Boolean(autoUrlCustomer?._id),
-    staleTime: 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const managerLoanForm = React.useMemo(() => {

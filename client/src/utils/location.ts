@@ -91,10 +91,40 @@ export function saveLastKnownGps(loc: CapturedLocation): void {
   }
 }
 
+export type GpsDeviceStatus = 'unknown' | 'ready' | 'prompt' | 'denied' | 'off';
+
+let currentGpsStatus: GpsDeviceStatus = 'unknown';
+const gpsStatusListeners = new Set<(status: GpsDeviceStatus) => void>();
+
+export function getGpsStatus(): GpsDeviceStatus {
+  return currentGpsStatus;
+}
+
+export function setGpsStatus(next: GpsDeviceStatus): void {
+  if (currentGpsStatus === next) return;
+  currentGpsStatus = next;
+  gpsStatusListeners.forEach((fn) => {
+    try {
+      fn(next);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+export function subscribeGpsStatus(listener: (status: GpsDeviceStatus) => void): () => void {
+  gpsStatusListeners.add(listener);
+  listener(currentGpsStatus);
+  return () => {
+    gpsStatusListeners.delete(listener);
+  };
+}
+
 export function startBackgroundGpsWatcher(): () => void {
   if (typeof navigator === 'undefined' || !navigator.geolocation) return () => {};
   const watchId = navigator.geolocation.watchPosition(
     (pos) => {
+      setGpsStatus('ready');
       const lat = Number(pos.coords.latitude.toFixed(6));
       const lng = Number(pos.coords.longitude.toFixed(6));
       if (isValidLatLng(lat, lng)) {
@@ -107,8 +137,10 @@ export function startBackgroundGpsWatcher(): () => void {
         });
       }
     },
-    () => {
-      // Background watcher errors are handled explicitly during active collection
+    (err) => {
+      const code = Number(err?.code || 0);
+      if (code === 1) setGpsStatus('denied');
+      else if (code === 2) setGpsStatus('off');
     },
     { enableHighAccuracy: true, maximumAge: 15000, timeout: 10000 }
   );
@@ -158,82 +190,373 @@ export function captureCurrentGps(
   });
 }
 
+export type GpsUiPromptPayload =
+  | {
+      kind: 'login-consent';
+    }
+  | {
+      kind: 'cached-fallback';
+      cached: CapturedLocation;
+      savedWhen: string;
+    }
+  | {
+      kind: 'error';
+      title: string;
+      message: string;
+      code?: number;
+    }
+  | {
+      kind: 'open-maps';
+      customerName: string;
+      location: { lat: number; lng: number };
+      mapsUrl: string;
+    };
+
+let gpsUiPromptHandler: ((req: GpsUiPromptPayload) => Promise<boolean>) | null = null;
+let gpsAcquiringHandler: ((acquiring: boolean) => void) | null = null;
+
+export function setGpsUiPromptHandler(handler: ((req: GpsUiPromptPayload) => Promise<boolean>) | null): void {
+  gpsUiPromptHandler = handler;
+}
+
+export function setGpsAcquiringHandler(handler: ((acquiring: boolean) => void) | null): void {
+  gpsAcquiringHandler = handler;
+}
+
+export async function promptGpsErrorCard(info: {
+  title?: string;
+  message: string;
+  code?: number;
+}): Promise<void> {
+  if (gpsUiPromptHandler) {
+    await gpsUiPromptHandler({
+      kind: 'error',
+      title: info.title || 'GPS / Location Required',
+      message: info.message,
+      code: info.code
+    });
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(info.message);
+  }
+}
+
+export async function promptOpenMapsCard(
+  customerName: string,
+  location: { lat?: number | null; lng?: number | null }
+): Promise<boolean> {
+  const mapsUrl = buildGoogleMapsUrl(location);
+  if (!mapsUrl || !isValidLatLng(location.lat, location.lng)) return false;
+  if (gpsUiPromptHandler) {
+    return gpsUiPromptHandler({
+      kind: 'open-maps',
+      customerName: customerName || 'Customer',
+      location: { lat: Number(location.lat), lng: Number(location.lng) },
+      mapsUrl
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    return window.confirm(`Did you want to open Maps for ${customerName || 'this customer'}?`);
+  }
+  return true;
+}
+
+export function prewarmGpsLocation(): void {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+  try {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsStatus('ready');
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        if (isValidLatLng(lat, lng)) {
+          saveLastKnownGps({
+            lat,
+            lng,
+            accuracy: typeof pos.coords.accuracy === 'number' ? Math.round(pos.coords.accuracy) : undefined,
+            capturedAt: new Date().toISOString(),
+            isCachedFallback: false
+          });
+        }
+      },
+      (err) => {
+        const code = Number(err?.code || 0);
+        if (code === 1) setGpsStatus('denied');
+        else if (code === 2) setGpsStatus('off');
+      },
+      { enableHighAccuracy: false, maximumAge: 20000, timeout: 4000 }
+    );
+  } catch {
+    // Ignore pre-warm errors
+  }
+}
+
+let activeStaffWatcherCleanup: (() => void) | null = null;
+const GPS_LOGIN_DISMISSED_KEY = 'mfi_gps_login_dismissed';
+
+export function ensureStaffGpsWatcher(): void {
+  if (activeStaffWatcherCleanup) return;
+  activeStaffWatcherCleanup = startBackgroundGpsWatcher();
+}
+
+export function stopStaffGpsWatcher(): void {
+  if (!activeStaffWatcherCleanup) return;
+  activeStaffWatcherCleanup();
+  activeStaffWatcherCleanup = null;
+}
+
+export async function requestEnableGps(showErrorCardOnFail = true): Promise<{
+  ok: boolean;
+  status: GpsDeviceStatus;
+  error?: string;
+}> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    const msg = 'Geolocation is not supported by this browser.';
+    setGpsStatus('off');
+    if (showErrorCardOnFail) {
+      await promptGpsErrorCard({ title: 'GPS Unsupported', message: msg, code: 2 });
+    }
+    return { ok: false, status: 'off', error: msg };
+  }
+
+  try {
+    await captureFastGps(6000);
+    setGpsStatus('ready');
+    ensureStaffGpsWatcher();
+    return { ok: true, status: 'ready' };
+  } catch (err: any) {
+    const code = Number(err?.code || 0);
+    if (code === 1) {
+      const msg = 'Location permission is denied in browser. Please allow Location access and retry.';
+      setGpsStatus('denied');
+      if (showErrorCardOnFail) {
+        await promptGpsErrorCard({ title: 'Location Permission Blocked', message: msg, code: 1 });
+      }
+      return { ok: false, status: 'denied', error: msg };
+    }
+    if (code === 2) {
+      const msg = 'Device GPS / Location is turned OFF or unavailable. Please turn ON phone Location and try again.';
+      setGpsStatus('off');
+      if (showErrorCardOnFail) {
+        await promptGpsErrorCard({ title: 'Device Location / GPS is OFF', message: msg, code: 2 });
+      }
+      return { ok: false, status: 'off', error: msg };
+    }
+    // code === 3 means OS permission is granted & Location is ON, just weak indoor signal
+    setGpsStatus('ready');
+    ensureStaffGpsWatcher();
+    const msg = 'GPS enabled, though indoor signal is weak right now. It will lock automatically outdoors.';
+    if (showErrorCardOnFail) {
+      await promptGpsErrorCard({ title: 'Weak Indoor GPS Signal', message: msg, code: 3 });
+    }
+    return { ok: true, status: 'ready', error: msg };
+  }
+}
+
+export function initStaffGpsOnLogin(): () => void {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    setGpsStatus('off');
+    return () => {};
+  }
+
+  let cancelled = false;
+  let permStatusObj: PermissionStatus | null = null;
+  let handlePermChange: (() => void) | null = null;
+
+  const promptConsentIfNotDismissed = async () => {
+    if (cancelled) return;
+    try {
+      if (sessionStorage.getItem(GPS_LOGIN_DISMISSED_KEY) === '1') return;
+    } catch {
+      // Ignore storage errors
+    }
+    if (!gpsUiPromptHandler) return;
+    const accepted = await gpsUiPromptHandler({ kind: 'login-consent' });
+    if (cancelled) return;
+    if (accepted) {
+      await requestEnableGps(true);
+    } else {
+      try {
+        sessionStorage.setItem(GPS_LOGIN_DISMISSED_KEY, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  };
+
+  const evaluateState = (state: PermissionState | 'unsupported') => {
+    if (cancelled) return;
+    if (state === 'granted') {
+      setGpsStatus('ready');
+      prewarmGpsLocation();
+      ensureStaffGpsWatcher();
+      return;
+    }
+    if (state === 'denied') {
+      stopStaffGpsWatcher();
+      setGpsStatus('denied');
+      return;
+    }
+    // 'prompt' or 'unsupported': show optional UI card once per session without forcing native popup
+    setGpsStatus('prompt');
+    void promptConsentIfNotDismissed();
+  };
+
+  if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((perm) => {
+        if (cancelled) return;
+        permStatusObj = perm;
+        handlePermChange = () => evaluateState(perm.state);
+        perm.addEventListener?.('change', handlePermChange);
+        evaluateState(perm.state);
+      })
+      .catch(() => {
+        evaluateState('unsupported');
+      });
+  } else {
+    evaluateState('unsupported');
+  }
+
+  return () => {
+    cancelled = true;
+    if (permStatusObj && handlePermChange) {
+      permStatusObj.removeEventListener?.('change', handlePermChange);
+    }
+    stopStaffGpsWatcher();
+  };
+}
+
+function runParallelRaceGps(timeoutMs: number, primaryMaxAge: number, assistMaxAge: number): Promise<CapturedLocation> {
+  return new Promise<CapturedLocation>((resolve, reject) => {
+    let settled = false;
+    let primaryFinished = false;
+    let assistFinished = false;
+    let bufferedAssistResult: CapturedLocation | null = null;
+    let assistGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastTimeoutErr: any = null;
+
+    const cleanup = () => {
+      if (assistGraceTimer !== null) {
+        clearTimeout(assistGraceTimer);
+        assistGraceTimer = null;
+      }
+    };
+
+    const finishResolve = (captured: CapturedLocation) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(captured);
+    };
+
+    const finishReject = (err: any) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    // High-accuracy GNSS / fused location
+    captureCurrentGps(timeoutMs, { enableHighAccuracy: true, maximumAge: primaryMaxAge })
+      .then(finishResolve)
+      .catch((primaryErr: any) => {
+        primaryFinished = true;
+        const code = Number(primaryErr?.code || 0);
+        if (code !== 3) {
+          finishReject(primaryErr);
+          return;
+        }
+        if (bufferedAssistResult) {
+          finishResolve(bufferedAssistResult);
+          return;
+        }
+        lastTimeoutErr = primaryErr;
+        if (assistFinished) {
+          finishReject(primaryErr);
+        }
+      });
+
+    // Immediate parallel Wi-Fi/Cell A-GPS assist: holds 250ms so outdoor GNSS wins if fast,
+    // otherwise unlocks indoor/urban fix in ~250ms instead of stalling 1.8s+
+    const assistTimeout = Math.min(timeoutMs, 6000);
+    captureCurrentGps(assistTimeout, { enableHighAccuracy: false, maximumAge: assistMaxAge })
+      .then((assistLoc) => {
+        assistFinished = true;
+        if (settled) return;
+        if (primaryFinished) {
+          finishResolve(assistLoc);
+          return;
+        }
+        bufferedAssistResult = assistLoc;
+        assistGraceTimer = setTimeout(() => {
+          if (!settled && bufferedAssistResult) {
+            finishResolve(bufferedAssistResult);
+          }
+        }, 250);
+      })
+      .catch((assistErr: any) => {
+        assistFinished = true;
+        const code = Number(assistErr?.code || 0);
+        if (code === 1 || code === 2) {
+          finishReject(assistErr);
+          return;
+        }
+        if (primaryFinished) {
+          finishReject(lastTimeoutErr || assistErr);
+        }
+      });
+  });
+}
+
+/**
+ * Fast GPS lock for forms & customer location pickers (CustomerLocationModal, Loans, Enquiries):
+ * - Parallel GNSS + A-GPS race (~10ms-250ms when warm or Wi-Fi/cell assisted)
+ */
+export function captureFastGps(timeoutMs = 5500): Promise<CapturedLocation> {
+  return runParallelRaceGps(timeoutMs, 10000, 15000);
+}
+
 /**
  * Strict GPS capture for COLLECTION_STAFF receipts:
  * - Always queries live OS geolocation first so turning OFF Location (code 2) or denying permission (code 1) blocks immediately.
- * - Stage 1 (0-7s): high-accuracy GNSS lock (allows <=5s fresh OS fix from background watchPosition for instant repeat clicks)
- * - Parallel indoor assist (at 1.8s if Stage 1 still pending, 5.2s timeout -> 7.0s ceiling):
- *   fast Wi-Fi/cell A-GPS lock without blocking or exceeding 7s
- * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> prompts user to confirm reusing last permanently saved device GPS fix
+ * - Parallel high-accuracy GNSS (7s ceiling, <=10s warm fix) + instant A-GPS assist (<=15s warm, 250ms GNSS preference window)
+ * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> prompts user via React UI card to reuse last saved device GPS fix
  */
-export async function captureStrictCollectionLocation(): Promise<{ location?: CapturedLocation; error?: string }> {
+export async function captureStrictCollectionLocation(): Promise<{
+  location?: CapturedLocation;
+  error?: string;
+  errorCode?: number;
+}> {
+  let acquiringTimer: ReturnType<typeof setTimeout> | null = null;
+  let acquiringShown = false;
+
+  if (gpsAcquiringHandler) {
+    acquiringTimer = setTimeout(() => {
+      acquiringShown = true;
+      gpsAcquiringHandler?.(true);
+    }, 280);
+  }
+
   try {
-    const loc = await new Promise<CapturedLocation>((resolve, reject) => {
-      let settled = false;
-      let primaryFinished = false;
-      let assistStarted = false;
-      let assistFinished = true;
-      let lastTimeoutErr: any = null;
-
-      const finishResolve = (captured: CapturedLocation) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(assistTimer);
-        resolve(captured);
-      };
-
-      const finishReject = (err: any) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(assistTimer);
-        reject(err);
-      };
-
-      const assistTimer = setTimeout(() => {
-        if (settled) return;
-        assistStarted = true;
-        assistFinished = false;
-        captureCurrentGps(5200, { enableHighAccuracy: false, maximumAge: 10000 })
-          .then(finishResolve)
-          .catch((assistErr: any) => {
-            assistFinished = true;
-            const code = Number(assistErr?.code || 0);
-            if (code === 1 || code === 2) {
-              finishReject(assistErr);
-              return;
-            }
-            if (primaryFinished) {
-              finishReject(lastTimeoutErr || assistErr);
-            }
-          });
-      }, 1800);
-
-      captureCurrentGps(7000, { enableHighAccuracy: true, maximumAge: 5000 })
-        .then(finishResolve)
-        .catch((primaryErr: any) => {
-          primaryFinished = true;
-          const code = Number(primaryErr?.code || 0);
-          if (code !== 3) {
-            finishReject(primaryErr);
-            return;
-          }
-          lastTimeoutErr = primaryErr;
-          if (!assistStarted || assistFinished) {
-            finishReject(primaryErr);
-          }
-        });
-    });
-
+    const loc = await runParallelRaceGps(7000, 10000, 15000);
+    setGpsStatus('ready');
     return { location: loc };
   } catch (err: any) {
     const code = Number(err?.code || 0);
     if (code === 1) {
+      setGpsStatus('denied');
       return {
+        errorCode: 1,
         error: 'Location permission is denied in browser. Please allow Location access and retry.'
       };
     }
     if (code === 2) {
+      setGpsStatus('off');
       return {
+        errorCode: 2,
         error: 'Device GPS / Location is turned OFF or unavailable. Please turn ON Location and try again.'
       };
     }
@@ -241,6 +564,7 @@ export async function captureStrictCollectionLocation(): Promise<{ location?: Ca
       const cached = getLastKnownGps();
       if (!cached) {
         return {
+          errorCode: 3,
           error: 'Weak GPS signal and no previous location is saved on this device yet. Please step outside / retry.'
         };
       }
@@ -250,11 +574,27 @@ export async function captureStrictCollectionLocation(): Promise<{ location?: Ca
         hour: '2-digit',
         minute: '2-digit'
       });
-      const ok = window.confirm(
-        `Weak GPS signal right now (location lock timed out).\n\nLast saved device location:\n${cached.lat.toFixed(6)}, ${cached.lng.toFixed(6)} (captured ${savedWhen})\n\nUpdate receipt with this last saved location?`
-      );
+
+      if (acquiringTimer) {
+        clearTimeout(acquiringTimer);
+        acquiringTimer = null;
+      }
+      if (acquiringShown) {
+        acquiringShown = false;
+        gpsAcquiringHandler?.(false);
+      }
+
+      const ok = gpsUiPromptHandler
+        ? await gpsUiPromptHandler({ kind: 'cached-fallback', cached, savedWhen })
+        : window.confirm(
+            `Weak GPS signal right now (location lock timed out).\n\nLast saved device location:\n${cached.lat.toFixed(6)}, ${cached.lng.toFixed(6)} (captured ${savedWhen})\n\nUpdate receipt with this last saved location?`
+          );
+
       if (!ok) {
-        return { error: 'Cancelled: waiting for stronger GPS signal before marking paid.' };
+        return {
+          errorCode: 3,
+          error: 'Cancelled: waiting for stronger GPS signal before marking paid.'
+        };
       }
       return {
         location: {
@@ -264,7 +604,15 @@ export async function captureStrictCollectionLocation(): Promise<{ location?: Ca
       };
     }
     return {
+      errorCode: code || undefined,
       error: err?.message || 'Unable to capture GPS location. Please enable Location and retry.'
     };
+  } finally {
+    if (acquiringTimer) {
+      clearTimeout(acquiringTimer);
+    }
+    if (acquiringShown) {
+      gpsAcquiringHandler?.(false);
+    }
   }
 }

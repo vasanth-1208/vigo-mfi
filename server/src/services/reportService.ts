@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import mongoose from 'mongoose';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
@@ -17,7 +18,13 @@ import { getFullDailyLedger, isTakeToCoverEntry, onLedgerCacheInvalidate } from 
 import { getPendingOverdueRegister } from './pendingService';
 import { doesMonthlyScheduleMatchDate, formatIstDateTime, formatIstDmy, formatIstTime, getIstTodayDateKey, getUtcDayBounds, getUtcMonthBounds } from '../utils/dateUtils';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
-import { DISBURSED_LOAN_STATUSES as CANONICAL_DISBURSED_STATUSES, isActivePortfolioStatus, isOverdueLoanStatus } from '../utils/loanStatus';
+import {
+  ACTIVE_PORTFOLIO_STATUSES,
+  DISBURSED_LOAN_STATUSES as CANONICAL_DISBURSED_STATUSES,
+  OVERDUE_STATUSES,
+  isActivePortfolioStatus,
+  isOverdueLoanStatus
+} from '../utils/loanStatus';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const DISBURSED_LOAN_STATUSES = [...CANONICAL_DISBURSED_STATUSES];
@@ -4228,13 +4235,46 @@ export class ReportService {
 
     for (const b of branches) {
       await withTenant(String(b._id), async () => {
-        const [loans, payments, rawExpenses, groups, ledger] = await Promise.all([
-          Loan.find({ branchId: b._id, status: { $in: [...DISBURSED_LOAN_STATUSES] } })
-            .select('_id status principal totalPaid outstandingTotal docCharges')
-            .lean(),
-          Payment.find({ branchId: b._id, isReversed: false })
-            .select('amount paymentMethod')
-            .lean(),
+        const branchObjId = b._id instanceof mongoose.Types.ObjectId ? b._id : new mongoose.Types.ObjectId(String(b._id));
+        const activeStatusList = [...ACTIVE_PORTFOLIO_STATUSES];
+        const overdueStatusList = [...OVERDUE_STATUSES];
+
+        const [loanAggRows, paymentAggRows, rawExpenses, groups, ledger] = await Promise.all([
+          Loan.aggregate([
+            { $match: { branchId: branchObjId, status: { $in: [...DISBURSED_LOAN_STATUSES] } } },
+            {
+              $group: {
+                _id: null,
+                disbursed: { $sum: { $ifNull: ['$principal', 0] } },
+                docChargesTotal: { $sum: { $ifNull: ['$docCharges', 0] } },
+                loanCollected: { $sum: { $ifNull: ['$totalPaid', 0] } },
+                borrowersCount: {
+                  $sum: { $cond: [{ $in: ['$status', activeStatusList] }, 1, 0] }
+                },
+                outstanding: {
+                  $sum: { $cond: [{ $in: ['$status', activeStatusList] }, { $ifNull: ['$outstandingTotal', 0] }, 0] }
+                },
+                overdueAmt: {
+                  $sum: { $cond: [{ $in: ['$status', overdueStatusList] }, { $ifNull: ['$outstandingTotal', 0] }, 0] }
+                }
+              }
+            }
+          ]),
+          Payment.aggregate([
+            {
+              $match: {
+                branchId: branchObjId,
+                isReversed: false,
+                paymentMethod: { $nin: ['DISCOUNT', 'discount'] }
+              }
+            },
+            {
+              $group: {
+                _id: null,
+                payCollected: { $sum: { $ifNull: ['$amount', 0] } }
+              }
+            }
+          ]),
           Expense.find({ branchId: b._id, status: 'APPROVED' })
             .select('amount category description')
             .lean(),
@@ -4242,18 +4282,17 @@ export class ReportService {
           getFullDailyLedger(b._id, todayDateKey, true, b.code).catch(() => null)
         ]);
         const expenses = rawExpenses.filter((e: any) => !isTakeToCoverEntry(e));
+        const lAgg = loanAggRows[0] || {};
+        const pAgg = paymentAggRows[0] || {};
 
-        const activeLoans = loans.filter((l: any) => isActivePortfolioStatus(l.status));
-        const disbursed = loans.reduce((sum: number, l: any) => sum + (l.principal || 0), 0);
-        const docChargesTotal = loans.reduce((sum: number, l: any) => sum + (l.docCharges || 0), 0);
-        const payCollected = payments
-          .filter((p: any) => String(p.paymentMethod || '').toUpperCase() !== 'DISCOUNT')
-          .reduce((sum: number, p: any) => sum + (p.amount || 0), 0);
-        const loanCollected = loans.reduce((sum: number, l: any) => sum + (l.totalPaid || 0), 0);
+        const disbursed = Number(lAgg.disbursed || 0);
+        const docChargesTotal = Number(lAgg.docChargesTotal || 0);
+        const payCollected = Number(pAgg.payCollected || 0);
+        const loanCollected = Number(lAgg.loanCollected || 0);
         const collected = payCollected > 0 ? Math.max(payCollected, loanCollected) : loanCollected;
-        const outstanding = activeLoans.reduce((sum: number, l: any) => sum + (l.outstandingTotal || 0), 0);
-        const overdueLoans = activeLoans.filter((l: any) => isOverdueLoanStatus(l.status));
-        const overdueAmt = overdueLoans.reduce((sum: number, l: any) => sum + (l.outstandingTotal || 0), 0);
+        const borrowersCount = Number(lAgg.borrowersCount || 0);
+        const outstanding = Number(lAgg.outstanding || 0);
+        const overdueAmt = Number(lAgg.overdueAmt || 0);
         const totalExp = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
         const liveCashBalance = ledger ? (ledger.closingBalance || 0) : (b.cashBalance || 0);
         const caTotal = Array.isArray((b as any).currentAccounts)
@@ -4271,7 +4310,7 @@ export class ReportService {
           bankBalance: totalBankBalance,
           docChargesTotal,
           groupsCount: groups,
-          borrowersCount: activeLoans.length,
+          borrowersCount,
           disbursedAmount: disbursed,
           collectedAmount: collected,
           outstandingAmount: outstanding,

@@ -11,6 +11,7 @@ import { assertBranchActionPermission } from '../middleware/roles';
 import { PageKey } from '../utils/permissions';
 import { findTenantForId } from '../utils/branchScope';
 import { invalidateDashboardCache } from '../routes/dashboardRoutes';
+import { recordDbAuditLog } from '../utils/auditLogger';
 
 export const CUSTOMER_MERGE_FIELDS = [
   'phone',
@@ -169,6 +170,31 @@ export async function executeCustomerMerge(
     });
 
     await invalidateDashboardCache(target.branchId);
+
+    if (permPageKey === 'master-data') {
+      await recordDbAuditLog({
+        branchId: target.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_CUSTOMERS_MERGED',
+        entityType: 'CUSTOMER',
+        recordId: target._id,
+        entityLabel: `${source.customerId || source.name} → ${target.customerId || target.name}`,
+        req,
+        customerId: target._id,
+        customerName: target.name,
+        customerCode: target.customerId || '',
+        customerPhone: target.phone || '',
+        fieldChanges: [
+          {
+            field: 'sourceCustomer',
+            label: 'Merged Customer',
+            from: `${source.name} (${source.customerId || 'ID'})`,
+            to: `Merged into ${target.name} (${target.customerId || 'ID'})`
+          }
+        ],
+        changesSummary: `Merged duplicate customer ${source.name} (${source.customerId}) into ${target.name} (${target.customerId})`
+      });
+    }
 
     res.json({
       success: true,

@@ -19,6 +19,7 @@ import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../util
 import { validatePhone10 } from '../utils/phoneValidation';
 import { getIstTodayDateKey, isLastInstallmentCrossed, isOverdueLoanStatus } from '../utils/loanStatus';
 import { invalidateDashboardCache } from './dashboardRoutes';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
 
@@ -608,6 +609,22 @@ router.delete('/:id', requirePagePermission('groups', 'DELETE'), async (req: Req
       });
       return;
     }
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: group.branchId,
+      sourcePage: 'Groups',
+      entityType: 'GROUP',
+      originalId: group._id,
+      recordLabel: `#${group.groupCode || ''} ${group.name}`.trim(),
+      req,
+      summaryLines: [
+        group.collectionDay ? `Route Day: ${group.collectionDay}` : '',
+        group.area ? `Area: ${group.area}` : '',
+        group.staffName ? `Staff: ${group.staffName}` : ''
+      ],
+      snapshot: group
+    });
 
     res.json({ success: true, message: `Group ${group.name} deleted successfully` });
   } catch (error: any) {

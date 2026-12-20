@@ -17,6 +17,7 @@ import {
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
 import { withTenant } from '../config/tenantContext';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
 router.use(authenticate);
@@ -596,6 +597,22 @@ router.post('/:id/review-delete', async (req: Request, res: Response) => {
 
     if (action === 'APPROVE') {
       await withTenant(located.tenant, () => KmLog.findByIdAndDelete(doc._id));
+      await archiveDeletedRecord({
+        tenant: located.tenant,
+        branchId: doc.branchId,
+        sourcePage: 'KM Tracker',
+        entityType: 'KM_LOG',
+        originalId: doc._id,
+        recordLabel: `${doc.staffName || 'Staff'} Trip #${doc.tripNumber || 1} (${doc.totalKm || 0} km)`,
+        req,
+        reason: doc.deletionReason || '',
+        summaryLines: [
+          `Date: ${doc.dateKey || ''}`,
+          `KM: ${doc.totalKm || 0} km`,
+          doc.deletionReason ? `Reason: ${doc.deletionReason}` : ''
+        ],
+        snapshot: doc
+      });
       res.json({ success: true, deleted: true, message: 'KM deletion request approved and trip removed' });
       return;
     }
@@ -637,6 +654,20 @@ router.delete('/:id', async (req: Request, res: Response) => {
     }
 
     await withTenant(located.tenant, () => KmLog.findByIdAndDelete(doc._id));
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: doc.branchId,
+      sourcePage: 'KM Tracker',
+      entityType: 'KM_LOG',
+      originalId: doc._id,
+      recordLabel: `${doc.staffName || 'Staff'} Trip #${doc.tripNumber || 1} (${doc.totalKm || 0} km)`,
+      req,
+      summaryLines: [
+        `Date: ${doc.dateKey || ''}`,
+        `KM: ${doc.totalKm || 0} km`
+      ],
+      snapshot: doc
+    });
     res.json({ success: true, message: 'KM trip entry deleted' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

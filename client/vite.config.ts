@@ -11,7 +11,7 @@ import crypto from 'crypto';
  */
 function pwaPrecacheManifestPlugin(): Plugin {
   return {
-    name: 'athiveera-pwa-precache',
+    name: 'vigo-pwa-precache',
     apply: 'build',
     closeBundle() {
       const distDir = path.resolve(import.meta.dirname, 'dist');
@@ -41,7 +41,7 @@ function pwaPrecacheManifestPlugin(): Plugin {
         .slice(0, 10);
 
       let swCode = fs.readFileSync(swPath, 'utf-8');
-      swCode = swCode.replace('__CACHE_VERSION__', `athiveera-mfi-${hash}`);
+      swCode = swCode.replace('__CACHE_VERSION__', `vigo-mfi-${hash}`);
       swCode = swCode.replace('["__PRECACHE_ASSETS__"]', JSON.stringify(uniqueAssets, null, 2));
       fs.writeFileSync(swPath, swCode, 'utf-8');
     }

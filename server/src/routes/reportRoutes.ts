@@ -12,6 +12,7 @@ import { getPendingOverdueRegister } from '../services/pendingService';
 import { getCachedActiveBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getFullDailyLedger, isTakeToCoverEntry } from './cashbookRoutes';
+import { onDashboardCacheInvalidate } from './dashboardRoutes';
 import { DISBURSED_LOAN_STATUSES, isActivePortfolioStatus, isOverdueLoanStatus } from '../utils/loanStatus';
 
 const router = Router();
@@ -19,6 +20,31 @@ const router = Router();
 router.use(authenticate);
 router.use(enforceBranchScope);
 router.use(requirePagePermission('reports', 'VIEW'));
+
+const REPORTS_CACHE_TTL_MS = 5 * 60 * 1000;
+const reportsJsonCache = new Map<string, { payload: any; expiresAt: number }>();
+
+onDashboardCacheInvalidate(() => {
+  reportsJsonCache.clear();
+});
+
+async function getOrCacheReportJson(req: Request, keyParts: string, compute: () => Promise<any>) {
+  const forceRefresh = req.headers['x-force-refresh'] === '1';
+  const userScope = req.user?.role === 'MAIN_ADMIN' ? 'ADMIN' : String(req.user?._id || req.user?.id || '');
+  const fullKey = `${req.path}:${userScope}:${keyParts}`;
+  if (!forceRefresh) {
+    const hit = reportsJsonCache.get(fullKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.payload;
+    }
+  }
+  const payload = await compute();
+  if (reportsJsonCache.size >= 100) {
+    reportsJsonCache.clear();
+  }
+  reportsJsonCache.set(fullKey, { payload, expiresAt: Date.now() + REPORTS_CACHE_TTL_MS });
+  return payload;
+}
 
 const resolveBranchId = (req: Request, branchIdQuery?: any) => {
   return resolveScopedBranchId(req, branchIdQuery, 'reports');
@@ -63,8 +89,15 @@ router.get('/daily', async (req: Request, res: Response) => {
       res.status(400).json({ success: false, message: 'Invalid date query parameter format' });
       return;
     }
-    const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status, mode });
-    res.json({ success: true, ...result });
+    const payload = await getOrCacheReportJson(
+      req,
+      `${branchId || 'ALL'}:${allowedBranchIds?.join(',') || ''}:${JSON.stringify(req.query)}`,
+      async () => {
+        const result = await ReportService.compileDailyData({ branchId, allowedBranchIds, startDate, endDate, date, staffId, status, mode });
+        return { success: true, ...result };
+      }
+    );
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -107,14 +140,21 @@ router.get('/weekly', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
-    const data = await ReportService.compileWeeklyData({
-      branchId,
-      allowedBranchIds,
-      staffId: req.query.staffId as string,
-      status: req.query.status as string,
-      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
-    });
-    res.json({ success: true, ...data });
+    const payload = await getOrCacheReportJson(
+      req,
+      `${branchId || 'ALL'}:${allowedBranchIds?.join(',') || ''}:${JSON.stringify(req.query)}`,
+      async () => {
+        const data = await ReportService.compileWeeklyData({
+          branchId,
+          allowedBranchIds,
+          staffId: req.query.staffId as string,
+          status: req.query.status as string,
+          mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
+        });
+        return { success: true, ...data };
+      }
+    );
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -148,16 +188,23 @@ router.get('/monthly', async (req: Request, res: Response) => {
     const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const year = parseInt(req.query.year as string, 10) || undefined;
     const month = parseInt(req.query.month as string, 10) || undefined;
-    const data = await ReportService.compileMonthlyData({
-      branchId,
-      allowedBranchIds,
-      year,
-      month,
-      staffId: req.query.staffId as string,
-      status: req.query.status as string,
-      mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
-    });
-    res.json({ success: true, ...data });
+    const payload = await getOrCacheReportJson(
+      req,
+      `${branchId || 'ALL'}:${allowedBranchIds?.join(',') || ''}:${year || ''}:${month || ''}:${JSON.stringify(req.query)}`,
+      async () => {
+        const data = await ReportService.compileMonthlyData({
+          branchId,
+          allowedBranchIds,
+          year,
+          month,
+          staffId: req.query.staffId as string,
+          status: req.query.status as string,
+          mode: req.query.mode as 'LIVE' | 'OVERDUE' | 'ALL'
+        });
+        return { success: true, ...data };
+      }
+    );
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -195,6 +242,7 @@ router.get('/monthly/export', async (req: Request, res: Response) => {
 router.get('/pending-emi', async (req: Request, res: Response) => {
   try {
     const branchId = resolveBranchId(req, req.query.branchId);
+    const allowedBranchIds = !branchId ? await getAllowedReportBranchIds(req) : undefined;
     const collectionDay = req.query.collectionDay as string;
     const search = req.query.search as string;
     const startDate = req.query.startDate as string;
@@ -202,92 +250,99 @@ router.get('/pending-emi', async (req: Request, res: Response) => {
     const staffId = req.query.staffId as string;
     const status = req.query.status as string;
 
-    const filterOpts = {
-      branchId,
-      weekday: collectionDay !== 'ALL' ? collectionDay : undefined,
-      search,
-      staffId: staffId && staffId !== 'ALL' ? staffId : undefined,
-      status: status && status !== 'ALL' ? status : undefined,
-      startDate,
-      endDate
-    };
-    const result = branchId
-      ? await withTenant(String(branchId), () => getPendingOverdueRegister(filterOpts))
-      : await (async () => {
-          const allowedBranchIds = await getAllowedReportBranchIds(req);
-          if (allowedBranchIds.length === 0) {
-            return {
-              followUps: [],
-              summary: {
-                totalActualPending: 0,
-                totalBalancePending: 0,
-                totalCustomerKnown: 0,
-                totalSavings: 0,
-                totalOverdueCount: 0,
-                totalLiveOdCount: 0,
-                totalClosedOdCount: 0,
-                totalBadDebtsCount: 0,
-                totalBadDebtsAmount: 0
+    const payload = await getOrCacheReportJson(
+      req,
+      `${branchId || 'ALL'}:${allowedBranchIds?.join(',') || ''}:${JSON.stringify(req.query)}`,
+      async () => {
+        const filterOpts = {
+          branchId,
+          weekday: collectionDay !== 'ALL' ? collectionDay : undefined,
+          search,
+          staffId: staffId && staffId !== 'ALL' ? staffId : undefined,
+          status: status && status !== 'ALL' ? status : undefined,
+          startDate,
+          endDate
+        };
+        const result = branchId
+          ? await withTenant(String(branchId), () => getPendingOverdueRegister(filterOpts))
+          : await (async () => {
+              if (!allowedBranchIds || allowedBranchIds.length === 0) {
+                return {
+                  followUps: [],
+                  summary: {
+                    totalActualPending: 0,
+                    totalBalancePending: 0,
+                    totalCustomerKnown: 0,
+                    totalSavings: 0,
+                    totalOverdueCount: 0,
+                    totalLiveOdCount: 0,
+                    totalClosedOdCount: 0,
+                    totalBadDebtsCount: 0,
+                    totalBadDebtsAmount: 0
+                  }
+                };
               }
-            };
-          }
-          const branchResults = await Promise.all(
-            allowedBranchIds.map(bId => withTenant(bId, () => getPendingOverdueRegister({ ...filterOpts, branchId: bId })))
-          );
-          return {
-            followUps: branchResults.flatMap(r => r.followUps),
-            summary: {
-              totalActualPending: branchResults.reduce((s, r) => s + (r.summary.totalActualPending || 0), 0),
-              totalBalancePending: branchResults.reduce((s, r) => s + (r.summary.totalBalancePending || 0), 0),
-              totalCustomerKnown: branchResults.reduce((s, r) => s + (r.summary.totalCustomerKnown || 0), 0),
-              totalSavings: branchResults.reduce((s, r) => s + (r.summary.totalSavings || 0), 0),
-              totalOverdueCount: branchResults.reduce((s, r) => s + (r.summary.totalOverdueCount || 0), 0),
-              totalLiveOdCount: branchResults.reduce((s, r) => s + (r.summary.totalLiveOdCount || 0), 0),
-              totalClosedOdCount: branchResults.reduce((s, r) => s + (r.summary.totalClosedOdCount || 0), 0),
-              totalBadDebtsCount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsCount || 0), 0),
-              totalBadDebtsAmount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsAmount || 0), 0)
-            }
-          };
-        })();
+              const branchResults = await Promise.all(
+                allowedBranchIds.map(bId => withTenant(bId, () => getPendingOverdueRegister({ ...filterOpts, branchId: bId })))
+              );
+              return {
+                followUps: branchResults.flatMap(r => r.followUps),
+                summary: {
+                  totalActualPending: branchResults.reduce((s, r) => s + (r.summary.totalActualPending || 0), 0),
+                  totalBalancePending: branchResults.reduce((s, r) => s + (r.summary.totalBalancePending || 0), 0),
+                  totalCustomerKnown: branchResults.reduce((s, r) => s + (r.summary.totalCustomerKnown || 0), 0),
+                  totalSavings: branchResults.reduce((s, r) => s + (r.summary.totalSavings || 0), 0),
+                  totalOverdueCount: branchResults.reduce((s, r) => s + (r.summary.totalOverdueCount || 0), 0),
+                  totalLiveOdCount: branchResults.reduce((s, r) => s + (r.summary.totalLiveOdCount || 0), 0),
+                  totalClosedOdCount: branchResults.reduce((s, r) => s + (r.summary.totalClosedOdCount || 0), 0),
+                  totalBadDebtsCount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsCount || 0), 0),
+                  totalBadDebtsAmount: branchResults.reduce((s, r) => s + (r.summary.totalBadDebtsAmount || 0), 0)
+                }
+              };
+            })();
 
-    const pendingList = result.followUps.map(f => ({
-      id: f.id || f._id,
-      loanNumber: f.loanNumber,
-      customerName: f.customerName,
-      groupName: f.groupName,
-      collectionDay: f.collectionDay,
-      repaymentFrequency: f.repaymentFrequency || (f.collectionDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
-      phone: f.customerPhone,
-      nomineePhone: f.nomineePhone || '-',
-      overdueWeeks: f.overdueWeeks,
-      actualPending: f.actualPending,
-      customerKnown: f.customerKnown || f.actualPending,
-      collector: f.staffName || 'Staff',
-      remarks: f.remarks || 'Pending field follow-up',
-      status: f.status
-    }));
+        const pendingList = result.followUps.map(f => ({
+          id: f.id || f._id,
+          loanNumber: f.loanNumber,
+          customerName: f.customerName,
+          groupName: f.groupName,
+          collectionDay: f.collectionDay,
+          repaymentFrequency: f.repaymentFrequency || (f.collectionDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
+          phone: f.customerPhone,
+          nomineePhone: f.nomineePhone || '-',
+          overdueWeeks: f.overdueWeeks,
+          actualPending: f.actualPending,
+          customerKnown: f.customerKnown || f.actualPending,
+          collector: f.staffName || 'Staff',
+          remarks: f.remarks || 'Pending field follow-up',
+          status: f.status
+        }));
 
-    const totalOverdueAmount = result.summary.totalActualPending;
-    const highRiskCount = result.followUps.filter(p => typeof p.overdueWeeks === 'number' && p.overdueWeeks >= 3).length;
+        const totalOverdueAmount = result.summary.totalActualPending;
+        const highRiskCount = result.followUps.filter(p => typeof p.overdueWeeks === 'number' && p.overdueWeeks >= 3).length;
 
-    res.json({
-      success: true,
-      summary: {
-        totalBorrowers: pendingList.length,
-        totalOverdueAmount,
-        totalActualPending: result.summary.totalActualPending,
-        totalBalancePending: result.summary.totalBalancePending,
-        totalCustomerKnown: result.summary.totalCustomerKnown || 0,
-        totalSavings: result.summary.totalSavings,
-        totalOverdueCount: result.summary.totalOverdueCount || 0,
-        totalLiveOdCount: result.summary.totalLiveOdCount || 0,
-        totalClosedOdCount: result.summary.totalClosedOdCount || 0,
-        totalBadDebtsCount: result.summary.totalBadDebtsCount || 0,
-        totalBadDebtsAmount: result.summary.totalBadDebtsAmount || 0,
-        highRiskCount
-      },
-      pendingList
-    });
+        return {
+          success: true,
+          summary: {
+            totalBorrowers: pendingList.length,
+            totalOverdueAmount,
+            totalActualPending: result.summary.totalActualPending,
+            totalBalancePending: result.summary.totalBalancePending,
+            totalCustomerKnown: result.summary.totalCustomerKnown || 0,
+            totalSavings: result.summary.totalSavings,
+            totalOverdueCount: result.summary.totalOverdueCount || 0,
+            totalLiveOdCount: result.summary.totalLiveOdCount || 0,
+            totalClosedOdCount: result.summary.totalClosedOdCount || 0,
+            totalBadDebtsCount: result.summary.totalBadDebtsCount || 0,
+            totalBadDebtsAmount: result.summary.totalBadDebtsAmount || 0,
+            highRiskCount
+          },
+          pendingList
+        };
+      }
+    );
+
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -334,32 +389,40 @@ router.get('/profit-loss', async (req: Request, res: Response) => {
     const staffId = req.query.staffId as string;
     const status = req.query.status as string;
 
-    const data = await ReportService.compileProfitLossData({
-      branchId,
-      allowedBranchIds,
-      startDate,
-      endDate,
-      staffId,
-      status,
-      forceRefresh: req.headers['x-force-refresh'] === '1'
-    });
+    const payload = await getOrCacheReportJson(
+      req,
+      `${branchId || 'ALL'}:${allowedBranchIds?.join(',') || ''}:${startDate || ''}:${endDate || ''}:${staffId || ''}:${status || ''}`,
+      async () => {
+        const data = await ReportService.compileProfitLossData({
+          branchId,
+          allowedBranchIds,
+          startDate,
+          endDate,
+          staffId,
+          status,
+          forceRefresh: req.headers['x-force-refresh'] === '1'
+        });
 
-    res.json({
-      success: true,
-      branchName: data.branchName,
-      periodLabel: data.periodLabel,
-      maxWeeks: data.maxWeeks,
-      weekMode: (data as any).weekMode,
-      weekRanges: (data as any).weekRanges,
-      revenue: data.summary.revenue,
-      expenses: data.summary.expenses,
-      netProfit: data.summary.netProfit,
-      profitMargin: data.summary.profitMargin,
-      summary: data.summary,
-      totals: data.totals,
-      pnlRows: data.pnlRows,
-      expenseRows: data.expenseRows
-    });
+        return {
+          success: true,
+          branchName: data.branchName,
+          periodLabel: data.periodLabel,
+          maxWeeks: data.maxWeeks,
+          weekMode: (data as any).weekMode,
+          weekRanges: (data as any).weekRanges,
+          revenue: data.summary.revenue,
+          expenses: data.summary.expenses,
+          netProfit: data.summary.netProfit,
+          profitMargin: data.summary.profitMargin,
+          summary: data.summary,
+          totals: data.totals,
+          pnlRows: data.pnlRows,
+          expenseRows: data.expenseRows
+        };
+      }
+    );
+
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -438,13 +501,20 @@ router.get('/expenses/export', async (req: Request, res: Response) => {
 router.get('/branch-wise', async (req: Request, res: Response) => {
   try {
     const allowedBranchIds = await getAllowedReportBranchIds(req);
-    const { branches: branchStats, consolidated } = await ReportService.getBranchWiseSummaryData(allowedBranchIds);
+    const payload = await getOrCacheReportJson(
+      req,
+      `${allowedBranchIds.join(',')}`,
+      async () => {
+        const { branches: branchStats, consolidated } = await ReportService.getBranchWiseSummaryData(allowedBranchIds);
+        return {
+          success: true,
+          branches: branchStats,
+          consolidated
+        };
+      }
+    );
 
-    res.json({
-      success: true,
-      branches: branchStats,
-      consolidated
-    });
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

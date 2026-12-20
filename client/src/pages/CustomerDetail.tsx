@@ -66,8 +66,7 @@ export const CustomerDetail: React.FC = () => {
     queryKey: ['customer', id],
     queryFn: () => api.getCustomer(id!),
     enabled: !!id,
-    refetchOnMount: 'always',
-    staleTime: 0
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: loanTiersData } = useQuery({
@@ -164,8 +163,7 @@ export const CustomerDetail: React.FC = () => {
     queryKey: ['loanDetails', effectiveLoanId],
     queryFn: () => api.getLoan(effectiveLoanId!),
     enabled: !!effectiveLoanId,
-    refetchOnMount: 'always',
-    staleTime: 0
+    staleTime: 5 * 60 * 1000
   });
 
   const isViewingDefaultActive = !effectiveLoanId || effectiveLoanId === activeLoan?._id;

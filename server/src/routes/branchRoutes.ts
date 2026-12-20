@@ -11,6 +11,7 @@ import { invalidateDashboardCache } from './dashboardRoutes';
 import { invalidateBranchScopeCache } from '../utils/branchScope';
 import { validatePhone10 } from '../utils/phoneValidation';
 import { registerSecondaryBranchId, withTenant } from '../config/tenantContext';
+import { archiveDeletedRecord } from '../utils/auditLogger';
 import { ENV } from '../config/env';
 
 const router = Router();
@@ -304,6 +305,22 @@ router.delete('/:id', requirePagePermission('branches', 'DELETE'), async (req: R
       });
       return;
     }
+
+    await archiveDeletedRecord({
+      tenant: '',
+      branchId: branch._id,
+      sourcePage: 'Branches',
+      entityType: 'BRANCH',
+      originalId: branch._id,
+      recordLabel: `${branch.name} (${branch.code})`,
+      req,
+      summaryLines: [
+        `Code: ${branch.code}`,
+        branch.address ? `Address: ${branch.address}` : '',
+        branch.phone ? `Phone: ${branch.phone}` : ''
+      ],
+      snapshot: branch
+    });
 
     await Branch.findByIdAndDelete(req.params.id);
     invalidateDashboardCache();

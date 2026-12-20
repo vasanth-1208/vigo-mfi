@@ -37,6 +37,7 @@ import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedB
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { buildLoanNumberSearchRegex, formatShortLoanNumber } from '../utils/loanNumberSearch';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 import {
   ACTIVE_PORTFOLIO_STATUSES,
   OVERDUE_STATUSES,
@@ -1331,6 +1332,23 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
 
       await invalidateLedgerCache(loan.branchId, minAffectedDate);
       invalidateDashboardCache(loan.branchId);
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: loan.branchId,
+      sourcePage: 'Loans',
+      entityType: 'LOAN',
+      originalId: loan._id,
+      recordLabel: `${formatShortLoanNumber(loan.loanNumber)} — ${loan.customerName || ''}`.trim(),
+      req,
+      amount: Number(loan.principal || 0),
+      summaryLines: [
+        `Loan #: ${formatShortLoanNumber(loan.loanNumber)}`,
+        `Principal: ${formatAuditFieldValue(loan.principal, 'currency')} • Paid: ${formatAuditFieldValue(loan.totalPaid, 'currency')}`,
+        `Customer: ${loan.customerName || ''}${loan.customerPhone ? ` (${loan.customerPhone})` : ''}`
+      ],
+      snapshot: loan
     });
 
     res.json({ success: true, message: `Loan account ${formatShortLoanNumber(loan.loanNumber)} deleted successfully` });

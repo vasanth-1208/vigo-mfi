@@ -60,30 +60,21 @@ export const Navbar: React.FC = () => {
     enabled: Boolean(user) && isOnline,
     refetchInterval: isOnline ? 5 * 60 * 1000 : false,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchOnReconnect: true,
-    staleTime: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
     gcTime: 5 * 60 * 1000,
     networkMode: 'online'
   });
 
   useEffect(() => {
     if (!user || !isOnline) return;
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void queryClient.refetchQueries({ queryKey: ['notifications'], type: 'active', stale: true });
-      }
-    };
     const onMutationSuccess = () => {
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
     window.addEventListener('app:mutation-success', onMutationSuccess);
     return () => {
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.removeEventListener('app:mutation-success', onMutationSuccess);
     };
   }, [user, isOnline, queryClient]);

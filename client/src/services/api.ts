@@ -370,6 +370,7 @@ export const api = {
   getMasterDataStats: (params?: any) => apiRequest(`/master-data/stats${cleanQuery(params)}`),
   getMasterCustomers: (params?: any) => apiRequest(`/master-data/customers${cleanQuery(params)}`),
   updateMasterCustomer: (id: string, data: any) => apiRequest(`/master-data/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteMasterCustomer: (id: string, cascade?: boolean) => apiRequest(`/master-data/customers/${id}${cascade ? '?cascade=true' : ''}`, { method: 'DELETE' }),
   mergeCustomers: (data: { sourceCustomerId: string; targetCustomerId: string }) => apiRequest('/customers/merge', { method: 'POST', body: JSON.stringify(data) }),
   mergeMasterCustomers: (data: { sourceCustomerId: string; targetCustomerId: string }) => apiRequest('/master-data/customers/merge', { method: 'POST', body: JSON.stringify(data) }),
   autoDeduplicateCustomers: () => apiRequest('/master-data/customers/auto-deduplicate', { method: 'POST' }),
@@ -406,6 +407,7 @@ export const api = {
 
   // Audit Logs (Collection deletion logs - view by Manager/Admin, delete ONLY Admin)
   getLogs: (params?: any) => apiRequest(`/logs${cleanQuery(params)}`),
+  getDeletedRecords: (params?: any) => apiRequest(`/logs/deleted-records${cleanQuery(params)}`),
   deleteLog: (id: string) => apiRequest(`/logs/${id}`, { method: 'DELETE' }),
 
   // Notifications

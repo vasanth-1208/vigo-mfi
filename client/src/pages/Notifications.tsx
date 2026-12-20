@@ -30,9 +30,9 @@ export const Notifications: React.FC = () => {
     queryFn: () => api.getNotifications({ limit: 120 }),
     refetchInterval: 5 * 60 * 1000,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchOnReconnect: true,
-    staleTime: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
     networkMode: 'online'
   });
 

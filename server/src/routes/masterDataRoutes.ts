@@ -25,6 +25,7 @@ import { hardDeleteAndRevertPayment } from './collectionRoutes';
 import { adjustBranchCurrentAccountBalance, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { ACTIVE_PORTFOLIO_STATUSES, resolveOverdueLoanStatus } from '../utils/loanStatus';
 import { buildLoanNumberSearchRegex, formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { diffAuditFields, formatAuditFieldValue, recordDbAuditLog, archiveDeletedRecord } from '../utils/auditLogger';
 import {
   CUSTOMER_MERGE_FIELDS,
   ACTIVE_MERGE_GROUP_STATUSES,
@@ -333,6 +334,7 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
       req.body.guardianRelation = normalizeGuardianRelation(req.body.guardianRelation);
     }
 
+    const beforeCust = customer.toObject ? customer.toObject() : { ...customer };
     const updatedCustomer = await withTenant(located.tenant, async () => {
       for (const f of updatableFields) {
         if (req.body[f] !== undefined) {
@@ -359,6 +361,41 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
     });
 
     await invalidateDashboardCache(customer.branchId);
+    const afterCust = updatedCustomer.toObject ? updatedCustomer.toObject() : { ...updatedCustomer };
+    const custChanges = diffAuditFields(beforeCust, afterCust, [
+      { field: 'name', label: 'Name' },
+      { field: 'phone', label: 'Phone' },
+      { field: 'guardianRelation', label: 'Relation' },
+      { field: 'spouseName', label: 'Spouse / Father' },
+      { field: 'nomineeName', label: 'Nominee Name' },
+      { field: 'nomineeRelationship', label: 'Nominee Relation' },
+      { field: 'nomineePhone', label: 'Nominee Phone' },
+      { field: 'area', label: 'Area' },
+      { field: 'address', label: 'Address' },
+      { field: 'smartCardNumber', label: 'Smart Card' },
+      { field: 'aadharNumber', label: 'Aadhaar' },
+      { field: 'voterIdNumber', label: 'Voter ID' },
+      { field: 'panNumber', label: 'PAN' },
+      { field: 'status', label: 'Status' },
+      { field: 'activeGroupId', label: 'Active Group ID' },
+      { field: 'notes', label: 'Notes' }
+    ]);
+    if (custChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: customer.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_CUSTOMER_EDITED',
+        entityType: 'CUSTOMER',
+        recordId: customer._id,
+        entityLabel: updatedCustomer.customerId || updatedCustomer.name,
+        req,
+        fieldChanges: custChanges,
+        customerId: updatedCustomer._id,
+        customerName: updatedCustomer.name,
+        customerCode: updatedCustomer.customerId || '',
+        customerPhone: updatedCustomer.phone || ''
+      });
+    }
     res.json({ success: true, customer: updatedCustomer, message: 'Customer profile updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -472,6 +509,26 @@ router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 
       await invalidateDashboardCache(bId);
     }
 
+    if (mergedCount > 0 && branchesToRun[0]?._id) {
+      await recordDbAuditLog({
+        branchId: branchesToRun[0]._id,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_CUSTOMERS_DEDUPLICATED',
+        entityType: 'CUSTOMER',
+        entityLabel: `${mergedCount} Duplicate Profiles`,
+        req,
+        fieldChanges: [
+          {
+            field: 'mergedCount',
+            label: 'Duplicate Profiles Consolidated',
+            from: `${mergedCount} duplicates (${remappedLoans} loans)`,
+            to: `${remainingTotal} unique customers`
+          }
+        ],
+        changesSummary: `Auto-deduplicated ${mergedCount} duplicate customer profile(s) and remapped ${remappedLoans} loan(s)`
+      });
+    }
+
     res.json({
       success: true,
       message: `Deduplication complete. Consolidated ${mergedCount} duplicate profiles. Remapped ${remappedLoans} loans. Total unique customers: ${remainingTotal}.`,
@@ -488,7 +545,8 @@ router.post('/customers/auto-deduplicate', requirePagePermission('master-data', 
 
 router.get('/loans', async (req: Request, res: Response) => {
   try {
-    const { search, groupId, routeDay, status, branchId, page = 1, limit = 50 } = req.query;
+    const { search, groupId, routeDay, status, branchId, page = 1, limit = 50, compact } = req.query;
+    const isCompact = compact === 'true' || compact === '1';
     const targetBranchId = resolveScopedBranchId(req, branchId, 'master-data');
     const baseQuery: any = {};
 
@@ -525,7 +583,13 @@ router.get('/loans', async (req: Request, res: Response) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const total = await Loan.countDocuments(query);
-      const loans = await Loan.find(query)
+      const loanCursor = Loan.find(query);
+      if (isCompact) {
+        loanCursor.select('loanNumber customerName groupName groupNo collectionDay status customerId groupId branchId assignedStaffId assignedStaffName disbursedDate principal totalPayable totalPaid outstandingTotal cycle');
+      } else {
+        loanCursor.select('-weekSplit');
+      }
+      const loans = await loanCursor
         .populate('customerId', 'customerId name phone area')
         .populate('groupId', 'name groupCode collectionDay area')
         .populate('branchId', 'name code')
@@ -569,6 +633,7 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', loan.branchId)) return;
 
     const oldDisbursedDate = loan.disbursedDate;
+    const beforeLoan = loan.toObject ? loan.toObject() : { ...loan };
     const updatedLoan = await withTenant(located.tenant, async () => {
       const fields = [
         'loanNumber', 'principal', 'interestAmount', 'docCharges', 'savingsAmount',
@@ -658,6 +723,45 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
       ? (new Date(oldDisbursedDate) < new Date(updatedLoan.disbursedDate) ? oldDisbursedDate : updatedLoan.disbursedDate)
       : (updatedLoan.disbursedDate || oldDisbursedDate || updatedLoan.createdAt);
     await invalidateLedgerCache(updatedLoan.branchId, earlierLoanDate);
+
+    const afterLoan = updatedLoan.toObject ? updatedLoan.toObject() : { ...updatedLoan };
+    const loanChanges = diffAuditFields(beforeLoan, afterLoan, [
+      { field: 'loanNumber', label: 'Loan #' },
+      { field: 'principal', label: 'Principal', type: 'currency' },
+      { field: 'interestAmount', label: 'Interest', type: 'currency' },
+      { field: 'docCharges', label: 'Doc Charges', type: 'currency' },
+      { field: 'savingsAmount', label: 'Savings', type: 'currency' },
+      { field: 'totalPayable', label: 'Total Payable', type: 'currency' },
+      { field: 'totalPaid', label: 'Total Paid', type: 'currency' },
+      { field: 'outstandingTotal', label: 'Outstanding', type: 'currency' },
+      { field: 'tenureWeeks', label: 'Tenure' },
+      { field: 'status', label: 'Status' },
+      { field: 'cycle', label: 'Cycle' },
+      { field: 'collectionDay', label: 'Route Day' },
+      { field: 'assignedStaffName', label: 'Assigned Staff' },
+      { field: 'disbursedDate', label: 'Disbursed Date', type: 'date' },
+      { field: 'notes', label: 'Notes' }
+    ]);
+    if (loanChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: updatedLoan.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_LOAN_EDITED',
+        entityType: 'LOAN',
+        recordId: updatedLoan._id,
+        entityLabel: formatShortLoanNumber(updatedLoan.loanNumber),
+        req,
+        fieldChanges: loanChanges,
+        amount: Number(updatedLoan.principal || 0),
+        loanId: updatedLoan._id,
+        loanNumber: updatedLoan.loanNumber || '',
+        customerId: updatedLoan.customerId,
+        customerName: updatedLoan.customerName || '',
+        customerPhone: updatedLoan.customerPhone || '',
+        groupId: updatedLoan.groupId,
+        groupName: updatedLoan.groupName || ''
+      });
+    }
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan account updated successfully' });
   } catch (error: any) {
@@ -873,6 +977,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
     const oldCaId = (payment as any).currentAccountId ? String((payment as any).currentAccountId) : '';
     const oldReceiptNumber = payment.receiptNumber;
     const oldPaymentDate = payment.paymentDate;
+    const beforePay = payment.toObject ? payment.toObject() : { ...payment };
     const { receiptNumber, paymentDate, amount, paymentMethod, currentAccountId, directToOfficeCa, remarks, referenceNo } = req.body;
     const targetMethod = paymentMethod || oldMethod;
     const nextCaId = currentAccountId !== undefined ? (currentAccountId ? String(currentAccountId) : '') : oldCaId;
@@ -1117,6 +1222,38 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
       : (updatedPayment.paymentDate || oldPaymentDate);
     await invalidateLedgerCache(updatedPayment.branchId, earlierPayDate);
 
+    const afterPay = updatedPayment.toObject ? updatedPayment.toObject() : { ...updatedPayment };
+    const payChanges = diffAuditFields(beforePay, afterPay, [
+      { field: 'receiptNumber', label: 'Receipt #' },
+      { field: 'paymentDate', label: 'Payment Date', type: 'date' },
+      { field: 'amount', label: 'Amount', type: 'currency' },
+      { field: 'paymentMethod', label: 'Mode' },
+      { field: 'referenceNo', label: 'Reference' },
+      { field: 'directToOfficeCa', label: 'Direct Office CA', type: 'boolean' },
+      { field: 'remarks', label: 'Remarks' }
+    ]);
+    if (payChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: updatedPayment.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_PAYMENT_EDITED',
+        entityType: 'PAYMENT',
+        recordId: updatedPayment._id,
+        entityLabel: updatedPayment.receiptNumber || '',
+        req,
+        fieldChanges: payChanges,
+        receiptNumber: updatedPayment.receiptNumber || '',
+        amount: Number(updatedPayment.amount || 0),
+        paymentDate: updatedPayment.paymentDate,
+        paymentMethod: updatedPayment.paymentMethod || '',
+        loanId: updatedPayment.loanId,
+        collectorId: updatedPayment.collectedBy,
+        collectorName: updatedPayment.collectorName || '',
+        customerId: updatedPayment.customerId,
+        groupId: updatedPayment.groupId
+      });
+    }
+
     res.json({
       success: true,
       message: `Payment receipt ${updatedPayment.receiptNumber} successfully updated`,
@@ -1138,6 +1275,7 @@ router.delete('/payments/:id', requirePagePermission('master-data', 'DELETE'), a
     const payment: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', payment.branchId)) return;
 
+    const paySnap = payment.toObject ? payment.toObject() : { ...payment };
     await withTenant(located.tenant, async () => {
       await hardDeleteAndRevertPayment(payment);
       if (payment.groupId) {
@@ -1145,6 +1283,47 @@ router.delete('/payments/:id', requirePagePermission('master-data', 'DELETE'), a
         const hasLive = groupLoans.some((l: any) => [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'].includes(l.status));
         await Group.findByIdAndUpdate(payment.groupId, { status: hasLive ? 'LIVE' : 'CLOSED' });
       }
+    });
+
+    await recordDbAuditLog({
+      branchId: paySnap.branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_PAYMENT_DELETED',
+      entityType: 'PAYMENT',
+      recordId: paySnap._id,
+      entityLabel: paySnap.receiptNumber || '',
+      req,
+      fieldChanges: [
+        { field: 'receiptNumber', label: 'Deleted Receipt #', from: paySnap.receiptNumber || '—', to: 'DELETED' },
+        { field: 'amount', label: 'Amount', from: formatAuditFieldValue(paySnap.amount, 'currency'), to: 'Reverted' },
+        { field: 'paymentMethod', label: 'Mode', from: String(paySnap.paymentMethod || 'CASH'), to: 'Removed' },
+        { field: 'paymentDate', label: 'Payment Date', from: formatAuditFieldValue(paySnap.paymentDate, 'date'), to: 'Removed' }
+      ],
+      receiptNumber: paySnap.receiptNumber || '',
+      amount: Number(paySnap.amount || 0),
+      paymentDate: paySnap.paymentDate,
+      paymentMethod: paySnap.paymentMethod || '',
+      loanId: paySnap.loanId,
+      collectorId: paySnap.collectedBy,
+      collectorName: paySnap.collectorName || '',
+      customerId: paySnap.customerId,
+      groupId: paySnap.groupId
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: paySnap.branchId,
+      sourcePage: 'Master Data',
+      entityType: 'PAYMENT',
+      originalId: paySnap._id,
+      recordLabel: paySnap.receiptNumber || 'Payment Receipt',
+      req,
+      amount: Number(paySnap.amount || 0),
+      summaryLines: [
+        `Mode: ${paySnap.paymentMethod || 'CASH'} • Paid On: ${formatAuditFieldValue(paySnap.paymentDate, 'date')}`,
+        paySnap.collectorName ? `Collector: ${paySnap.collectorName}` : ''
+      ],
+      snapshot: paySnap
     });
 
     res.json({ success: true, message: 'Payment receipt deleted successfully' });
@@ -1292,6 +1471,7 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', tx.branchId)) return;
 
     const oldTxDate = tx.transactionDate;
+    const beforeTx = tx.toObject ? tx.toObject() : { ...tx };
     const oldAmount = Number(tx.amount || 0);
     const oldType = String(tx.type || 'CREDIT').toUpperCase();
     const oldAccountType = String(tx.accountType || 'CASH').toUpperCase();
@@ -1338,6 +1518,33 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
       ? (new Date(oldTxDate) < new Date(updatedTx.transactionDate) ? oldTxDate : updatedTx.transactionDate)
       : (updatedTx.transactionDate || oldTxDate);
     await invalidateLedgerCache(updatedTx.branchId, earlierTxDate);
+
+    const afterTx = updatedTx.toObject ? updatedTx.toObject() : { ...updatedTx };
+    const txChanges = diffAuditFields(beforeTx, afterTx, [
+      { field: 'vNo', label: 'Voucher #' },
+      { field: 'transactionDate', label: 'Date', type: 'date' },
+      { field: 'type', label: 'Type' },
+      { field: 'accountType', label: 'Account' },
+      { field: 'category', label: 'Category' },
+      { field: 'amount', label: 'Amount', type: 'currency' },
+      { field: 'description', label: 'Description' }
+    ]);
+    if (txChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: updatedTx.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_CASH_TX_EDITED',
+        entityType: 'CASH_TRANSACTION',
+        recordId: updatedTx._id,
+        entityLabel: updatedTx.vNo || updatedTx.category || 'Cash Voucher',
+        req,
+        fieldChanges: txChanges,
+        receiptNumber: updatedTx.vNo || '',
+        amount: Number(updatedTx.amount || 0),
+        paymentDate: updatedTx.transactionDate,
+        paymentMethod: updatedTx.accountType || ''
+      });
+    }
 
     res.json({
       success: true,
@@ -1388,6 +1595,44 @@ router.delete('/cash-transactions/:id', requirePagePermission('master-data', 'DE
 
     await invalidateLedgerCache(branchId, txDate);
 
+    await recordDbAuditLog({
+      branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_CASH_TX_DELETED',
+      entityType: 'CASH_TRANSACTION',
+      recordId: tx._id,
+      entityLabel: tx.vNo || tx.category || 'Cash Voucher',
+      req,
+      fieldChanges: [
+        { field: 'vNo', label: 'Deleted Voucher #', from: tx.vNo || '—', to: 'DELETED' },
+        { field: 'type', label: 'Type / Account', from: `${tx.type || 'DEBIT'} (${tx.accountType || 'CASH'})`, to: 'Removed' },
+        { field: 'amount', label: 'Amount', from: formatAuditFieldValue(tx.amount, 'currency'), to: 'Reverted' },
+        { field: 'transactionDate', label: 'Transaction Date', from: formatAuditFieldValue(tx.transactionDate, 'date'), to: 'Removed' }
+      ],
+      receiptNumber: tx.vNo || '',
+      amount: Number(tx.amount || 0),
+      paymentDate: tx.transactionDate,
+      paymentMethod: tx.accountType || '',
+      changesSummary: `Deleted cashbook voucher ${tx.vNo || ''} (${tx.type}/${tx.accountType}) of ${formatAuditFieldValue(tx.amount, 'currency')}${tx.description ? ` — ${tx.description}` : ''}`
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId,
+      sourcePage: 'Master Data',
+      entityType: 'CASH_TRANSACTION',
+      originalId: tx._id,
+      recordLabel: tx.vNo || tx.category || 'Cash Voucher',
+      req,
+      amount: Number(tx.amount || 0),
+      reason: tx.description || '',
+      summaryLines: [
+        `Type: ${tx.type || 'DEBIT'} (${tx.accountType || 'CASH'}) • Date: ${formatAuditFieldValue(tx.transactionDate, 'date')}`,
+        tx.description ? `Description: ${tx.description}` : ''
+      ],
+      snapshot: tx
+    });
+
     res.json({ success: true, message: 'Cashbook transaction deleted successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1405,6 +1650,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', inst.branchId)) return;
 
     const oldPaidDate = inst.paidDate;
+    const beforeInst = inst.toObject ? inst.toObject() : { ...inst };
     const {
       dueDate,
       paidDate,
@@ -1743,6 +1989,34 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
       : (targetInstDate || oldPaidDate);
     await invalidateLedgerCache(targetBranchId, earlierInstDate);
 
+    const afterInst = updatedInst.toObject ? updatedInst.toObject() : { ...updatedInst };
+    const instChanges = diffAuditFields(beforeInst, afterInst, [
+      { field: 'dueDate', label: 'Due Date', type: 'date' },
+      { field: 'paidDate', label: 'Paid Date', type: 'date' },
+      { field: 'expectedAmount', label: 'Expected Due', type: 'currency' },
+      { field: 'allocatedPrincipal', label: 'Principal', type: 'currency' },
+      { field: 'allocatedInterest', label: 'Interest', type: 'currency' },
+      { field: 'allocatedSavings', label: 'Savings', type: 'currency' },
+      { field: 'paidAmount', label: 'Paid Amount', type: 'currency' },
+      { field: 'balanceAmount', label: 'Balance', type: 'currency' },
+      { field: 'status', label: 'Status' },
+      { field: 'remarks', label: 'Remarks' }
+    ]);
+    if (instChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: targetBranchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_INSTALLMENT_EDITED',
+        entityType: 'INSTALLMENT',
+        recordId: updatedInst._id,
+        entityLabel: `Installment #${updatedInst.installmentNumber || ''}`,
+        req,
+        fieldChanges: instChanges,
+        loanId: updatedInst.loanId,
+        amount: Number(updatedInst.paidAmount || updatedInst.expectedAmount || 0)
+      });
+    }
+
     res.json({ success: true, installment: updatedInst, message: 'Installment updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1760,12 +2034,14 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
     const loan: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'EDIT', loan.branchId)) return;
 
-    const { count, firstDate, isMonthly } = await withTenant(located.tenant, async () => {
+    const { count, firstDate, isMonthly, prevFirstDate, prevLastDate, nextLastDate } = await withTenant(located.tenant, async () => {
       const installments = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
       if (installments.length === 0) {
-        return { count: 0, firstDate: new Date(), isMonthly: false };
+        return { count: 0, firstDate: new Date(), isMonthly: false, prevFirstDate: null, prevLastDate: null, nextLastDate: null };
       }
 
+      const prevFirst = installments[0].dueDate;
+      const prevLast = installments[installments.length - 1].dueDate;
       const anchorDate = new Date(installments[0].dueDate);
       const monthly = loan.repaymentFrequency === 'MONTHLY' || loan.collectionDay === 'MONTHLY';
       const effDay = loan.collectionDay || loan.groupId?.collectionDay || 'MONDAY';
@@ -1790,7 +2066,14 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
         installments[i].dueDate = newDate;
         await installments[i].save();
       }
-      return { count: installments.length, firstDate: anchorDate, isMonthly: monthly };
+      return {
+        count: installments.length,
+        firstDate: anchorDate,
+        isMonthly: monthly,
+        prevFirstDate: prevFirst,
+        prevLastDate: prevLast,
+        nextLastDate: installments[installments.length - 1].dueDate
+      };
     });
 
     if (count === 0) {
@@ -1799,6 +2082,31 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
     }
 
     await invalidateLedgerCache(loan.branchId, firstDate);
+
+    await recordDbAuditLog({
+      branchId: loan.branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_LOAN_SCHEDULE_REALIGNED',
+      entityType: 'LOAN',
+      recordId: loan._id,
+      entityLabel: formatShortLoanNumber(loan.loanNumber),
+      req,
+      loanId: loan._id,
+      loanNumber: loan.loanNumber || '',
+      customerId: loan.customerId,
+      customerName: loan.customerName || '',
+      groupId: loan.groupId,
+      groupName: loan.groupName || '',
+      fieldChanges: [
+        {
+          field: 'scheduleDates',
+          label: `Schedule (${count} ${isMonthly ? 'Months' : 'Weeks'})`,
+          from: `${formatAuditFieldValue(prevFirstDate, 'date')} → ${formatAuditFieldValue(prevLastDate, 'date')}`,
+          to: `${formatAuditFieldValue(firstDate, 'date')} → ${formatAuditFieldValue(nextLastDate, 'date')}`
+        }
+      ],
+      changesSummary: `Re-aligned ${count} ${isMonthly ? 'monthly' : 'weekly'} installment dates for ${formatShortLoanNumber(loan.loanNumber)}`
+    });
 
     res.json({
       success: true,
@@ -1813,11 +2121,13 @@ router.post('/loans/:id/realign-schedule-dates', requirePagePermission('master-d
 
 router.get('/groups', async (req: Request, res: Response) => {
   try {
-    const { search, collectionDay, branchId } = req.query;
+    const { search, collectionDay, branchId, status, staffId, page, limit } = req.query;
     const targetBranchId = resolveScopedBranchId(req, branchId, 'master-data');
     const baseQuery: any = {};
 
     if (collectionDay && collectionDay !== 'ALL') baseQuery.collectionDay = collectionDay;
+    if (status && status !== 'ALL') baseQuery.status = status;
+    if (staffId && staffId !== 'ALL') baseQuery.staffId = staffId;
 
     if (search && String(search).trim()) {
       const sTrim = String(search).trim();
@@ -1879,11 +2189,29 @@ router.get('/groups', async (req: Request, res: Response) => {
       });
     });
 
-    const enhanced = perBranch
+    const enhancedAll = perBranch
       .flat()
       .sort((a: any, b: any) => (Number(a.groupCode || 0) - Number(b.groupCode || 0)) || String(a.name || '').localeCompare(String(b.name || '')));
 
-    res.json({ success: true, groups: enhanced });
+    const usePagination = page !== undefined || limit !== undefined;
+    if (usePagination) {
+      const p = Math.max(1, parseInt(String(page || '1'), 10) || 1);
+      const l = limit === 'all' || limit === 'ALL' || limit === '0' ? 5000 : (parseInt(String(limit || '50'), 10) || 50);
+      const skip = (p - 1) * l;
+      const total = enhancedAll.length;
+      return res.json({
+        success: true,
+        groups: enhancedAll.slice(skip, skip + l),
+        pagination: {
+          page: p,
+          limit: l,
+          total,
+          pages: Math.max(1, Math.ceil(total / l))
+        }
+      });
+    }
+
+    res.json({ success: true, groups: enhancedAll });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -1910,6 +2238,7 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
       }
     }
 
+    const beforeGrp = group.toObject ? group.toObject() : { ...group };
     const updatedGroup = await withTenant(located.tenant, async () => {
       const { name, groupCode, collectionDay, area, staffName, collectorName, assignedStaffName, headName, headPhone, status, notes } = req.body;
       if (name) group.name = name;
@@ -1938,6 +2267,34 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
       return group;
     });
     await invalidateDashboardCache(group.branchId);
+
+    const afterGrp = updatedGroup.toObject ? updatedGroup.toObject() : { ...updatedGroup };
+    const grpChanges = diffAuditFields(beforeGrp, afterGrp, [
+      { field: 'name', label: 'Group Name' },
+      { field: 'groupCode', label: 'Group Code', type: 'number' },
+      { field: 'collectionDay', label: 'Route Day' },
+      { field: 'area', label: 'Area' },
+      { field: 'staffName', label: 'Assigned Staff' },
+      { field: 'headName', label: 'Group Head' },
+      { field: 'headPhone', label: 'Head Phone' },
+      { field: 'status', label: 'Status' },
+      { field: 'notes', label: 'Notes' }
+    ]);
+    if (grpChanges.length > 0) {
+      await recordDbAuditLog({
+        branchId: group.branchId,
+        logCategory: 'MASTER_DB',
+        actionType: 'MASTER_GROUP_EDITED',
+        entityType: 'GROUP',
+        recordId: group._id,
+        entityLabel: `#${updatedGroup.groupCode || ''} ${updatedGroup.name || ''}`.trim(),
+        req,
+        fieldChanges: grpChanges,
+        groupId: updatedGroup._id,
+        groupName: updatedGroup.name || '',
+        groupCode: updatedGroup.groupCode ?? null
+      });
+    }
 
     res.json({ success: true, group: updatedGroup, message: 'Group updated successfully' });
   } catch (error: any) {
@@ -2023,6 +2380,7 @@ router.delete('/loans/:id', requirePagePermission('master-data', 'DELETE'), asyn
     const loan: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', loan.branchId)) return;
 
+    const loanSnap = loan.toObject ? loan.toObject() : { ...loan };
     const minAffectedDate = await withTenant(located.tenant, async () => {
       const { minAffectedDate: minDate } = await deleteLoanCascadeInTenant(loan);
 
@@ -2053,6 +2411,46 @@ router.delete('/loans/:id', requirePagePermission('master-data', 'DELETE'), asyn
     await invalidateLedgerCache(loan.branchId, minAffectedDate);
     invalidateDashboardCache(loan.branchId);
 
+    await recordDbAuditLog({
+      branchId: loanSnap.branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_LOAN_DELETED',
+      entityType: 'LOAN',
+      recordId: loanSnap._id,
+      entityLabel: formatShortLoanNumber(loanSnap.loanNumber),
+      req,
+      fieldChanges: [
+        { field: 'loanNumber', label: 'Deleted Loan #', from: formatShortLoanNumber(loanSnap.loanNumber), to: 'DELETED' },
+        { field: 'principal', label: 'Principal', from: formatAuditFieldValue(loanSnap.principal, 'currency'), to: 'Removed' },
+        { field: 'totalPaid', label: 'Total Paid', from: formatAuditFieldValue(loanSnap.totalPaid, 'currency'), to: 'Reverted' },
+        { field: 'status', label: 'Status', from: String(loanSnap.status || 'ACTIVE'), to: 'DELETED' }
+      ],
+      amount: Number(loanSnap.principal || 0),
+      loanId: loanSnap._id,
+      loanNumber: loanSnap.loanNumber || '',
+      customerId: loanSnap.customerId,
+      customerName: loanSnap.customerName || '',
+      customerPhone: loanSnap.customerPhone || '',
+      groupId: loanSnap.groupId,
+      groupName: loanSnap.groupName || ''
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: loanSnap.branchId,
+      sourcePage: 'Master Data',
+      entityType: 'LOAN',
+      originalId: loanSnap._id,
+      recordLabel: `${formatShortLoanNumber(loanSnap.loanNumber)} — ${loanSnap.customerName || ''}`.trim(),
+      req,
+      amount: Number(loanSnap.principal || 0),
+      summaryLines: [
+        `Principal: ${formatAuditFieldValue(loanSnap.principal, 'currency')} • Paid: ${formatAuditFieldValue(loanSnap.totalPaid, 'currency')}`,
+        `Customer: ${loanSnap.customerName || ''}${loanSnap.customerPhone ? ` (${loanSnap.customerPhone})` : ''}`
+      ],
+      snapshot: loanSnap
+    });
+
     res.json({
       success: true,
       message: `Loan ${formatShortLoanNumber(loan.loanNumber)} and all associated installments/receipts deleted successfully`
@@ -2073,6 +2471,7 @@ router.delete('/groups/:id', requirePagePermission('master-data', 'DELETE'), asy
     const group: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', group.branchId)) return;
 
+    const grpSnap = group.toObject ? group.toObject() : { ...group };
     const cascade = req.query.cascade === 'true';
 
     const result = await withTenant(located.tenant, async () => {
@@ -2116,11 +2515,178 @@ router.delete('/groups/:id', requirePagePermission('master-data', 'DELETE'), asy
     }
     invalidateDashboardCache(group.branchId);
 
+    await recordDbAuditLog({
+      branchId: grpSnap.branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_GROUP_DELETED',
+      entityType: 'GROUP',
+      recordId: grpSnap._id,
+      entityLabel: `#${grpSnap.groupCode || ''} ${grpSnap.name || ''}`.trim(),
+      req,
+      groupId: grpSnap._id,
+      groupName: grpSnap.name || '',
+      groupCode: grpSnap.groupCode ?? null,
+      fieldChanges: [
+        { field: 'name', label: 'Deleted Group', from: `#${grpSnap.groupCode || ''} ${grpSnap.name || ''}`.trim(), to: 'DELETED' },
+        { field: 'collectionDay', label: 'Route Day', from: String(grpSnap.collectionDay || '—'), to: 'Removed' },
+        ...(result.deletedLoans > 0
+          ? [{ field: 'cascade', label: 'Cascade Loans Deleted', from: `${result.deletedLoans} loan(s)`, to: 'All Deleted' }]
+          : [])
+      ]
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: grpSnap.branchId,
+      sourcePage: 'Master Data',
+      entityType: 'GROUP',
+      originalId: grpSnap._id,
+      recordLabel: `#${grpSnap.groupCode || ''} ${grpSnap.name || ''}`.trim(),
+      req,
+      summaryLines: [
+        `Route Day: ${grpSnap.collectionDay || '—'}${grpSnap.area ? ` • Area: ${grpSnap.area}` : ''}`,
+        result.deletedLoans > 0 ? `Cascade Deleted Loans: ${result.deletedLoans}` : ''
+      ],
+      snapshot: { ...grpSnap, deletedLoansCount: result.deletedLoans }
+    });
+
     res.json({
       success: true,
       message: result.deletedLoans > 0
         ? `Group "${group.name}" (#${group.groupCode}) and ${result.deletedLoans} linked loan(s) deleted successfully`
         : `Group "${group.name}" (#${group.groupCode}) deleted successfully`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Delete customer from Master Data (supports ?cascade=true when customer has linked loans; Requires DELETE permission)
+router.delete('/customers/:id', requirePagePermission('master-data', 'DELETE'), async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => Customer.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Customer not found' });
+      return;
+    }
+    const customer: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'master-data', 'DELETE', customer.branchId)) return;
+
+    const custSnap = customer.toObject ? customer.toObject() : { ...customer };
+    const cascade = req.query.cascade === 'true';
+
+    const result = await withTenant(located.tenant, async () => {
+      const linkedLoans = await Loan.find({ customerId: customer._id }).lean();
+      if (linkedLoans.length > 0 && !cascade) {
+        return { blocked: true as const, loanCount: linkedLoans.length };
+      }
+
+      let minAffectedDate: Date | null = null;
+      const affectedGroupIds = new Set<string>();
+      if (customer.activeGroupId) affectedGroupIds.add(String(customer.activeGroupId));
+
+      for (const loan of linkedLoans) {
+        if (loan.groupId) affectedGroupIds.add(String(loan.groupId));
+        const { minAffectedDate: loanMinDate } = await deleteLoanCascadeInTenant(loan);
+        if (loanMinDate && (!minAffectedDate || new Date(loanMinDate) < new Date(minAffectedDate))) {
+          minAffectedDate = loanMinDate;
+        }
+      }
+
+      await FollowUp.deleteMany({ customerId: customer._id });
+      await Group.updateMany(
+        { headCustomerId: customer._id },
+        { $set: { headCustomerId: null, headName: '', headPhone: '' } }
+      );
+      await Customer.findByIdAndDelete(customer._id);
+
+      for (const grpId of affectedGroupIds) {
+        const activeGroupLoans = await Loan.countDocuments({
+          groupId: grpId,
+          status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+        });
+        const totalGroupLoans = await Loan.countDocuments({ groupId: grpId });
+        if (totalGroupLoans > 0) {
+          const hasLive = await Loan.exists({
+            groupId: grpId,
+            status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] }
+          });
+          await Group.findByIdAndUpdate(grpId, {
+            totalMembers: activeGroupLoans,
+            status: hasLive ? 'LIVE' : 'CLOSED'
+          });
+        } else {
+          const memberCount = await Customer.countDocuments({ activeGroupId: grpId });
+          await Group.findByIdAndUpdate(grpId, { totalMembers: memberCount });
+        }
+      }
+
+      return { blocked: false as const, deletedLoans: linkedLoans.length, minAffectedDate };
+    });
+
+    if (result.blocked) {
+      res.status(400).json({
+        success: false,
+        requiresCascade: true,
+        loanCount: result.loanCount,
+        message: `Customer "${customer.name}" (${customer.customerId || ''}) has ${result.loanCount} linked loan(s). Confirm cascade deletion to delete the customer and all their loans.`
+      });
+      return;
+    }
+
+    if (result.minAffectedDate) {
+      await invalidateLedgerCache(customer.branchId, result.minAffectedDate);
+    }
+    invalidateDashboardCache(customer.branchId);
+
+    await recordDbAuditLog({
+      branchId: custSnap.branchId,
+      logCategory: 'MASTER_DB',
+      actionType: 'MASTER_CUSTOMER_DELETED',
+      entityType: 'CUSTOMER',
+      recordId: custSnap._id,
+      entityLabel: `${custSnap.customerId ? `${custSnap.customerId} • ` : ''}${custSnap.name || ''}`.trim(),
+      req,
+      customerId: custSnap._id,
+      customerName: custSnap.name || '',
+      customerCode: custSnap.customerId || '',
+      customerPhone: custSnap.phone || '',
+      fieldChanges: [
+        {
+          field: 'name',
+          label: 'Deleted Customer',
+          from: `${custSnap.name || '—'}${custSnap.customerId ? ` (${custSnap.customerId})` : ''}`,
+          to: 'DELETED'
+        },
+        ...(custSnap.phone ? [{ field: 'phone', label: 'Phone', from: String(custSnap.phone), to: 'Removed' }] : []),
+        ...(result.deletedLoans > 0
+          ? [{ field: 'cascade', label: 'Cascade Loans Deleted', from: `${result.deletedLoans} loan(s)`, to: 'All Deleted' }]
+          : [])
+      ]
+    });
+
+    await archiveDeletedRecord({
+      tenant: located.tenant,
+      branchId: custSnap.branchId,
+      sourcePage: 'Master Data',
+      entityType: 'CUSTOMER',
+      originalId: custSnap._id,
+      recordLabel: `${custSnap.name || ''}${custSnap.customerId ? ` (${custSnap.customerId})` : ''}`.trim(),
+      req,
+      summaryLines: [
+        custSnap.phone ? `Phone: ${custSnap.phone}` : '',
+        custSnap.area ? `Area: ${custSnap.area}` : '',
+        custSnap.aadharNumber ? `Aadhaar: ${custSnap.aadharNumber}` : '',
+        result.deletedLoans > 0 ? `Cascade Deleted Loans: ${result.deletedLoans}` : ''
+      ],
+      snapshot: { ...custSnap, deletedLoansCount: result.deletedLoans }
+    });
+
+    res.json({
+      success: true,
+      message: result.deletedLoans > 0
+        ? `Customer "${customer.name}" (${customer.customerId || ''}) and ${result.deletedLoans} linked loan(s) deleted successfully`
+        : `Customer "${customer.name}" (${customer.customerId || ''}) deleted successfully`
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

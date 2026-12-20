@@ -14,7 +14,7 @@ import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsRe
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
 import { invalidateLedgerCache } from './cashbookRoutes';
-import { invalidateDashboardCache } from './dashboardRoutes';
+import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
 import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
@@ -27,6 +27,13 @@ const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+
+const PENDING_CACHE_TTL_MS = 5 * 60 * 1000;
+const pendingRegisterCache = new Map<string, { payload: any; expiresAt: number }>();
+
+onDashboardCacheInvalidate(() => {
+  pendingRegisterCache.clear();
+});
 
 type PendingSplitPageKey = 'pending' | 'overdue' | 'bad-debts';
 
@@ -53,6 +60,14 @@ router.get('/', async (req: Request, res: Response) => {
 
   try {
     const { weekday, branchId, status = 'PENDING', search, staffId } = req.query;
+    const forceRefresh = req.headers['x-force-refresh'] === '1';
+    const userScope = req.user?.role === 'MAIN_ADMIN' ? 'ADMIN' : String(req.user?._id || req.user?.id || '');
+    const cacheKey = `${pageKey}:${userScope}:${String(branchId || 'ALL')}:${String(weekday || 'ALL')}:${String(status)}:${String(staffId || 'ALL')}:${String(search || '')}`;
+    const cached = !forceRefresh ? pendingRegisterCache.get(cacheKey) : undefined;
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
 
     const results = await mapAcrossUserBranches(req, branchId, pageKey, async (b) =>
       getPendingOverdueRegister({
@@ -107,11 +122,16 @@ router.get('/', async (req: Request, res: Response) => {
       }
     }
 
-    res.json({
+    const payload = {
       success: true,
       followUps,
       summary
-    });
+    };
+    if (pendingRegisterCache.size >= 100) {
+      pendingRegisterCache.clear();
+    }
+    pendingRegisterCache.set(cacheKey, { payload, expiresAt: Date.now() + PENDING_CACHE_TTL_MS });
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

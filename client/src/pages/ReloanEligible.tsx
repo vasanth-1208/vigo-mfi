@@ -136,7 +136,7 @@ export const ReloanEligible: React.FC = () => {
         staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
         search: debouncedSearch.trim() || undefined
       }),
-    staleTime: 30 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const toggleNoReloanMutation = useMutation({

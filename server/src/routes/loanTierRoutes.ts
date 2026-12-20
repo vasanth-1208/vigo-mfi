@@ -3,6 +3,7 @@ import { LoanTier, expandSlabsToSchedule, IAmortizationSlab } from '../models/Lo
 import { authenticate } from '../middleware/auth';
 import { getRequestTargetBranchId, requirePagePermission } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
+import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
 const router = Router();
 router.use(authenticate);
@@ -295,6 +296,22 @@ router.delete('/:id', requirePagePermission('loan-tiers', 'DELETE'), async (req:
       return;
     }
     await LoanTier.findByIdAndDelete(id);
+
+    await archiveDeletedRecord({
+      tenant: '',
+      branchId: null,
+      sourcePage: 'Loan Tiers',
+      entityType: 'LOAN_TIER',
+      originalId: tier._id,
+      recordLabel: tier.name || `${tier.tenureWeeks || ''}-Week Tier`,
+      req,
+      amount: Number(tier.principal || 0),
+      summaryLines: [
+        `Principal: ${formatAuditFieldValue(tier.principal, 'currency')}`,
+        `Frequency: ${tier.frequency || 'WEEKLY'} • Tenure: ${tier.tenureWeeks || ''}`
+      ],
+      snapshot: tier
+    });
 
     res.json({ success: true, message: 'Loan tier deleted successfully' });
   } catch (error: any) {
