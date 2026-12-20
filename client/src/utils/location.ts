@@ -198,6 +198,8 @@ export type GpsUiPromptPayload =
       kind: 'cached-fallback';
       cached: CapturedLocation;
       savedWhen: string;
+      savedAgeText?: string;
+      isStaleOver30m?: boolean;
     }
   | {
       kind: 'error';
@@ -646,11 +648,26 @@ export function captureFastGps(timeoutMs = 5500): Promise<CapturedLocation> {
  * - Parallel live high-accuracy GNSS (7s ceiling) + live A-GPS assist (250ms GNSS preference window)
  * - code 3 (TIMEOUT, weak indoor signal while Location ON) -> prompts user via React UI card to reuse last saved device GPS fix
  */
+function formatSavedGpsAge(capturedAt?: string): { ageText: string; isOver30m: boolean } {
+  const ts = capturedAt ? new Date(capturedAt).getTime() : NaN;
+  if (!Number.isFinite(ts)) return { ageText: 'Saved earlier', isOver30m: false };
+  const diffMins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMins < 1) return { ageText: 'Just now (<1m)', isOver30m: false };
+  if (diffMins < 60) return { ageText: `${diffMins} min${diffMins === 1 ? '' : 's'} ago`, isOver30m: diffMins > 30 };
+  const diffHrs = Math.floor(diffMins / 60);
+  const remMins = diffMins % 60;
+  return {
+    ageText: remMins > 0 ? `${diffHrs}h ${remMins}m ago` : `${diffHrs} hr${diffHrs === 1 ? '' : 's'} ago`,
+    isOver30m: true
+  };
+}
+
 export async function captureStrictCollectionLocation(): Promise<{
   location?: CapturedLocation;
   error?: string;
   errorCode?: number;
 }> {
+  const priorStatus = getGpsStatus();
   let acquiringTimer: ReturnType<typeof setTimeout> | null = null;
   let acquiringShown = false;
 
@@ -682,6 +699,31 @@ export async function captureStrictCollectionLocation(): Promise<{
       };
     }
     if (code === 3) {
+      // If background watcher or focus probe already detected Phone Location OFF (code 2),
+      // block immediately instead of letting staff use the last-saved location fallback.
+      if (priorStatus === 'off' || getGpsStatus() === 'off') {
+        setGpsStatus('off');
+        return {
+          errorCode: 2,
+          error: 'Device GPS / Location is turned OFF. Please turn ON phone Location and tap Enable GPS before marking Paid.'
+        };
+      }
+      const permState = await queryBrowserGeoPermission();
+      if (permState === 'denied') {
+        setGpsStatus('denied');
+        return {
+          errorCode: 1,
+          error: 'Location permission is blocked in browser. Please allow Location access and retry.'
+        };
+      }
+      if (permState === 'prompt') {
+        setGpsStatus('prompt');
+        return {
+          errorCode: 1,
+          error: 'Location permission is not enabled yet. Please tap Enable GPS and allow Location.'
+        };
+      }
+
       const cached = getLastKnownGps();
       if (!cached) {
         return {
@@ -695,6 +737,7 @@ export async function captureStrictCollectionLocation(): Promise<{
         hour: '2-digit',
         minute: '2-digit'
       });
+      const { ageText: savedAgeText, isOver30m: isStaleOver30m } = formatSavedGpsAge(cached.capturedAt);
 
       if (acquiringTimer) {
         clearTimeout(acquiringTimer);
@@ -706,9 +749,15 @@ export async function captureStrictCollectionLocation(): Promise<{
       }
 
       const ok = gpsUiPromptHandler
-        ? await gpsUiPromptHandler({ kind: 'cached-fallback', cached, savedWhen })
+        ? await gpsUiPromptHandler({
+            kind: 'cached-fallback',
+            cached,
+            savedWhen,
+            savedAgeText,
+            isStaleOver30m
+          })
         : window.confirm(
-            `Weak GPS signal right now (location lock timed out).\n\nLast saved device location:\n${cached.lat.toFixed(6)}, ${cached.lng.toFixed(6)} (captured ${savedWhen})\n\nUpdate receipt with this last saved location?`
+            `Weak GPS signal right now (location lock timed out).\n\nLast saved device location:\n${cached.lat.toFixed(6)}, ${cached.lng.toFixed(6)} (captured ${savedWhen})\n\nEnsure Phone Location is ON — GPS OFF receipts are audited.\nUpdate receipt with this last saved location?`
           );
 
       if (!ok) {

@@ -2946,10 +2946,17 @@ export const Collections: React.FC = () => {
                                     href={buildGoogleMapsUrl(row.collectionLocation)}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="inline-flex items-center justify-center p-1 rounded-md bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 transition"
+                                    className={`inline-flex items-center gap-1 rounded-md border transition ${
+                                      row.collectionLocation.isCachedFallback
+                                        ? 'px-1.5 py-0.5 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-100'
+                                        : 'justify-center p-1 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800 hover:bg-sky-100'
+                                    }`}
                                     title={`Receipt Location: ${Number(row.collectionLocation.lat).toFixed(5)}, ${Number(row.collectionLocation.lng).toFixed(5)}${row.collectionLocation.accuracy ? ` (±${Math.round(row.collectionLocation.accuracy)}m)` : ''}${row.collectionLocation.isCachedFallback ? ' • Weak-signal cached' : ''}`}
                                   >
                                     <MapPin className="w-3.5 h-3.5" />
+                                    {row.collectionLocation.isCachedFallback && (
+                                      <span className="text-[9px] font-black uppercase tracking-wide">Weak-signal cached</span>
+                                    )}
                                   </a>
                                 )}
                               </div>
