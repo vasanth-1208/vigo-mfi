@@ -32,8 +32,8 @@ export function isOfflineOrNetworkError(err: any): boolean {
   );
 }
 
-// Live Render backend URL (overridable via VITE_API_URL in .env / Netlify)
-const RENDER_BACKEND_API = 'https://vigo-mfi.onrender.com/api';
+// Live Render backend URL (overridable via VITE_API_URL in .env / hosting dashboard)
+const RENDER_BACKEND_API = 'https://vigo-mfi-cf.onrender.com/api';
 
 function getApiBase(): string {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
