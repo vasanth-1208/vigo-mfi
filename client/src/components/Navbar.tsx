@@ -277,11 +277,20 @@ export const Navbar: React.FC = () => {
         <Link
           to="/collections"
           className="hidden lg:flex items-center gap-2 text-xs font-black bg-[#edf5ef] hover:bg-[#dcebe0] dark:bg-[#112419] dark:hover:bg-[#173122] text-[#164b29] dark:text-[#ecc26a] px-3.5 py-1.5 rounded-xl border border-[#cde0d3] dark:border-emerald-800/70 shadow-xs transition cursor-pointer"
-          title="Open Today's Collection Register"
+          title={todayWeekday === 'SUNDAY' ? 'Sunday (No scheduled weekly route) — Open Collection Register' : "Open Today's Collection Register"}
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-600 dark:bg-emerald-400 animate-pulse" />
-          <span className="text-[10px] text-[#1f6337] dark:text-emerald-300/90 uppercase tracking-wider font-bold">Today Working:</span>
-          <span>{todayWeekday} ROUTE</span>
+          <span className={`w-2 h-2 rounded-full ${todayWeekday === 'SUNDAY' ? 'bg-amber-500 dark:bg-amber-400' : 'bg-emerald-600 dark:bg-emerald-400 animate-pulse'}`} />
+          {todayWeekday === 'SUNDAY' ? (
+            <>
+              <span className="text-[10px] text-[#1f6337] dark:text-emerald-300/90 uppercase tracking-wider font-bold">Today:</span>
+              <span>SUNDAY (NO ROUTE)</span>
+            </>
+          ) : (
+            <>
+              <span className="text-[10px] text-[#1f6337] dark:text-emerald-300/90 uppercase tracking-wider font-bold">Today Working:</span>
+              <span>{todayWeekday} ROUTE</span>
+            </>
+          )}
         </Link>
       </div>
 

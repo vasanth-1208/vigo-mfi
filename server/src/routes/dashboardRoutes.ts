@@ -1013,7 +1013,8 @@ async function getOrComputeBranchSnapshot(
   dateKey: string,
   isHistoricalDate: boolean,
   forceRefresh: boolean,
-  knownBranchCode?: string
+  knownBranchCode?: string,
+  awaitPersist = false
 ) {
   if (pendingSnapshotInvalidations.size > 0) {
     await Promise.allSettled([...pendingSnapshotInvalidations]);
@@ -1039,7 +1040,7 @@ async function getOrComputeBranchSnapshot(
           { upsert: true, setDefaultsOnInsert: true }
         )
       ).catch(() => {});
-      if (process.env.NODE_ENV === 'test') {
+      if (process.env.NODE_ENV === 'test' || awaitPersist) {
         await savePromise;
       }
     }
@@ -1370,5 +1371,107 @@ router.get('/charts', async (req: Request, res: Response) => {
     res.status(500).json({ success: false, message: error.message });
   }
 });
+
+let snapshotWarmupInFlight: Promise<{ generated: number; skipped: number; branches: number }> | null = null;
+let snapshotSchedulerStarted = false;
+
+/** Build YYYY-MM-DD (IST) keys going back `days` calendar days from today. */
+function buildIstDateKeysBack(days: number): { todayKey: string; dateKeys: string[] } {
+  const safeDays = Math.max(0, Math.min(90, Math.floor(days)));
+  const istNowMs = Date.now() + 5.5 * 3600 * 1000;
+  const todayKey = new Date(istNowMs).toISOString().split('T')[0];
+  const dateKeys: string[] = [];
+  for (let offset = safeDays; offset >= 0; offset -= 1) {
+    dateKeys.push(new Date(istNowMs - offset * 86400 * 1000).toISOString().split('T')[0]);
+  }
+  return { todayKey, dateKeys };
+}
+
+/** Pre-populate DashboardSnapshot (and DailyLedgerSnapshot) for today + past `days` days across all active branches. */
+export async function warmRecentDashboardSnapshots(days = 30): Promise<{ generated: number; skipped: number; branches: number }> {
+  if (snapshotWarmupInFlight) return snapshotWarmupInFlight;
+  snapshotWarmupInFlight = (async () => {
+    const { todayKey, dateKeys } = buildIstDateKeysBack(days);
+    const branches: any[] = await withTenant('PP', () =>
+      Branch.find({ active: true }).select('_id code name').sort({ createdAt: 1 }).lean()
+    );
+    let generated = 0;
+    let skipped = 0;
+
+    for (const b of branches) {
+      const existingHistorical = await withTenant(String(b._id), () =>
+        DashboardSnapshot.find({
+          branchId: b._id,
+          dateKey: { $in: dateKeys.filter((d) => d < todayKey) },
+          isHistorical: true
+        })
+          .select('dateKey')
+          .lean()
+      ).catch(() => []);
+      const existingSet = new Set(existingHistorical.map((x: any) => String(x.dateKey)));
+
+      for (const dk of dateKeys) {
+        const isHist = dk < todayKey;
+        if (isHist && existingSet.has(dk)) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await getOrComputeBranchSnapshot(b._id, dk, isHist, false, b.code, true);
+          generated += 1;
+        } catch (err: any) {
+          console.error(`[DashboardWarmup] Failed ${b.code || b._id} @ ${dk}:`, err?.message || err);
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    return { generated, skipped, branches: branches.length };
+  })().finally(() => {
+    snapshotWarmupInFlight = null;
+  });
+  return snapshotWarmupInFlight;
+}
+
+function getMsUntilNextIstMidnightPlus(minuteOffset = 5): number {
+  const istOffsetMs = 5.5 * 3600 * 1000;
+  const nowUtc = Date.now();
+  const istNow = new Date(nowUtc + istOffsetMs);
+  const nextMidnightIstAsUtc = Date.UTC(
+    istNow.getUTCFullYear(),
+    istNow.getUTCMonth(),
+    istNow.getUTCDate() + 1,
+    0,
+    minuteOffset,
+    0,
+    0
+  );
+  return Math.max(60_000, nextMidnightIstAsUtc - istOffsetMs - nowUtc);
+}
+
+/** Schedule non-blocking DashboardSnapshot warm-up 15s after boot and daily at 00:05 AM IST. */
+export function startDashboardSnapshotScheduler(): void {
+  if (snapshotSchedulerStarted || process.env.NODE_ENV === 'test') return;
+  snapshotSchedulerStarted = true;
+
+  const scheduleNextDailyRun = () => {
+    const delayMs = getMsUntilNextIstMidnightPlus(5);
+    const timer = setTimeout(async () => {
+      try {
+        await warmRecentDashboardSnapshots(30);
+      } catch {
+        // non-fatal background warmup
+      } finally {
+        scheduleNextDailyRun();
+      }
+    }, delayMs);
+    timer.unref();
+  };
+
+  const bootTimer = setTimeout(() => {
+    warmRecentDashboardSnapshots(30).catch(() => {});
+  }, 15_000);
+  bootTimer.unref();
+  scheduleNextDailyRun();
+}
 
 export default router;

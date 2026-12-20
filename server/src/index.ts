@@ -17,7 +17,7 @@ import cashbookRoutes from './routes/cashbookRoutes';
 import expenseRoutes from './routes/expenseRoutes';
 import transferRoutes from './routes/transferRoutes';
 import reportRoutes from './routes/reportRoutes';
-import dashboardRoutes from './routes/dashboardRoutes';
+import dashboardRoutes, { startDashboardSnapshotScheduler } from './routes/dashboardRoutes';
 import enquiryRoutes from './routes/enquiryRoutes';
 import loanTierRoutes from './routes/loanTierRoutes';
 import masterDataRoutes from './routes/masterDataRoutes';
@@ -106,6 +106,7 @@ if (process.env.NODE_ENV !== 'test') {
   connectDB().then(() => {
     app.listen(ENV.PORT, () => {
       console.log(`VIGO MFI API Server running on port ${ENV.PORT}`);
+      startDashboardSnapshotScheduler();
     });
   });
 }

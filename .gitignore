@@ -50,8 +50,7 @@ backups/
 dump/
 *.gz
 
-# Deployment overrides
-client/public/_redirects
+# Deployment overrides (kept tracked for Cloudflare Pages / SPA fallback)
 
 # Excel workbooks, documents & source spreadsheets
 files/

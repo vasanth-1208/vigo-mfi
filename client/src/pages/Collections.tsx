@@ -152,10 +152,7 @@ const getTodayWeekday = (): string => {
   })
     .format(new Date())
     .toUpperCase();
-  if (DAYS.includes(todayName)) {
-    return todayName;
-  }
-  return 'MONDAY';
+  return todayName || 'MONDAY';
 };
 
 const getTodayDateString = () => getIstDateString();

@@ -38,13 +38,21 @@ const RENDER_BACKEND_API = 'https://vigo-mfi.onrender.com/api';
 function getApiBase(): string {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
   // If explicitly configured to a real backend URL, use it
-  if (envUrl && !envUrl.includes('netlify.app') && envUrl !== '/api') {
+  if (envUrl && !envUrl.includes('netlify.app') && !envUrl.includes('pages.dev') && envUrl !== '/api') {
     return envUrl.endsWith('/api') ? envUrl : `${envUrl}/api`;
   }
-  // On Netlify production, call Render directly to bypass Netlify's ~26s proxy 504 gateway timeout
-  // while local dev continues using Vite's /api loopback proxy.
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('netlify.app')) {
-    return RENDER_BACKEND_API;
+  // On any hosted domain (Cloudflare Pages, Netlify, custom domain), call Render directly
+  // while localhost dev continues using Vite's /api loopback proxy.
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    const isLocalHost =
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '[::1]' ||
+      host.endsWith('.local');
+    if (!isLocalHost) {
+      return RENDER_BACKEND_API;
+    }
   }
   return '/api';
 }

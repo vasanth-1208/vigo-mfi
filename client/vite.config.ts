@@ -26,7 +26,7 @@ function pwaPrecacheManifestPlugin(): Plugin {
             walk(full);
           } else {
             const rel = '/' + path.relative(distDir, full).replace(/\\/g, '/');
-            if (rel === '/sw.js' || rel === '/_redirects' || rel.endsWith('.map')) continue;
+            if (rel === '/sw.js' || rel === '/_redirects' || rel === '/_headers' || rel.endsWith('.map')) continue;
             assets.push(rel);
           }
         }
