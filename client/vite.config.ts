@@ -60,6 +60,35 @@ export default defineConfig({
     }
   },
   build: {
-    chunkSizeWarningLimit: 2000
+    chunkSizeWarningLimit: 2000,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          minSize: 20000,
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /[/\\]node_modules[/\\](react|react-dom|react-router|react-router-dom|scheduler)[/\\]/,
+              priority: 30
+            },
+            {
+              name: 'export-vendor',
+              test: /[/\\]node_modules[/\\](jspdf|html2canvas|html2canvas-pro|xlsx|dompurify|canvg)[/\\]/,
+              priority: 25
+            },
+            {
+              name: 'ui-vendor',
+              test: /[/\\]node_modules[/\\](@tanstack|lucide-react)[/\\]/,
+              priority: 20
+            },
+            {
+              name: 'vendor',
+              test: /[/\\]node_modules[/\\]/,
+              priority: 10
+            }
+          ]
+        }
+      }
+    }
   }
 });

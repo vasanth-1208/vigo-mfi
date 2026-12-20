@@ -43,7 +43,7 @@ Access control is enforced across both API middleware (`server/src/middleware/ro
 ```text
 VIGO MFI/
 ├── client/                  # React 19 + TypeScript + Vite 8 + Tailwind CSS v4 frontend
-│   ├── public/              # PWA icons, manifest.json, sw.js, Netlify _redirects
+│   ├── public/              # PWA icons, manifest.json, sw.js, Cloudflare _redirects & _headers
 │   └── src/
 │       ├── components/      # Layout, Navbar, Sidebar, MobileBottomNav, TakeToCoverPanel, UI primitives
 │       ├── context/         # AuthContext, BranchContext, PwaContext, SidebarContext, ThemeContext
@@ -66,8 +66,7 @@ VIGO MFI/
 │       └── utils/           # Date, phone validation, loan status, branch scope helpers
 ├── package.json             # Root workspace scripts
 ├── .env.example             # Server/root environment template
-├── render.yaml              # Render backend deployment config
-└── netlify.toml             # Netlify frontend deployment + /api proxy config
+└── render.yaml              # Render backend deployment config
 ```
 
 ---
@@ -158,4 +157,4 @@ npm --prefix client run lint
 ## 6. Deployment
 
 - **Backend (Render — `render.yaml`)**: Node web service rooted at `server/` (`npm install && npm run build` -> `npm start`), with `MONGODB_URI` and `JWT_SECRET` supplied in Render environment variables.
-- **Frontend (Netlify — `netlify.toml`)**: Builds `client/dist` via `npm --prefix server ci --include=dev && npm --prefix client ci --include=dev && npm run build`, rewrites `/api/*` to the backend API, and falls back to `/index.html` for client-side routing.
+- **Frontend (Cloudflare Pages — `client/public/_redirects` & `_headers`)**: Builds `client/dist` via `npm --prefix client ci && npm --prefix client run build`, sets `VITE_API_URL=https://vigo-mfi-cf.onrender.com`, enforces edge cache headers, and falls back to `/index.html` for client-side routing.

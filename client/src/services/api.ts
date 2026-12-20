@@ -32,17 +32,16 @@ export function isOfflineOrNetworkError(err: any): boolean {
   );
 }
 
-// Live Render backend URL (overridable via VITE_API_URL in .env / hosting dashboard)
+// Live Render backend URL (overridable via VITE_API_URL in .env / Cloudflare Pages)
 const RENDER_BACKEND_API = 'https://vigo-mfi-cf.onrender.com/api';
 
 function getApiBase(): string {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
   // If explicitly configured to a real backend URL, use it
-  if (envUrl && !envUrl.includes('netlify.app') && !envUrl.includes('pages.dev') && envUrl !== '/api') {
+  if (envUrl && !envUrl.includes('pages.dev') && envUrl !== '/api') {
     return envUrl.endsWith('/api') ? envUrl : `${envUrl}/api`;
   }
-  // On any hosted domain (Cloudflare Pages, Netlify, custom domain), call Render directly
-  // while localhost dev continues using Vite's /api loopback proxy.
+  // On Cloudflare Pages / custom domains, call Render directly while localhost uses Vite's /api proxy.
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
     const isLocalHost =
@@ -58,6 +57,17 @@ function getApiBase(): string {
 }
 
 export const API_BASE = getApiBase();
+
+// Pre-warm Render backend while unauthenticated users enter login credentials
+if (
+  typeof window !== 'undefined' &&
+  typeof fetch === 'function' &&
+  API_BASE.startsWith('http') &&
+  navigator.onLine &&
+  !authStorage.getToken()
+) {
+  fetch(`${API_BASE}/health`, { method: 'GET' }).catch(() => {});
+}
 
 let forceRefreshDepth = 0;
 
