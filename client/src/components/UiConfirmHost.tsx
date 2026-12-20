@@ -76,11 +76,12 @@ export const UiConfirmHost: React.FC = () => {
   };
 
   useEffect(() => {
+    const queue = queueRef.current;
     setUiDialogHandler((request) => {
       return new Promise<UiDialogResult>((resolve) => {
-        queueRef.current.push({ request, resolve });
+        queue.push({ request, resolve });
         if (!activeRef.current) {
-          const next = queueRef.current.shift() || null;
+          const next = queue.shift() || null;
           activeRef.current = next;
           setInputValue(next?.request.kind === 'prompt' ? (next.request.defaultValue ?? '') : '');
           setActive(next);
@@ -101,8 +102,8 @@ export const UiConfirmHost: React.FC = () => {
         );
         activeRef.current = null;
       }
-      while (queueRef.current.length > 0) {
-        const item = queueRef.current.shift();
+      while (queue.length > 0) {
+        const item = queue.shift();
         if (!item) continue;
         item.resolve(
           item.request.kind === 'prompt'
@@ -129,6 +130,34 @@ export const UiConfirmHost: React.FC = () => {
     }
     openNext();
   };
+
+  useEffect(() => {
+    if (!active) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const current = activeRef.current;
+        if (!current) return;
+        activeRef.current = null;
+        setActive(null);
+        if (current.request.kind === 'prompt') {
+          current.resolve({ kind: 'prompt', value: null });
+        } else if (current.request.kind === 'alert') {
+          current.resolve({ kind: 'alert' });
+        } else {
+          current.resolve({ kind: 'confirm', accepted: false });
+        }
+        if (queueRef.current.length > 0) {
+          const next = queueRef.current.shift() || null;
+          activeRef.current = next;
+          setInputValue(next?.request.kind === 'prompt' ? (next.request.defaultValue ?? '') : '');
+          setActive(next);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [active]);
 
   if (!active) return null;
 

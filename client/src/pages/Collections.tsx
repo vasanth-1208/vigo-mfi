@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -480,6 +480,10 @@ export const Collections: React.FC = () => {
   const [actionTargetInstId, setActionTargetInstId] = useState<string | null>(null);
   const [actionTargetLabel, setActionTargetLabel] = useState<string>('');
   const [remarks, setRemarks] = useState('');
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
+  const submittingLoanIdsRef = useRef<Set<string>>(new Set());
+  const payingGroupIdRef = useRef<string | null>(null);
+  const isSubmittingActionRef = useRef(false);
 
   const isCollectionStaff = user?.role === 'COLLECTION_STAFF';
 
@@ -879,6 +883,7 @@ export const Collections: React.FC = () => {
     },
     onSuccess: async (data: any, variables: any) => {
       if (variables?.loanId) {
+        submittingLoanIdsRef.current.delete(String(variables.loanId));
         setPayingLoanIds(prev => {
           const next = { ...prev };
           delete next[variables.loanId];
@@ -1005,6 +1010,7 @@ export const Collections: React.FC = () => {
     },
     onError: async (err: any, variables: any) => {
       if (variables?.loanId) {
+        submittingLoanIdsRef.current.delete(String(variables.loanId));
         setPayingLoanIds(prev => {
           const next = { ...prev };
           delete next[variables.loanId];
@@ -1121,7 +1127,8 @@ export const Collections: React.FC = () => {
     returnSavings = true
   ) => {
     if (!member.expectedAmount || member.expectedAmount <= 0) return;
-    if (payingLoanIds[member.loanId]) return;
+    const loanKey = String(member.loanId);
+    if (payingLoanIds[member.loanId] || submittingLoanIdsRef.current.has(loanKey)) return;
 
     const existingOutbox = outboxByLoanId[member.loanId] || [];
     const alreadyQueued = existingOutbox.some(
@@ -1134,10 +1141,25 @@ export const Collections: React.FC = () => {
       return;
     }
 
-    const authAndLoc = await resolveCollectionSubmitAuthAndLocation();
-    if (!authAndLoc) return;
-
+    submittingLoanIdsRef.current.add(loanKey);
     setPayingLoanIds(prev => ({ ...prev, [member.loanId]: true }));
+
+    let authAndLoc: { ok: boolean; collectionLocation?: CapturedLocation } | null = null;
+    try {
+      authAndLoc = await resolveCollectionSubmitAuthAndLocation();
+    } catch {
+      authAndLoc = null;
+    }
+    if (!authAndLoc) {
+      submittingLoanIdsRef.current.delete(loanKey);
+      setPayingLoanIds(prev => {
+        const next = { ...prev };
+        delete next[member.loanId];
+        return next;
+      });
+      return;
+    }
+
     if (navigator.onLine) {
       setOptimisticPaidLoans(prev => ({
         ...prev,
@@ -1227,7 +1249,8 @@ export const Collections: React.FC = () => {
     selectedCa?: { _id?: string; label?: string; accountNumber: string },
     returnSavings = true
   ) => {
-    if (payingGroupId === item.group?._id) return;
+    const groupKey = String(item.group?._id || '');
+    if (!groupKey || payingGroupId === groupKey || payingGroupIdRef.current === groupKey) return;
     const unpaidMembers = item.members?.filter((m: any) => {
       const queuedForLoan = (outboxByLoanId[m.loanId] || []).some(
         (q) => (q.status === 'PENDING' || q.status === 'SYNCING' || q.status === 'FAILED' || q.status === 'CONFLICT') && q.actionType === 'COLLECT'
@@ -1242,8 +1265,15 @@ export const Collections: React.FC = () => {
       return;
     }
 
-    const authAndLoc = await resolveCollectionSubmitAuthAndLocation();
-    if (!authAndLoc) return;
+    payingGroupIdRef.current = groupKey;
+    setPayingGroupId(item.group?._id);
+
+    const authAndLoc = await resolveCollectionSubmitAuthAndLocation().catch(() => null);
+    if (!authAndLoc) {
+      payingGroupIdRef.current = null;
+      setPayingGroupId(null);
+      return;
+    }
 
     const queueGroupItemsOffline = async () => {
       const itemsToQueue: OfflineCollectionItem[] = unpaidMembers.map((m: any) => ({
@@ -1371,6 +1401,7 @@ export const Collections: React.FC = () => {
         uiAlert(err.message || 'Failed to record group collection');
       }
     } finally {
+      payingGroupIdRef.current = null;
       setPayingGroupId(null);
     }
   };
@@ -1496,7 +1527,7 @@ export const Collections: React.FC = () => {
 
   const handleActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (recordMutation.isPending) return;
+    if (recordMutation.isPending || isSubmittingActionRef.current) return;
 
     const parsedAmt = parseFloat(actionAmount);
     if (!actionMember || isNaN(parsedAmt) || parsedAmt <= 0) return;
@@ -1512,7 +1543,15 @@ export const Collections: React.FC = () => {
       }
     }
 
-    const authAndLoc = await resolveCollectionSubmitAuthAndLocation();
+    isSubmittingActionRef.current = true;
+    setIsSubmittingAction(true);
+    let authAndLoc: { ok: boolean; collectionLocation?: CapturedLocation } | null = null;
+    try {
+      authAndLoc = await resolveCollectionSubmitAuthAndLocation();
+    } finally {
+      isSubmittingActionRef.current = false;
+      setIsSubmittingAction(false);
+    }
     if (!authAndLoc) return;
 
     const isAdvance = actionTab === 'ADVANCE';
@@ -4333,10 +4372,10 @@ export const Collections: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={recordMutation.isPending}
+                    disabled={recordMutation.isPending || isSubmittingAction}
                     className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                   >
-                    {recordMutation.isPending ? 'Saving...' : 'Save Payment'}
+                    {recordMutation.isPending || isSubmittingAction ? 'Saving...' : 'Save Payment'}
                   </button>
                 </div>
               </form>
@@ -4774,10 +4813,10 @@ export const Collections: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={recordMutation.isPending}
+                    disabled={recordMutation.isPending || isSubmittingAction}
                     className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                   >
-                    {recordMutation.isPending ? 'Recording Advance...' : 'Record Advance Collection'}
+                    {recordMutation.isPending || isSubmittingAction ? 'Recording Advance...' : 'Record Advance Collection'}
                   </button>
                 </div>
               </form>

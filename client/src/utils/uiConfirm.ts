@@ -53,10 +53,10 @@ function inferAlertMetadata(rawMsg: string): { title: string; tone: UiConfirmTon
   if (/\b(failed|unable to|could not|error)\b/i.test(msg)) {
     return { title: 'Action Failed', tone: 'danger' };
   }
-  if (/\b(invalid|overlap|overlapping|gap in|must match|must equal|earlier than)\b/i.test(msg)) {
+  if (/\b(invalid|overlap|overlapping|gap in|must match|must equal|must be|earlier than|digits)\b/i.test(msg)) {
     return { title: 'Check Required', tone: 'danger' };
   }
-  if (/\b(cannot be altered|already approved|must be approved|offline|still offline|only field collection|please|select|mandatory|required|must be different)\b/i.test(msg)) {
+  if (/\b(cannot be altered|already approved|must be approved|offline|still offline|only field collection|please|select|mandatory|required|must be different|at least|enter valid|connect to internet)\b/i.test(msg)) {
     return { title: 'Notice', tone: 'warning' };
   }
   if (/\b(successfully|saved|approved|recorded|updated|deleted|transferred|paid and booked|merged|realigned|submitted)\b/i.test(msg)) {

@@ -81,7 +81,7 @@ export const Logs: React.FC = () => {
     refetchInterval: 5 * 60 * 1000
   });
 
-  const { data: deletedData, isLoading: deletedLoading } = useQuery({
+  const { data: deletedData, isLoading: deletedLoading, dataUpdatedAt: deletedDataUpdatedAt } = useQuery({
     queryKey: ['deletedRecords7d', selectedBranchId, delSourceFilter, debouncedDelSearch.trim(), delPage],
     queryFn: () =>
       api.getDeletedRecords({
@@ -94,6 +94,9 @@ export const Logs: React.FC = () => {
     enabled: isDeleted7dMode,
     refetchInterval: 5 * 60 * 1000
   });
+
+  const [initialNowMs] = useState(() => Date.now());
+  const referenceNowMs = deletedDataUpdatedAt > 0 ? deletedDataUpdatedAt : initialNowMs;
 
   const deletedRecords: any[] = deletedData?.records || [];
   const delPagination = deletedData?.pagination || { page: 1, limit: 50, total: deletedRecords.length, pages: 1 };
@@ -501,7 +504,7 @@ export const Logs: React.FC = () => {
                           timeZone: 'Asia/Kolkata'
                         })
                       : '-';
-                    const expMs = rec.expiresAt ? new Date(rec.expiresAt).getTime() - Date.now() : 0;
+                    const expMs = rec.expiresAt ? new Date(rec.expiresAt).getTime() - referenceNowMs : 0;
                     const daysLeft = Math.max(0, Math.ceil(expMs / (24 * 60 * 60 * 1000)));
                     return (
                       <tr key={rec._id} className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#163322]/60">

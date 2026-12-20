@@ -29,9 +29,10 @@ export const GpsPromptHost: React.FC = () => {
   const activeRef = useRef<PendingPrompt | null>(null);
 
   useEffect(() => {
+    const queue = queueRef.current;
     const showNext = () => {
-      if (activeRef.current || queueRef.current.length === 0) return;
-      const next = queueRef.current.shift() || null;
+      if (activeRef.current || queue.length === 0) return;
+      const next = queue.shift() || null;
       activeRef.current = next;
       setActivePrompt(next);
     };
@@ -42,7 +43,7 @@ export const GpsPromptHost: React.FC = () => {
 
     setGpsUiPromptHandler((payload) => {
       return new Promise<boolean>((resolve) => {
-        queueRef.current.push({ payload, resolve });
+        queue.push({ payload, resolve });
         showNext();
       });
     });
@@ -54,8 +55,8 @@ export const GpsPromptHost: React.FC = () => {
         activeRef.current.resolve(false);
         activeRef.current = null;
       }
-      while (queueRef.current.length > 0) {
-        queueRef.current.shift()?.resolve(false);
+      while (queue.length > 0) {
+        queue.shift()?.resolve(false);
       }
     };
   }, []);
@@ -72,6 +73,27 @@ export const GpsPromptHost: React.FC = () => {
       setActivePrompt(next);
     }
   };
+
+  useEffect(() => {
+    if (!activePrompt) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const current = activeRef.current;
+        if (!current) return;
+        activeRef.current = null;
+        setActivePrompt(null);
+        current.resolve(false);
+        if (queueRef.current.length > 0) {
+          const next = queueRef.current.shift() || null;
+          activeRef.current = next;
+          setActivePrompt(next);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activePrompt]);
 
   if (!activePrompt && !acquiring) return null;
 
