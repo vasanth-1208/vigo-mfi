@@ -41,7 +41,7 @@ export const Dashboard: React.FC = () => {
     ? selectedDate.split('-').reverse().join('/')
     : todayDateStr.split('-').reverse().join('/');
 
-  const { data: metricsData, isLoading: loadingMetrics, isFetching, isError, error } = useQuery({
+  const { data: metricsData, isLoading: loadingMetrics, isFetching, isPlaceholderData, isError, error } = useQuery({
     queryKey: ['dashboardMetrics', selectedBranchId, selectedDate],
     queryFn: () => api.getDashboardMetrics({
       branchId: selectedBranchId,
@@ -91,7 +91,7 @@ export const Dashboard: React.FC = () => {
   };
 
   const metrics = metricsData?.metrics;
-  const isInitialLoading = loadingMetrics && !metrics;
+  const isInitialLoading = (loadingMetrics && !metrics) || (isFetching && isPlaceholderData);
 
   const totalLoanAmountGiven = metrics?.totalLoanAmountGiven || 0;
   const totalMembersGiven = metrics?.totalMembersGiven || 0;

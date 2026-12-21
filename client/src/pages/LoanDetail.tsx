@@ -845,13 +845,13 @@ export const LoanDetail: React.FC = () => {
                             {isExpanded ? 'Hide' : 'Show'}
                           </button>
                         </div>
-                        {inst.paidDate && (
+                        {inst.paidDate && ((inst.paidAmount || 0) > 0 || inst.status === 'WAIVED' || inst.status === 'DISCOUNT' || (inst.status === 'PAID' && (inst.expectedAmount || 0) <= 0)) && (
                           <span className="text-[10px] text-emerald-700 font-medium">
                             Latest: {new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
                           </span>
                         )}
                       </div>
-                    ) : inst.paidDate ? (
+                    ) : inst.paidDate && ((inst.paidAmount || 0) > 0 || inst.status === 'WAIVED' || inst.status === 'DISCOUNT' || (inst.status === 'PAID' && (inst.expectedAmount || 0) <= 0)) ? (
                       <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
                     ) : (
                       <span className="text-slate-400 dark:text-stone-500">—</span>

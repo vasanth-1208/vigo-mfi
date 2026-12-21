@@ -247,11 +247,83 @@ export const App: React.FC = () => {
       });
 
     let invalidateTimer: number | null = null;
-    const handleGlobalMutation = () => {
+    const pendingRoots = new Set<string>();
+    const getMutationQueryRoots = (endpoint = '', method = ''): string[] | null => {
+      const ep = endpoint.split('?')[0].toLowerCase();
+      const upperMethod = method.toUpperCase();
+      if (ep.startsWith('/users')) {
+        return ['users', 'usersDirectory', 'staffList', 'staffUsersList', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/loan-tiers')) {
+        return ['loanTiers', 'loanPresets', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/enquiries')) {
+        return ['enquiries', 'customers', 'groups', 'loans', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/km')) {
+        return ep.includes('/pay') || ep.includes('fuel') || ep.includes('payout') || ep.includes('approve')
+          ? ['kmLogs', 'expenses', 'dailyLedger', 'cashbook', 'dashboardMetrics', 'deletedRecords7d']
+          : ['kmLogs', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/take-to-cover')) {
+        return ['takeToCover', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/customers')) {
+        const roots = ['customers', 'customersList', 'customer', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'reloans', 'pendingFollowUps', 'deletedRecords7d'];
+        if (upperMethod !== 'PUT') roots.push('dashboardMetrics', 'dashboardCharts');
+        return roots;
+      }
+      if (ep.startsWith('/groups')) {
+        return ['groups', 'groupsList', 'group', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'reloans', 'dashboardMetrics', 'dashboardCharts', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/branches')) {
+        return ['branches', 'branchesList', 'dashboardMetrics', 'dashboardCharts', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/logs')) {
+        return ['auditLogs', 'collectionReversalRequests', 'deletedRecords7d'];
+      }
+      if (
+        ep.startsWith('/collections') ||
+        ep.startsWith('/loans') ||
+        ep.startsWith('/expenses') ||
+        ep.startsWith('/cashbook') ||
+        ep.startsWith('/transfers') ||
+        ep.startsWith('/pending') ||
+        ep.startsWith('/master-data')
+      ) {
+        return [
+          'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'loansList', 'loan', 'loanDetails',
+          'customers', 'customersList', 'customer', 'groups', 'groupsList', 'group',
+          'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'cashbook', 'denominations', 'takeToCover',
+          'expenses', 'expenseCategories', 'transfers', 'dashboardMetrics', 'dashboardCharts',
+          'auditLogs', 'collectionReversalRequests', 'deletedRecords7d', 'reportDaily', 'reportWeekly',
+          'reportMonthly', 'reportPendingEmi', 'reportProfitLoss', 'dailyReport'
+        ];
+      }
+      return null;
+    };
+
+    const handleGlobalMutation = (event: Event) => {
+      const detail = (event as CustomEvent<{ endpoint?: string; method?: string }>).detail || {};
+      const roots = getMutationQueryRoots(detail.endpoint, detail.method);
+      if (roots === null) {
+        pendingRoots.add('*');
+      } else {
+        for (const r of roots) pendingRoots.add(r);
+      }
       if (invalidateTimer) window.clearTimeout(invalidateTimer);
       invalidateTimer = window.setTimeout(() => {
         invalidateTimer = null;
-        void queryClient.invalidateQueries();
+        if (pendingRoots.has('*')) {
+          pendingRoots.clear();
+          void queryClient.invalidateQueries();
+          return;
+        }
+        const rootsToInvalidate = Array.from(pendingRoots);
+        pendingRoots.clear();
+        void queryClient.invalidateQueries({
+          predicate: (q) => rootsToInvalidate.includes(String(q.queryKey?.[0] || ''))
+        });
       }, 150);
     };
     window.addEventListener('app:mutation-success', handleGlobalMutation);

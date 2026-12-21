@@ -35,18 +35,27 @@ const WEEKDAYS_MON_SUN = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'
 const DAY_NAMES_UTC = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 
 const PNL_CACHE_TTL_MS = 45 * 1000;
+const INTEREST_EARNED_CACHE_TTL_MS = 5 * 60 * 1000;
 const pnlReportCache = new Map<string, { data: any; expiresAt: number }>();
 const pnlInFlight = new Map<string, Promise<any>>();
+const interestEarnedCache = new Map<string, { value: number; expiresAt: number }>();
+const interestEarnedInFlight = new Map<string, Promise<number>>();
 
 export function invalidatePnlCache(branchId?: any) {
   if (!branchId) {
     pnlReportCache.clear();
+    interestEarnedCache.clear();
     return;
   }
   const bStr = String(branchId);
   for (const key of Array.from(pnlReportCache.keys())) {
     if (key.startsWith(`${bStr}|`) || key.includes(bStr) || key.startsWith('ALL|')) {
       pnlReportCache.delete(key);
+    }
+  }
+  for (const key of Array.from(interestEarnedCache.keys())) {
+    if (key.startsWith(`${bStr}|`) || key.startsWith('ALL|')) {
+      interestEarnedCache.delete(key);
     }
   }
 }
@@ -1503,7 +1512,7 @@ async function augmentPaymentsWithLedgerReceipts(
   startDate?: Date | null,
   endDate?: Date | null,
   scopedLoanIds?: any[],
-  options: { populateRefs?: boolean; includePriorBeforeStart?: boolean } = {}
+  options: { populateRefs?: boolean; includePriorBeforeStart?: boolean; preloadedAllPayments?: any[] } = {}
 ): Promise<{ payments: any[]; priorPayments: any[] }> {
   if (scopedLoanIds && scopedLoanIds.length === 0) {
     return { payments: realPeriodPayments, priorPayments: [] };
@@ -1534,40 +1543,42 @@ async function augmentPaymentsWithLedgerReceipts(
     return { payments: realPeriodPayments, priorPayments: [] };
   }
 
-  const [allCandidateInsts, allCandidateRealPays] = await Promise.all([
-    Installment.find({ loanId: { $in: candidateLoanIds }, paidAmount: { $gt: 0 } })
-      .select('_id loanId installmentNumber dueDate paidDate paidAmount status remarks')
-      .sort({ installmentNumber: 1 })
-      .lean(),
-    Payment.find({ loanId: { $in: candidateLoanIds }, isReversed: false })
-      .select('_id loanId amount paymentDate paymentMethod receiptNumber allocations')
-      .lean()
+  const preloadedPays = options.preloadedAllPayments;
+  const [instPaidAgg, realPaidAgg] = await Promise.all([
+    Installment.aggregate([
+      { $match: { loanId: { $in: candidateLoanIds }, paidAmount: { $gt: 0 } } },
+      { $group: { _id: '$loanId', total: { $sum: { $ifNull: ['$paidAmount', 0] } } } }
+    ]),
+    preloadedPays
+      ? Promise.resolve(null)
+      : Payment.aggregate([
+          { $match: { loanId: { $in: candidateLoanIds }, isReversed: false } },
+          { $group: { _id: '$loanId', total: { $sum: { $ifNull: ['$amount', 0] } } } }
+        ])
   ]);
 
-  const instsByLoan = new Map<string, any[]>();
   const instPaidSumByLoan = new Map<string, number>();
-  for (const inst of allCandidateInsts) {
-    const lid = String(inst.loanId);
-    let arr = instsByLoan.get(lid);
-    if (!arr) {
-      arr = [];
-      instsByLoan.set(lid, arr);
-    }
-    arr.push(inst);
-    instPaidSumByLoan.set(lid, (instPaidSumByLoan.get(lid) || 0) + (Number(inst.paidAmount) || 0));
+  for (const row of instPaidAgg as any[]) {
+    if (row?._id) instPaidSumByLoan.set(String(row._id), Number(row.total) || 0);
   }
 
-  const realPaysByLoan = new Map<string, any[]>();
+  const preloadedRealPaysByLoan = new Map<string, any[]>();
   const realPaidSumByLoan = new Map<string, number>();
-  for (const p of allCandidateRealPays) {
-    const lid = String(p.loanId);
-    let arr = realPaysByLoan.get(lid);
-    if (!arr) {
-      arr = [];
-      realPaysByLoan.set(lid, arr);
+  if (preloadedPays) {
+    for (const p of preloadedPays) {
+      const lid = String(p.loanId);
+      let arr = preloadedRealPaysByLoan.get(lid);
+      if (!arr) {
+        arr = [];
+        preloadedRealPaysByLoan.set(lid, arr);
+      }
+      arr.push(p);
+      realPaidSumByLoan.set(lid, (realPaidSumByLoan.get(lid) || 0) + (Number(p.amount) || 0));
     }
-    arr.push(p);
-    realPaidSumByLoan.set(lid, (realPaidSumByLoan.get(lid) || 0) + (Number(p.amount) || 0));
+  } else {
+    for (const row of (realPaidAgg || []) as any[]) {
+      if (row?._id) realPaidSumByLoan.set(String(row._id), Number(row.total) || 0);
+    }
   }
 
   const uncoveredLoanIds = candidateLoanIds.filter((id: any) => {
@@ -1586,7 +1597,48 @@ async function augmentPaymentsWithLedgerReceipts(
       .populate('groupId', 'name collectionDay groupCode staffId staffName')
       .populate('branchId', 'name');
   }
-  const uncoveredLoans = await loanMetaQuery.lean();
+
+  const [uncoveredLoans, uncoveredInsts, uncoveredRealPays] = await Promise.all([
+    loanMetaQuery.lean(),
+    Installment.find({ loanId: { $in: uncoveredLoanIds }, paidAmount: { $gt: 0 } })
+      .select('_id loanId installmentNumber dueDate paidDate paidAmount status remarks')
+      .sort({ installmentNumber: 1 })
+      .lean(),
+    preloadedPays
+      ? Promise.resolve(null)
+      : Payment.find({ loanId: { $in: uncoveredLoanIds }, isReversed: false })
+          .select('_id loanId amount paymentDate paymentMethod receiptNumber allocations')
+          .lean()
+  ]);
+
+  const instsByLoan = new Map<string, any[]>();
+  for (const inst of uncoveredInsts) {
+    const lid = String(inst.loanId);
+    let arr = instsByLoan.get(lid);
+    if (!arr) {
+      arr = [];
+      instsByLoan.set(lid, arr);
+    }
+    arr.push(inst);
+  }
+
+  const realPaysByLoan = new Map<string, any[]>();
+  if (preloadedPays) {
+    for (const id of uncoveredLoanIds) {
+      const lid = String(id);
+      realPaysByLoan.set(lid, preloadedRealPaysByLoan.get(lid) || []);
+    }
+  } else {
+    for (const p of uncoveredRealPays || []) {
+      const lid = String(p.loanId);
+      let arr = realPaysByLoan.get(lid);
+      if (!arr) {
+        arr = [];
+        realPaysByLoan.set(lid, arr);
+      }
+      arr.push(p);
+    }
+  }
 
   const startTs = startDate ? startDate.getTime() : null;
   const endTs = endDate ? endDate.getTime() : null;
@@ -2881,23 +2933,58 @@ export class ReportService {
     return Buffer.from(buf);
   }
 
+  public static invalidateInterestEarnedCache(branchId?: any): void {
+    invalidatePnlCache(branchId);
+  }
+
   // Lightweight Dashboard helper: computes exact P&L interestEarned without populates or row allocations
-  public static async compileInterestEarnedFast(filter: { branchId?: string; endDate?: string }): Promise<number> {
-    if (filter.branchId) {
-      return withTenant(String(filter.branchId), () => this._compileInterestEarnedForTenant(filter));
+  public static async compileInterestEarnedFast(filter: { branchId?: string; endDate?: string; forceRefresh?: boolean }): Promise<number> {
+    const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh;
+    const cacheKey = `${filter.branchId || 'ALL'}|${filter.endDate || 'ALL'}`;
+    if (useCache) {
+      const cached = interestEarnedCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+      }
+      const inFlight = interestEarnedInFlight.get(cacheKey);
+      if (inFlight) {
+        return inFlight;
+      }
     }
-    const activeBranches = await getCachedActiveBranches();
-    const hasMd = Boolean(getSecondaryConnection());
-    const branchesToCompile = activeBranches.filter((b: any) => !isSecondaryBranch(String(b._id)) || hasMd);
-    if (branchesToCompile.length === 0) {
-      return withTenant('PP', () => this._compileInterestEarnedForTenant(filter));
+
+    const computePromise = (async (): Promise<number> => {
+      if (filter.branchId) {
+        return withTenant(String(filter.branchId), () => this._compileInterestEarnedForTenant(filter));
+      }
+      const activeBranches = await getCachedActiveBranches();
+      const hasMd = Boolean(getSecondaryConnection());
+      const branchesToCompile = activeBranches.filter((b: any) => !isSecondaryBranch(String(b._id)) || hasMd);
+      if (branchesToCompile.length === 0) {
+        return withTenant('PP', () => this._compileInterestEarnedForTenant(filter));
+      }
+      const totals = await Promise.all(
+        branchesToCompile.map((b: any) =>
+          withTenant(String(b._id), () => this._compileInterestEarnedForTenant({ ...filter, branchId: String(b._id) }))
+        )
+      );
+      return totals.reduce((s, n) => s + (Number(n) || 0), 0);
+    })();
+
+    if (useCache) {
+      interestEarnedInFlight.set(cacheKey, computePromise);
     }
-    const totals = await Promise.all(
-      branchesToCompile.map((b: any) =>
-        withTenant(String(b._id), () => this._compileInterestEarnedForTenant({ ...filter, branchId: String(b._id) }))
-      )
-    );
-    return totals.reduce((s, n) => s + (Number(n) || 0), 0);
+
+    try {
+      const value = await computePromise;
+      if (useCache) {
+        interestEarnedCache.set(cacheKey, { value, expiresAt: Date.now() + INTEREST_EARNED_CACHE_TTL_MS });
+      }
+      return value;
+    } finally {
+      if (useCache) {
+        interestEarnedInFlight.delete(cacheKey);
+      }
+    }
   }
 
   private static async _compileInterestEarnedForTenant(filter: { branchId?: string; endDate?: string }): Promise<number> {
@@ -2911,61 +2998,436 @@ export class ReportService {
       e = getUtcDayBounds(filter.endDate).endOfDay;
     }
 
-    const loanSelect = '_id principal interestAmount savingsAmount';
+    const loanSelect = '_id status totalPaid principal interestAmount savingsAmount';
     const paymentSelect = '_id loanId paymentDate amount paymentMethod allocations receiptNumber remarks';
     const instSelect = 'loanId installmentNumber allocatedPrincipal allocatedInterest allocatedSavings';
 
-    const loanQuery: any = { ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } };
-    const paymentQuery: any = { ...baseQuery, isReversed: false };
-
-    let loans: any[];
-    let payments: any[];
-
-    if (s && e) {
-      paymentQuery.paymentDate = { $gte: s, $lte: e };
-      let instPaidLoanIds: any[] = [];
-      [payments, instPaidLoanIds] = await Promise.all([
-        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean(),
-        Installment.distinct('loanId', {
-          ...baseQuery,
-          paidAmount: { $gt: 0 },
-          status: { $nin: ['DISCOUNT', 'WAIVED'] },
-          $or: [
-            { paidDate: { $gte: s, $lte: e } },
-            { paidDate: null, dueDate: { $gte: s, $lte: e } }
-          ]
-        })
-      ]);
-      const paidLoanIds = Array.from(
-        new Set([...payments.map((p: any) => p.loanId), ...instPaidLoanIds].filter(Boolean).map((id: any) => String(id)))
-      );
-      loanQuery.$or = [
-        ...(paidLoanIds.length > 0 ? [{ _id: { $in: paidLoanIds } }] : []),
-        { disbursedDate: { $gte: s, $lte: e } },
-        { closedDate: { $gte: s, $lte: e } }
-      ];
-      loans = await Loan.find(loanQuery).select(loanSelect).lean();
-    } else {
-      [loans, payments] = await Promise.all([
-        Loan.find(loanQuery).select(loanSelect).lean(),
-        Payment.find(paymentQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean()
-      ]);
-    }
+    const loans = await Loan.find({ ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } })
+      .select(loanSelect)
+      .lean();
+    if (loans.length === 0) return 0;
 
     const scopedLoanIds = loans.map((l: any) => l._id);
+
+    const periodCond: any[] = s && e
+      ? [{ $gte: ['$paymentDate', s] }, { $lte: ['$paymentDate', e] }]
+      : [];
+    const instCandDateCond: any[] = s && e
+      ? [{
+          $or: [
+            { $and: [{ $gte: ['$paidDate', s] }, { $lte: ['$paidDate', e] }] },
+            { $and: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $gte: ['$dueDate', s] }, { $lte: ['$dueDate', e] }] }
+          ]
+        }]
+      : [];
+    const synthPaidDateCond: any[] = s && e
+      ? [{ $gte: ['$paidDate', s] }, { $lte: ['$paidDate', e] }]
+      : [];
+
+    const allocTotExpr = {
+      $ifNull: [
+        '$$a.amount',
+        {
+          $add: [
+            { $ifNull: ['$$a.principalPortion', 0] },
+            { $ifNull: ['$$a.interestPortion', 0] },
+            { $ifNull: ['$$a.savingsPortion', 0] }
+          ]
+        }
+      ]
+    };
+    const allocPortSumExpr = {
+      $add: [
+        { $ifNull: ['$$a.principalPortion', 0] },
+        { $ifNull: ['$$a.interestPortion', 0] },
+        { $ifNull: ['$$a.savingsPortion', 0] }
+      ]
+    };
+
+    const [payAgg, instAgg] = await Promise.all([
+      Payment.aggregate([
+        { $match: { loanId: { $in: scopedLoanIds }, isReversed: false } },
+        {
+          $project: {
+            loanId: 1,
+            amount: { $ifNull: ['$amount', 0] },
+            isDiscount: { $eq: [{ $toUpper: { $ifNull: ['$paymentMethod', ''] } }, 'DISCOUNT'] },
+            inPeriod: periodCond.length > 0 ? { $and: periodCond } : { $literal: true },
+            allocs: { $ifNull: ['$allocations', []] }
+          }
+        },
+        {
+          $project: {
+            loanId: 1,
+            amount: 1,
+            isDiscount: 1,
+            inPeriod: 1,
+            allocCount: { $size: '$allocs' },
+            payInterestSum: {
+              $sum: {
+                $map: {
+                  input: '$allocs',
+                  as: 'a',
+                  in: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $gt: [allocTotExpr, 0] },
+                          { $eq: [allocPortSumExpr, allocTotExpr] },
+                          { $gt: [allocPortSumExpr, 0] }
+                        ]
+                      },
+                      { $ifNull: ['$$a.interestPortion', 0] },
+                      0
+                    ]
+                  }
+                }
+              }
+            },
+            badAllocCount: {
+              $size: {
+                $filter: {
+                  input: '$allocs',
+                  as: 'a',
+                  cond: {
+                    $and: [
+                      { $gt: [allocTotExpr, 0] },
+                      {
+                        $not: [
+                          {
+                            $and: [
+                              { $eq: [allocPortSumExpr, allocTotExpr] },
+                              { $gt: [allocPortSumExpr, 0] }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          $group: {
+            _id: '$loanId',
+            allRealTotal: { $sum: '$amount' },
+            periodAllocInterest: {
+              $sum: { $cond: [{ $and: ['$inPeriod', { $not: '$isDiscount' }] }, '$payInterestSum', 0] }
+            },
+            needsFallback: {
+              $max: {
+                $cond: [
+                  {
+                    $and: [
+                      '$inPeriod',
+                      { $not: '$isDiscount' },
+                      { $or: [{ $eq: ['$allocCount', 0] }, { $gt: ['$badAllocCount', 0] }] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          }
+        }
+      ]),
+      Installment.aggregate([
+        { $match: { loanId: { $in: scopedLoanIds }, paidAmount: { $gt: 0 } } },
+        {
+          $group: {
+            _id: '$loanId',
+            instPaidSum: { $sum: { $ifNull: ['$paidAmount', 0] } },
+            instInPeriodCandCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $not: [{ $in: ['$status', ['DISCOUNT', 'WAIVED']] }] },
+                      ...instCandDateCond
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            nullPaidDateCount: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $ne: ['$status', 'DISCOUNT'] }, { $eq: [{ $ifNull: ['$paidDate', null] }, null] }] },
+                  1,
+                  0
+                ]
+              }
+            },
+            synthInterest: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $ne: ['$status', 'DISCOUNT'] }, ...synthPaidDateCond] },
+                  {
+                    $min: [
+                      { $max: [0, { $ifNull: ['$allocatedInterest', 0] }] },
+                      {
+                        $max: [
+                          0,
+                          {
+                            $subtract: [
+                              { $ifNull: ['$paidAmount', 0] },
+                              { $max: [0, { $ifNull: ['$allocatedPrincipal', 0] }] }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  0
+                ]
+              }
+            }
+          }
+        }
+      ])
+    ]);
+
+    const payAggMap = new Map<string, any>(payAgg.map((r: any) => [String(r._id), r]));
+    const instAggMap = new Map<string, any>(instAgg.map((r: any) => [String(r._id), r]));
+
+    let grandI = 0;
+    const fallbackLoanIds: any[] = [];
+
+    for (const l of loans as any[]) {
+      const lid = String(l._id);
+      const pStat = payAggMap.get(lid);
+      const iStat = instAggMap.get(lid);
+      const realTotal = pStat ? Number(pStat.allRealTotal) || 0 : 0;
+
+      if (pStat?.needsFallback) {
+        fallbackLoanIds.push(l._id);
+        continue;
+      }
+
+      const hasUncoveredInPeriod = Boolean(
+        iStat &&
+        iStat.instInPeriodCandCount > 0 &&
+        Number(iStat.instPaidSum || 0) > realTotal + 0.01
+      );
+
+      if (hasUncoveredInPeriod) {
+        if (realTotal === 0 && !(s && e && iStat.nullPaidDateCount > 0)) {
+          const isClosedOrSettled = ['CLOSED', 'SETTLED'].includes(String(l.status || '').toUpperCase());
+          const loanTotalPaid = Number(l.totalPaid);
+          if (!(isClosedOrSettled && Number.isFinite(loanTotalPaid) && realTotal >= loanTotalPaid - 0.01)) {
+            grandI += Number(iStat.synthInterest) || 0;
+          }
+        } else {
+          fallbackLoanIds.push(l._id);
+        }
+        continue;
+      }
+
+      if (pStat?.periodAllocInterest) {
+        grandI += Number(pStat.periodAllocInterest) || 0;
+      }
+    }
+
+    if (fallbackLoanIds.length === 0) {
+      return grandI;
+    }
+
+    const fallbackLoans = loans.filter((l: any) => fallbackLoanIds.some((id) => String(id) === String(l._id)));
+    const fallbackPayQuery: any = { loanId: { $in: fallbackLoanIds }, isReversed: false };
+    if (s && e) fallbackPayQuery.paymentDate = { $gte: s, $lte: e };
+
+    const payments = await Payment.find(fallbackPayQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean();
+
+    const paymentsByFallbackLoan = new Map<string, any[]>();
+    for (const p of payments) {
+      const lid = String(p.loanId);
+      let arr = paymentsByFallbackLoan.get(lid);
+      if (!arr) {
+        arr = [];
+        paymentsByFallbackLoan.set(lid, arr);
+      }
+      arr.push(p);
+    }
+
+    const cleanMixedLoanIds: any[] = [];
+    const fullFallbackLoanIds: any[] = [];
+    const fullFallbackPayments: any[] = [];
+    const cleanTouchedInstIdSet = new Set<string>();
+
+    for (const fl of fallbackLoans as any[]) {
+      const lid = String(fl._id);
+      const lPays = paymentsByFallbackLoan.get(lid) || [];
+      const hasOnlyIdAllocs = lPays.every(
+        (p) =>
+          String(p.paymentMethod || '').toUpperCase() === 'DISCOUNT' ||
+          (Array.isArray(p.allocations) &&
+            p.allocations.length > 0 &&
+            p.allocations.every((a: any) => Boolean(a?.installmentId)))
+      );
+
+      if (!s && !e && hasOnlyIdAllocs) {
+        cleanMixedLoanIds.push(fl._id);
+        for (const p of lPays) {
+          for (const a of p.allocations || []) {
+            if (a?.installmentId) cleanTouchedInstIdSet.add(String(a.installmentId));
+          }
+        }
+      } else {
+        fullFallbackLoanIds.push(fl._id);
+        fullFallbackPayments.push(...lPays);
+      }
+    }
+
+    const loanById = new Map<string, any>(fallbackLoans.map((l: any) => [String(l._id), l]));
+
+    if (cleanMixedLoanIds.length > 0) {
+      const touchedInstObjIds = Array.from(cleanTouchedInstIdSet).map((id) => new mongoose.Types.ObjectId(id));
+      const [untouchedAgg, touchedInsts] = await Promise.all([
+        Installment.aggregate([
+          {
+            $match: {
+              loanId: { $in: cleanMixedLoanIds },
+              paidAmount: { $gt: 0 },
+              status: { $ne: 'DISCOUNT' },
+              ...(touchedInstObjIds.length > 0 ? { _id: { $nin: touchedInstObjIds } } : {})
+            }
+          },
+          {
+            $group: {
+              _id: '$loanId',
+              synthInterest: {
+                $sum: {
+                  $min: [
+                    { $max: [0, { $ifNull: ['$allocatedInterest', 0] }] },
+                    {
+                      $max: [
+                        0,
+                        {
+                          $subtract: [
+                            { $ifNull: ['$paidAmount', 0] },
+                            { $max: [0, { $ifNull: ['$allocatedPrincipal', 0] }] }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]),
+        touchedInstObjIds.length > 0
+          ? Installment.find({ _id: { $in: touchedInstObjIds } })
+              .select('_id loanId installmentNumber dueDate paidDate paidAmount status allocatedPrincipal allocatedInterest allocatedSavings')
+              .lean()
+          : Promise.resolve([])
+      ]);
+
+      const untouchedIntMap = new Map<string, number>(
+        untouchedAgg.map((r: any) => [String(r._id), Number(r.synthInterest) || 0])
+      );
+      const touchedInstMap = new Map<string, any>(touchedInsts.map((i: any) => [String(i._id), i]));
+      const coveredByInstId = new Map<string, number>();
+
+      for (const lidObj of cleanMixedLoanIds) {
+        const lid = String(lidObj);
+        const lObj = loanById.get(lid);
+        const lPays = paymentsByFallbackLoan.get(lid) || [];
+        const pStat = payAggMap.get(lid);
+        const realTotal = pStat ? Number(pStat.allRealTotal) || 0 : 0;
+        const iStat = instAggMap.get(lid);
+        const hasUncovered = Number(iStat?.instPaidSum || 0) > realTotal + 0.01;
+        const isClosedOrSettled = ['CLOSED', 'SETTLED'].includes(String(lObj?.status || '').toUpperCase());
+        const loanTotalPaid = Number(lObj?.totalPaid);
+        const skipSynthetic =
+          !hasUncovered ||
+          (isClosedOrSettled && Number.isFinite(loanTotalPaid) && realTotal >= loanTotalPaid - 0.01);
+
+        if (!skipSynthetic) {
+          grandI += untouchedIntMap.get(lid) || 0;
+        }
+
+        const instUsed = new Map<string, { p: number; i: number; s: number }>();
+        for (const p of lPays) {
+          if (String(p.paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;
+          for (const a of p.allocations || []) {
+            const iid = a?.installmentId ? String(a.installmentId) : '';
+            if (iid && (Number(a.amount) || 0) > 0) {
+              coveredByInstId.set(iid, (coveredByInstId.get(iid) || 0) + (Number(a.amount) || 0));
+            }
+          }
+        }
+
+        if (!skipSynthetic) {
+          const touchedForLoan = touchedInsts.filter((inst: any) => String(inst.loanId) === lid);
+          for (const inst of touchedForLoan) {
+            const iid = String(inst._id);
+            const paidAmt = Number(inst.paidAmount) || 0;
+            const covered = coveredByInstId.get(iid) || 0;
+            const remaining = Math.round((paidAmt - covered) * 100) / 100;
+            if (paidAmt > 0 && remaining > 0 && inst.status !== 'DISCOUNT') {
+              const capP = Math.max(0, inst.allocatedPrincipal || 0);
+              const capI = Math.max(0, inst.allocatedInterest || 0);
+              const capS = Math.max(0, inst.allocatedSavings || 0);
+              const sp = waterfallSplit(remaining, capP, capI, capS);
+              grandI += sp.i;
+              instUsed.set(iid, { p: sp.p, i: sp.i, s: sp.s });
+            }
+          }
+        }
+
+        for (const p of lPays) {
+          if (String(p.paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;
+          for (const a of p.allocations || []) {
+            const tot = a.amount || (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+            if (tot <= 0) continue;
+            const iid = String(a.installmentId);
+            const inst = touchedInstMap.get(iid);
+            const used = instUsed.get(iid) || { p: 0, i: 0, s: 0 };
+            const portSum = (a.principalPortion || 0) + (a.interestPortion || 0) + (a.savingsPortion || 0);
+            if (portSum === tot && portSum > 0) {
+              grandI += a.interestPortion;
+              used.p += a.principalPortion;
+              used.i += a.interestPortion;
+              used.s += a.savingsPortion || 0;
+              instUsed.set(iid, used);
+            } else {
+              const capP = Math.max(0, (inst ? inst.allocatedPrincipal : (lObj?.principal || 0)) - used.p);
+              const capI = Math.max(0, (inst ? inst.allocatedInterest : (lObj?.interestAmount || 0)) - used.i);
+              const capS = Math.max(0, (inst ? inst.allocatedSavings : (lObj?.savingsAmount || 0)) - used.s);
+              const sp = waterfallSplit(tot, capP, capI, capS);
+              grandI += sp.i;
+              used.p += sp.p;
+              used.i += sp.i;
+              used.s += sp.s;
+              instUsed.set(iid, used);
+            }
+          }
+        }
+      }
+    }
+
+    if (fullFallbackLoanIds.length === 0) {
+      return grandI;
+    }
+
     const { payments: augmentedPayments } = await augmentPaymentsWithLedgerReceipts(
       baseQuery,
-      payments,
+      fullFallbackPayments,
       s,
       e,
-      scopedLoanIds,
-      { includePriorBeforeStart: false }
+      fullFallbackLoanIds,
+      { includePriorBeforeStart: false, preloadedAllPayments: (!s && !e) ? fullFallbackPayments : undefined }
     );
     const sortedPayments = augmentedPayments.sort(
       (a: any, b: any) => new Date(a.paymentDate || a.createdAt || 0).getTime() - new Date(b.paymentDate || b.createdAt || 0).getTime()
     );
 
-    const loanById = new Map<string, any>(loans.map((l: any) => [String(l._id), l]));
     const needingInstIds = getLoanIdsNeedingInstallments(sortedPayments).filter(id => loanById.has(id));
     const loanInstallments = needingInstIds.length > 0
       ? await Installment.find({ loanId: { $in: needingInstIds } }).select(instSelect).lean()
@@ -2991,7 +3453,6 @@ export class ReportService {
 
     const instUsedMap = new Map<string, { p: number; i: number; s: number }>();
     const loanUsedMap = new Map<string, { p: number; i: number; s: number }>();
-    let grandI = 0;
 
     for (const p of sortedPayments) {
       if (String((p as any).paymentMethod || '').toUpperCase() === 'DISCOUNT') continue;

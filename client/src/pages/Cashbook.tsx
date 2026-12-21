@@ -19,7 +19,9 @@ import {
   Layers,
   Loader2,
   ClipboardList,
-  MapPin
+  MapPin,
+  Eye,
+  Plus
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
@@ -34,7 +36,18 @@ import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
-import { uiAlert } from '../utils/uiConfirm';
+import { uiAlert, uiConfirm } from '../utils/uiConfirm';
+
+const isAutoVarianceNote = (text?: string): boolean => {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  return (
+    t.startsWith('Unapproved staff handover(s)') ||
+    t.startsWith('Counted cash includes unapproved staff rollover') ||
+    t.startsWith('Unapproved staff rollover:') ||
+    t.startsWith('Vault tally variance of ₹')
+  );
+};
 
 type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER';
 
@@ -129,6 +142,8 @@ export const Cashbook: React.FC = () => {
   };
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [takeToCoverAddSignal, setTakeToCoverAddSignal] = useState(0);
+  const [takeToCoverSearch, setTakeToCoverSearch] = useState('');
   const [partnerFormData, setPartnerFormData] = useState({
     type: 'CREDIT' as 'CREDIT' | 'DEBIT',
     partnerName: '',
@@ -250,12 +265,28 @@ export const Cashbook: React.FC = () => {
     reasonInput: string;
     certifyVault: boolean;
   } | null>(null);
+  const [manualNotesTouched, setManualNotesTouched] = useState<{
+    base: typeof emptyDenomForm;
+    touched: boolean;
+  } | null>(null);
+  const [viewingStaffDenom, setViewingStaffDenom] = useState<{
+    staffName: string;
+    sessionNumber: 1 | 2;
+    saved: any | null;
+    expectedTotal: number;
+    grossTotal: number;
+    savingsRefundDeduction: number;
+    caExpectedTotal: number;
+    statusLabel: string;
+    closedAt?: any;
+  } | null>(null);
 
   // Denomination Save Mutation
   const saveDenomMutation = useMutation({
     mutationFn: (payload: any) => api.saveDenominations(payload),
     onSuccess: () => {
       setEditedDenomState(null);
+      setManualNotesTouched(null);
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       uiAlert('Denomination tally successfully saved.');
@@ -370,7 +401,21 @@ export const Cashbook: React.FC = () => {
     return '';
   }, [unapprovedStaffInfo, isTallied, isVaultClosed, variance]);
 
-  const handleSaveDenominations = (e?: React.FormEvent) => {
+  const isUserEditingNotes = Boolean(
+    manualNotesTouched && manualNotesTouched.base === baseDenomForm && manualNotesTouched.touched
+  );
+  const displayedNotes = useMemo(() => {
+    if (editedDenomState && editedDenomState.base === baseDenomForm && isUserEditingNotes) {
+      return editedDenomState.form.notes;
+    }
+    const baseNote = isAutoVarianceNote(baseDenomForm.notes) ? suggestedVarianceNote : baseDenomForm.notes;
+    if (editedDenomState && editedDenomState.base === baseDenomForm) {
+      return isAutoVarianceNote(editedDenomState.form.notes) ? suggestedVarianceNote : editedDenomState.form.notes;
+    }
+    return baseNote;
+  }, [editedDenomState, baseDenomForm, isUserEditingNotes, suggestedVarianceNote]);
+
+  const handleSaveDenominations = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isPastDenomDate) {
       uiAlert('Denominations for yesterday and previous days cannot be altered.');
@@ -383,17 +428,27 @@ export const Cashbook: React.FC = () => {
 
     if (hasUnapproved || hasVariance) {
       setSaveConfirmModal({
-        reasonInput: (denomForm.notes || '').trim() || suggestedVarianceNote,
+        reasonInput: (displayedNotes || '').trim() || suggestedVarianceNote,
         certifyVault: hasUnapproved
       });
       return;
     }
 
+    const ok = await uiConfirm({
+      title: isVaultClosed ? 'Re-Save & Certify Daily Denomination?' : 'Save & Certify Daily Denomination?',
+      subtitle: `${selectedBranch?.name || 'Branch'} • ${selectedDate}`,
+      message: `${isVaultClosed ? 'Vault denomination is already closed for this date. Confirm overwriting' : 'Confirm saving'} physical vault tally: Total Counted ₹${totalVaultCounted.toLocaleString('en-IN')} vs System Balance ₹${currentSystemCash.toLocaleString('en-IN')} (0 Variance).`,
+      tone: 'warning',
+      confirmLabel: isVaultClosed ? 'Yes, Re-Save Tally' : 'Yes, Save & Certify'
+    });
+    if (!ok) return;
+
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
-      ...denomForm
+      ...denomForm,
+      notes: displayedNotes
     });
   };
 
@@ -520,64 +575,145 @@ export const Cashbook: React.FC = () => {
     }
   };
 
+  // Excel Export Handler for Take to Cover Register
+  const handleExportTakeToCover = async () => {
+    try {
+      setIsExporting(true);
+      const token = authStorage.getToken();
+      const searchParams = new URLSearchParams();
+      if (selectedBranchId) searchParams.append('branchId', selectedBranchId);
+      if (takeToCoverSearch.trim()) searchParams.append('search', takeToCoverSearch.trim());
+
+      const res = await fetch(`${API_BASE}/cashbook/take-to-cover/export?${searchParams.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+
+      if (!res.ok) {
+        const errorJson = await res.json().catch(() => ({}));
+        throw new Error(errorJson.message || `Download failed with status ${res.status}`);
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition');
+      const branchCode = selectedBranch?.code || (selectedBranchId ? 'BRANCH' : 'ALL');
+      let filename = `VIGO_TakeToCover_${branchCode}_${getIstDateString()}.xlsx`;
+      if (disposition && disposition.includes('filename=')) {
+        const match = disposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) filename = match[1];
+      }
+
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      uiAlert(`Take to Cover Export Failed: ${err.message || 'Please check your connection and try again.'}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-black text-stone-900 tracking-tight">
-            Cashbook & General Ledger
+            {activeTab === 'DENOMINATIONS'
+              ? 'Denomination Counter & Tally'
+              : activeTab === 'TAKE_TO_COVER'
+                ? 'Take to Cover Amount'
+                : 'Cashbook & General Ledger'}
           </h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
-            Double-entry financial journal tracking physical vault cash, collections, loan disbursements, and bank transactions
+            {activeTab === 'DENOMINATIONS'
+              ? 'Physical vault cash counting, staff handover approvals, and daily branch tally verification'
+              : activeTab === 'TAKE_TO_COVER'
+                ? 'Standalone branch memo register for incoming credits and taken debits — kept separate from Cashbook Balance, Vault Tally, Loans, and Reports'
+                : 'Double-entry financial journal tracking physical vault cash, collections, loan disbursements, and bank transactions'}
           </p>
         </div>
 
-        {/* Global Action / Date / New Journal Entry */}
+        {/* Global Action / Date / New Journal Entry (changes cleanly for Take to Cover tab) */}
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Date Selector */}
-          <div className="flex items-center bg-[#ffffff] border border-[#cde0d3] rounded-2xl p-1 shadow-xs">
-            <button
-              onClick={() => handleShiftDate(-1)}
-              className="p-1.5 text-stone-500 hover:text-stone-900 hover:bg-[#edf5ef] rounded-xl transition cursor-pointer"
-              title="Previous day"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-1.5 px-2">
-              <Calendar className="w-3.5 h-3.5 text-amber-700" />
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => setSelectedDate(e.target.value)}
-                className="bg-transparent text-xs font-bold text-stone-900 focus:outline-none cursor-pointer"
-              />
-            </div>
-            <button
-              onClick={() => handleShiftDate(1)}
-              className="p-1.5 text-stone-500 hover:text-stone-900 hover:bg-[#edf5ef] rounded-xl transition cursor-pointer"
-              title="Next day"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+          {activeTab === 'TAKE_TO_COVER' ? (
+            <>
+              {canCreate && !isConsolidated && (
+                <button
+                  onClick={() => setTakeToCoverAddSignal((n) => n + 1)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 hover:from-emerald-600 hover:to-[#1f6337] transition cursor-pointer"
+                  title="Add a new Take to Cover entry"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Take to Cover</span>
+                </button>
+              )}
 
-          {/* Partner Cash Flow / Capital Adjustment Button (Requires DELETE permission - single branch only) */}
-          {canCreate && !isConsolidated && (
-            <button
-              onClick={() => setIsEntryModalOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 hover:from-emerald-600 hover:to-[#1f6337] transition cursor-pointer"
-              title="Directly add or withdraw partner funds from branch cash balance"
-            >
-              <HandCoins className="w-4 h-4" />
-              <span>Partner Cash (Add / Withdraw)</span>
-            </button>
+              <button
+                onClick={handleExportTakeToCover}
+                disabled={isExporting}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Export Take to Cover register to Excel (.xlsx)"
+              >
+                {isExporting ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                ) : (
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                )}
+                <span>{isExporting ? 'Exporting...' : 'Export Take to Cover (.xlsx)'}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              {/* Date Selector */}
+              <div className="flex items-center bg-[#ffffff] border border-[#cde0d3] rounded-2xl p-1 shadow-xs">
+                <button
+                  onClick={() => handleShiftDate(-1)}
+                  className="p-1.5 text-stone-500 hover:text-stone-900 hover:bg-[#edf5ef] rounded-xl transition cursor-pointer"
+                  title="Previous day"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <div className="flex items-center gap-1.5 px-2">
+                  <Calendar className="w-3.5 h-3.5 text-amber-700" />
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => setSelectedDate(e.target.value)}
+                    className="bg-transparent text-xs font-bold text-stone-900 focus:outline-none cursor-pointer"
+                  />
+                </div>
+                <button
+                  onClick={() => handleShiftDate(1)}
+                  className="p-1.5 text-stone-500 hover:text-stone-900 hover:bg-[#edf5ef] rounded-xl transition cursor-pointer"
+                  title="Next day"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Partner Cash Flow / Capital Adjustment Button (Requires DELETE permission - single branch only) */}
+              {canCreate && !isConsolidated && (
+                <button
+                  onClick={() => setIsEntryModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 hover:from-emerald-600 hover:to-[#1f6337] transition cursor-pointer"
+                  title="Directly add or withdraw partner funds from branch cash balance"
+                >
+                  <HandCoins className="w-4 h-4" />
+                  <span>Partner Cash (Add / Withdraw)</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
 
       {/* Navigation Tabs Bar with Right-Corner Export Action */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-1 border-b border-[#dcebe0]">
+      <div className="flex flex-wrap items-center justify-between gap-3 -mt-1 pb-3 border-b border-[#dcebe0]">
         <div className="flex items-center gap-2 overflow-x-auto">
           <button
             onClick={() => handleTabChange('DAILY_LEDGER')}
@@ -613,20 +749,22 @@ export const Cashbook: React.FC = () => {
           </button>
         </div>
 
-        {/* Right Corner: Export Cashbook (.xlsx) Button */}
-        <button
-          onClick={handleExportCashbook}
-          disabled={isExporting}
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          title="Export full double-entry statement, physical vault denomination tally, and detailed registers to Excel"
-        >
-          {isExporting ? (
-            <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
-          ) : (
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-          )}
-          <span>{isExporting ? 'Exporting...' : 'Export Cashbook (.xlsx)'}</span>
-        </button>
+        {/* Right Corner: Export Cashbook (.xlsx) Button (other two tabs only) */}
+        {activeTab !== 'TAKE_TO_COVER' && (
+          <button
+            onClick={handleExportCashbook}
+            disabled={isExporting}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Export full double-entry statement, physical vault denomination tally, and detailed registers to Excel"
+          >
+            {isExporting ? (
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+            ) : (
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            )}
+            <span>{isExporting ? 'Exporting...' : 'Export Cashbook (.xlsx)'}</span>
+          </button>
+        )}
       </div>
 
       {/* ======================================================== */}
@@ -2076,7 +2214,7 @@ export const Cashbook: React.FC = () => {
                     <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px]">
                       <span className="font-bold">Vault Denomination Closed</span>
                       <span className="font-mono font-black">
-                        {new Date(denomData.collectionBreakdown.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(denomData.collectionBreakdown.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}
                         {denomData.collectionBreakdown.vaultClosedByName ? ` • ${denomData.collectionBreakdown.vaultClosedByName}` : ''}
                       </span>
                     </div>
@@ -2135,7 +2273,7 @@ export const Cashbook: React.FC = () => {
                     </div>
 
                     {/* Variance & Unapproved Staff Explanation + Reason Box */}
-                    {(!isTallied || unapprovedStaffInfo.sessions.length > 0 || Boolean((denomForm.notes || '').trim())) && (
+                    {(!isTallied || unapprovedStaffInfo.sessions.length > 0 || Boolean((displayedNotes || '').trim())) && (
                       <div className={`p-3 rounded-xl border space-y-2 text-[11px] ${
                         !isTallied
                           ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/50 text-stone-800 dark:text-stone-200'
@@ -2208,32 +2346,27 @@ export const Cashbook: React.FC = () => {
                           <div className="space-y-1 pt-0.5">
                             <div className="flex items-center justify-between gap-2">
                               <label className="font-bold text-stone-700 dark:text-stone-300 text-[10px] uppercase tracking-wider">
-                                Variance / Handover Reason (Saved with Tally)
+                                Variance / Handover Reason (Auto-updated, Editable)
                               </label>
-                              {suggestedVarianceNote && (denomForm.notes || '').trim() !== suggestedVarianceNote && (
-                                <button
-                                  type="button"
-                                  onClick={() => setDenomForm((prev) => ({ ...prev, notes: suggestedVarianceNote }))}
-                                  className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 underline cursor-pointer hover:opacity-80"
-                                >
-                                  Fill Auto Reason
-                                </button>
-                              )}
                             </div>
                             <textarea
                               rows={2}
-                              value={denomForm.notes || ''}
-                              onChange={(e) => setDenomForm((prev) => ({ ...prev, notes: e.target.value }))}
+                              value={displayedNotes}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setManualNotesTouched({ base: baseDenomForm, touched: val.trim() !== '' });
+                                setDenomForm((prev) => ({ ...prev, notes: val }));
+                              }}
                               placeholder={suggestedVarianceNote || 'Enter reason for variance or unapproved staff handover...'}
                               className="w-full px-2.5 py-1.5 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-lg text-[11px] font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
                             />
                           </div>
-                        ) : (denomForm.notes || '').trim() ? (
+                        ) : (displayedNotes || '').trim() ? (
                           <div className="px-2 py-1.5 rounded-lg bg-white/80 dark:bg-[#0d1d14]/80 border border-amber-200/80 dark:border-amber-800/40">
                             <span className="font-bold text-[10px] uppercase tracking-wider text-stone-500 dark:text-stone-400 block">
                               Saved Reason / Note
                             </span>
-                            <span className="font-semibold text-stone-900 dark:text-stone-100">{denomForm.notes}</span>
+                            <span className="font-semibold text-stone-900 dark:text-stone-100">{displayedNotes}</span>
                           </div>
                         ) : null}
                       </div>
@@ -2306,21 +2439,45 @@ export const Cashbook: React.FC = () => {
                       const sessCaTotal = Number(sessInfo?.caTotal || 0);
                       const sessClosedAt = sessInfo?.closedAt || (sessNum === 1 ? info.s1ClosedAt : info.s2ClosedAt);
 
+                      const statusLabel = saved?.approvalStatus || (sessNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING');
+
                       return (
                         <div key={`${normKey}-${sessNum}`} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-black text-stone-900 dark:text-stone-100 uppercase">{info.staffName} (S{sessNum})</span>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                              saved?.approvalStatus === 'APPROVED'
-                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                                : saved?.approvalStatus === 'REJECTED'
-                                ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
-                                : sessNum === 2 && !info.s1ClosedAt
-                                ? 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700'
-                                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
-                            }`}>
-                              {saved?.approvalStatus || (sessNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING')}
-                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setViewingStaffDenom({
+                                    staffName: saved?.staffName || info.staffName,
+                                    sessionNumber: sessNum,
+                                    saved: saved || null,
+                                    expectedTotal: sessExpectedTotal,
+                                    grossTotal: sessGrossTotal,
+                                    savingsRefundDeduction: sessSavingsRefundDeduction,
+                                    caExpectedTotal: sessCaTotal,
+                                    statusLabel,
+                                    closedAt: saved?.closedAt || sessClosedAt
+                                  })
+                                }
+                                title={`View ${info.staffName} Session #${sessNum} denomination breakdown`}
+                                className="p-1 rounded-lg bg-white dark:bg-[#102218] hover:bg-emerald-50 dark:hover:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] text-stone-700 dark:text-stone-200 hover:text-emerald-900 transition cursor-pointer shadow-2xs"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                saved?.approvalStatus === 'APPROVED'
+                                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
+                                  : saved?.approvalStatus === 'REJECTED'
+                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
+                                  : sessNum === 2 && !info.s1ClosedAt
+                                  ? 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700'
+                                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                              }`}>
+                                {statusLabel}
+                              </span>
+                            </div>
                           </div>
                           <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
                             <span>S{sessNum} Handover Due:</span>
@@ -2358,7 +2515,7 @@ export const Cashbook: React.FC = () => {
                           )}
                           {saved?.approvalStatus === 'APPROVED' && sessClosedAt && (
                             <div className="text-[10px] text-emerald-800 dark:text-emerald-300 font-mono font-semibold">
-                              Closed at {new Date(saved.closedAt || sessClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}
+                              Closed at {new Date(saved.closedAt || sessClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}
                             </div>
                           )}
                           {canReviewStaffDenom && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
@@ -2561,7 +2718,7 @@ export const Cashbook: React.FC = () => {
                         {filteredPays.map((p: any) => (
                           <tr key={p.id} className={p.isAfterAnyClose ? 'bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50/80 transition' : 'hover:bg-[#f5faf6] dark:hover:bg-[#1a3326] transition'}>
                             <td className="py-2 px-3 font-mono text-stone-600 dark:text-stone-300 whitespace-nowrap">
-                              {p.recordedAt ? new Date(p.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '—'}
+                              {p.recordedAt ? new Date(p.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'}
                             </td>
                             <td className="py-2 px-3 font-mono font-bold text-stone-900 dark:text-stone-100 whitespace-nowrap">
                               {p.receiptNumber || '—'}
@@ -2647,7 +2804,11 @@ export const Cashbook: React.FC = () => {
       )}
 
       {activeTab === 'TAKE_TO_COVER' && (
-        <TakeToCoverPanel />
+        <TakeToCoverPanel
+          openCreateSignal={takeToCoverAddSignal}
+          searchText={takeToCoverSearch}
+          onSearchTextChange={setTakeToCoverSearch}
+        />
       )}
 
 
@@ -2960,6 +3121,165 @@ export const Cashbook: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Read-Only Staff Denomination Breakdown Modal */}
+      {viewingStaffDenom && (() => {
+        const s = viewingStaffDenom.saved || {};
+        const n500 = Number(s.notes500 || 0);
+        const n200 = Number(s.notes200 || 0);
+        const n100 = Number(s.notes100 || 0);
+        const n50 = Number(s.notes50 || 0);
+        const n20 = Number(s.notes20 || 0);
+        const n10 = Number(s.notes10 || 0);
+        const coins = Number(s.coins || 0);
+        const physTotal = n500 * 500 + n200 * 200 + n100 * 100 + n50 * 50 + n20 * 20 + n10 * 10 + coins;
+        const sbAcc = Number(s.sbAcc || 0);
+        const caAcc = Number(s.caAcc || 0);
+        const submittedTotal = Number(s.total ?? (physTotal + sbAcc + caAcc));
+        const dueTotal = Number(viewingStaffDenom.expectedTotal || 0);
+        const diff = submittedTotal - dueTotal;
+        const rows = [
+          { label: '₹500 Notes', qty: n500, amt: n500 * 500 },
+          { label: '₹200 Notes', qty: n200, amt: n200 * 200 },
+          { label: '₹100 Notes', qty: n100, amt: n100 * 100 },
+          { label: '₹50 Notes', qty: n50, amt: n50 * 50 },
+          { label: '₹20 Notes', qty: n20, amt: n20 * 20 },
+          { label: '₹10 Notes', qty: n10, amt: n10 * 10 }
+        ];
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+            <div className="bg-white dark:bg-[#102218] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+              <div className="bg-[#edf5ef] dark:bg-[#173122] px-5 py-3.5 flex items-center justify-between border-b border-[#dcebe0] dark:border-[#244733]">
+                <div className="flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-emerald-800 dark:text-emerald-400" />
+                  <h3 className="text-sm font-black text-stone-900 dark:text-stone-100 uppercase">
+                    {viewingStaffDenom.staffName} (S{viewingStaffDenom.sessionNumber}) Denomination
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    viewingStaffDenom.statusLabel === 'APPROVED'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : viewingStaffDenom.statusLabel === 'REJECTED'
+                      ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                      : viewingStaffDenom.statusLabel === 'WAIT FOR S1'
+                      ? 'bg-stone-100 text-stone-600 border border-stone-300'
+                      : 'bg-amber-100 text-amber-800 border border-amber-300'
+                  }`}>
+                    {viewingStaffDenom.statusLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setViewingStaffDenom(null)}
+                    className="p-1 rounded-lg hover:bg-[#dcebe0] dark:hover:bg-[#1c3b29] text-stone-600 dark:text-stone-400 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-3 text-xs">
+                {!viewingStaffDenom.saved && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/50 text-amber-900 dark:text-amber-200 font-semibold text-[11px]">
+                    No tally submitted by {viewingStaffDenom.staffName} for Session #{viewingStaffDenom.sessionNumber} on {selectedDate}.
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-[#cde0d3] dark:border-[#244733] overflow-hidden">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-[#f5faf6] dark:bg-[#173122] border-b border-[#cde0d3] dark:border-[#244733] text-stone-600 dark:text-stone-300 font-bold">
+                      <tr>
+                        <th className="py-2 px-3 text-left">Denomination</th>
+                        <th className="py-2 px-3 text-right">Count</th>
+                        <th className="py-2 px-3 text-right">Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#e4efe8] dark:divide-[#1f3b2c] font-mono">
+                      {rows.map((r) => (
+                        <tr key={r.label} className="text-stone-800 dark:text-stone-200">
+                          <td className="py-1.5 px-3 font-sans font-semibold">{r.label}</td>
+                          <td className="py-1.5 px-3 text-right">{r.qty}</td>
+                          <td className="py-1.5 px-3 text-right font-bold">₹{r.amt.toLocaleString('en-IN')}</td>
+                        </tr>
+                      ))}
+                      <tr className="text-stone-800 dark:text-stone-200">
+                        <td className="py-1.5 px-3 font-sans font-semibold">Coins (Total)</td>
+                        <td className="py-1.5 px-3 text-right">—</td>
+                        <td className="py-1.5 px-3 text-right font-bold">₹{coins.toLocaleString('en-IN')}</td>
+                      </tr>
+                      <tr className="bg-[#f5faf6] dark:bg-[#173122] font-bold text-stone-900 dark:text-stone-100">
+                        <td className="py-1.5 px-3 font-sans" colSpan={2}>Physical Cash Subtotal</td>
+                        <td className="py-1.5 px-3 text-right">₹{physTotal.toLocaleString('en-IN')}</td>
+                      </tr>
+                      <tr className="text-stone-800 dark:text-stone-200">
+                        <td className="py-1.5 px-3 font-sans font-semibold" colSpan={2}>SB Acc (Bank Savings Receipts)</td>
+                        <td className="py-1.5 px-3 text-right font-bold">₹{sbAcc.toLocaleString('en-IN')}</td>
+                      </tr>
+                      <tr className="text-stone-800 dark:text-stone-200">
+                        <td className="py-1.5 px-3 font-sans font-semibold" colSpan={2}>CA Acc (Current Account)</td>
+                        <td className="py-1.5 px-3 text-right font-bold">₹{caAcc.toLocaleString('en-IN')}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] space-y-1 font-mono text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="font-sans font-semibold text-stone-600 dark:text-stone-300">Handover Due (S{viewingStaffDenom.sessionNumber}):</span>
+                    <strong className="text-stone-950 dark:text-stone-100">₹{dueTotal.toLocaleString('en-IN')}</strong>
+                  </div>
+                  {viewingStaffDenom.savingsRefundDeduction > 0 && (
+                    <div className="text-[10px] text-rose-800 dark:text-rose-300">
+                      Gross ₹{viewingStaffDenom.grossTotal.toLocaleString('en-IN')} − Savings Refund ₹{viewingStaffDenom.savingsRefundDeduction.toLocaleString('en-IN')}
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span className="font-sans font-semibold text-stone-600 dark:text-stone-300">Total Submitted Tally:</span>
+                    <strong className="text-emerald-800 dark:text-emerald-400">₹{submittedTotal.toLocaleString('en-IN')}</strong>
+                  </div>
+                  {Math.abs(diff) >= 1 && (
+                    <div className="flex justify-between text-rose-700 dark:text-rose-400 font-bold">
+                      <span className="font-sans">Difference:</span>
+                      <span>{diff > 0 ? `+₹${diff.toLocaleString('en-IN')}` : `-₹${Math.abs(diff).toLocaleString('en-IN')}`}</span>
+                    </div>
+                  )}
+                </div>
+
+                {(s.submittedByName || s.approvedByName || viewingStaffDenom.closedAt || s.remarks) && (
+                  <div className="p-2.5 rounded-xl bg-[#f5faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] space-y-1 text-[11px] text-stone-700 dark:text-stone-300">
+                    {s.submittedByName && (
+                      <div>
+                        Submitted by: <strong className="text-stone-900 dark:text-stone-100">{s.submittedByName}</strong>
+                        {s.submittedAt ? ` • ${new Date(s.submittedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}` : ''}
+                      </div>
+                    )}
+                    {s.approvedByName && (
+                      <div>
+                        Reviewed by: <strong className="text-stone-900 dark:text-stone-100">{s.approvedByName}</strong>
+                        {viewingStaffDenom.closedAt ? ` • ${new Date(viewingStaffDenom.closedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}` : ''}
+                      </div>
+                    )}
+                    {s.remarks && (
+                      <div>Remarks: <strong className="text-stone-900 dark:text-stone-100">{s.remarks}</strong></div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setViewingStaffDenom(null)}
+                    className="px-4 py-2 bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#1c3b29] text-stone-800 dark:text-stone-200 rounded-xl text-xs font-bold transition cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

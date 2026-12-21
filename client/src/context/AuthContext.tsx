@@ -102,16 +102,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (cancelled) return;
         if (res.success && res.user) {
           const cleanUser = normalizeUser(res.user);
-          setUser(cleanUser);
+          if (cleanUser) {
+            setUser((prev) => (prev && JSON.stringify(prev) === JSON.stringify(cleanUser) ? prev : cleanUser));
+            authStorage.updateUser(cleanUser);
+            void refreshOfflineAuthSnapshot(cleanUser.username, token, cleanUser);
+          }
           setIsOfflineSession(false);
           try {
             sessionStorage.removeItem(OFFLINE_SESSION_FLAG);
           } catch {
             // ignore
-          }
-          if (cleanUser) {
-            authStorage.updateUser(cleanUser);
-            void refreshOfflineAuthSnapshot(cleanUser.username, token, cleanUser);
           }
         } else {
           logout();
@@ -160,25 +160,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Dynamically refresh user permissions when tab regains focus or periodically while online
+  // Dynamically refresh user permissions strictly on 5-minute interval while online & visible (no tab-switch refetches)
   useEffect(() => {
     if (!token || !isOnline) return;
-    let lastCheckedAt = Date.now();
 
     const syncPermissions = () => {
       if (!navigator.onLine || document.visibilityState !== 'visible') return;
-      const now = Date.now();
-      if (now - lastCheckedAt < 30000) return;
-      lastCheckedAt = now;
       void refreshUser();
     };
 
-    window.addEventListener('focus', syncPermissions);
-    document.addEventListener('visibilitychange', syncPermissions);
     const intervalId = window.setInterval(syncPermissions, 5 * 60 * 1000);
     return () => {
-      window.removeEventListener('focus', syncPermissions);
-      document.removeEventListener('visibilitychange', syncPermissions);
       window.clearInterval(intervalId);
     };
   }, [token, isOnline, refreshUser]);

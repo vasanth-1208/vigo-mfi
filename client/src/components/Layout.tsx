@@ -11,7 +11,7 @@ import { syncOfflineOutbox } from '../utils/offlineSync';
 
 export const Layout: React.FC = () => {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const { selectedBranchId, refreshBranches } = useBranch();
   const mainRef = useRef<HTMLElement | null>(null);
   const [pullDistance, setPullDistance] = useState(0);
@@ -29,6 +29,7 @@ export const Layout: React.FC = () => {
           branchId: selectedBranchId || String(user.branchId || '')
         });
       }
+      void refreshUser();
       refreshBranches();
       // Invalidate all queries while bypassing short server TTL caches so active screens reload live data
       await withForceRefresh(() => queryClient.invalidateQueries());
@@ -48,7 +49,7 @@ export const Layout: React.FC = () => {
         setPullDistance(0);
       }, 500);
     }
-  }, [queryClient, refreshBranches, selectedBranchId, user]);
+  }, [queryClient, refreshBranches, refreshUser, selectedBranchId, user]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (!mainRef.current || isRefreshing) return;

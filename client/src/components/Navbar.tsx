@@ -33,7 +33,7 @@ import { uiConfirm } from '../utils/uiConfirm';
 export const Navbar: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { user, logout, isOnline } = useAuth();
+  const { user, logout, isOnline, refreshUser } = useAuth();
   const {
     accessibleBranches,
     selectedBranchId,
@@ -72,7 +72,6 @@ export const Navbar: React.FC = () => {
     if (!user || !isOnline) return;
     const onMutationSuccess = () => {
       void queryClient.invalidateQueries({ queryKey: ['notifications'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     };
     window.addEventListener('app:mutation-success', onMutationSuccess);
     return () => {
@@ -165,6 +164,7 @@ export const Navbar: React.FC = () => {
           branchId: selectedBranchId || String(user.branchId || '')
         });
       }
+      void refreshUser();
       refreshBranches();
       await withForceRefresh(() => queryClient.invalidateQueries());
       if ('serviceWorker' in navigator) {

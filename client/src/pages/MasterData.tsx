@@ -3983,6 +3983,14 @@ export const MasterData: React.FC = () => {
                           paidAmount: 0,
                           balanceAmount: instForm.expectedAmount || 0
                         });
+                      } else if (nextStatus === 'OVERDUE' && (Number(instForm.paidAmount) || 0) <= 0) {
+                        setInstForm({
+                          ...instForm,
+                          status: 'OVERDUE',
+                          paidDate: '',
+                          paidAmount: 0,
+                          balanceAmount: instForm.expectedAmount || 0
+                        });
                       } else {
                         setInstForm({ ...instForm, status: nextStatus });
                       }

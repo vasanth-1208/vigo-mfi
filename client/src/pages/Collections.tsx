@@ -809,7 +809,7 @@ export const Collections: React.FC = () => {
     });
   };
 
-  const effectiveSheetCollectionDate = selectedDate < entryCollectionDate ? selectedDate : entryCollectionDate;
+  const effectiveSheetCollectionDate = selectedDate;
 
   // Daily Sheet Query (dynamically filtered by selected staff, date, collectionDate, and collection mode LIVE/OVERDUE/ALL)
   const { data: dailySheetData, isLoading: isDailyLoading, isFetching: isDailyFetching, isPlaceholderData: isDailyPlaceholder, dataUpdatedAt: dailySheetUpdatedAt } = useQuery({
@@ -963,11 +963,12 @@ export const Collections: React.FC = () => {
           };
         };
 
+        const paidCollDate = variables?.collectionDate || entryCollectionDate;
         queryClient.setQueriesData({ queryKey: ['dailySheet'] }, (old: any) =>
           old?.groups
             ? {
                 ...old,
-                ...(old.collectedOnCollectionDate !== undefined && isMatchingSelectedDate
+                ...(old.collectedOnCollectionDate !== undefined && old.collectionDate === paidCollDate
                   ? { collectedOnCollectionDate: (old.collectedOnCollectionDate || 0) + paidAmt }
                   : {}),
                 groups: old.groups.map(patchGroupMembers)
@@ -1369,7 +1370,15 @@ export const Collections: React.FC = () => {
         };
       };
       queryClient.setQueriesData({ queryKey: ['dailySheet'] }, (old: any) =>
-        old?.groups ? { ...old, groups: old.groups.map(patchGroup) } : old
+        old?.groups
+          ? {
+              ...old,
+              ...(old.collectedOnCollectionDate !== undefined && old.collectionDate === entryCollectionDate
+                ? { collectedOnCollectionDate: (old.collectedOnCollectionDate || 0) + collectedAmt }
+                : {}),
+              groups: old.groups.map(patchGroup)
+            }
+          : old
       );
       queryClient.setQueriesData({ queryKey: ['weeklySheet'] }, (old: any) =>
         old?.groups ? { ...old, groups: old.groups.map(patchGroup) } : old

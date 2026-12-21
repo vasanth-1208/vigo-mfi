@@ -832,9 +832,15 @@ router.get('/loans/:id/installments', async (req: Request, res: Response) => {
         };
       });
 
+      const hasVisiblePaid =
+        (ins.paidAmount || 0) > 0 ||
+        ['WAIVED', 'DISCOUNT'].includes(ins.status) ||
+        (ins.status === 'PAID' && (ins.expectedAmount || 0) <= 0);
       return {
         ...ins,
-        paidDate: ins.paidDate || (matchedPayments.length > 0 ? matchedPayments[matchedPayments.length - 1].paymentDate : (ins.paidAmount > 0 ? ins.dueDate : null)),
+        paidDate: hasVisiblePaid
+          ? (ins.paidDate || (matchedPayments.length > 0 ? matchedPayments[matchedPayments.length - 1].paymentDate : (ins.paidAmount > 0 ? ins.dueDate : null)))
+          : null,
         payments: matchedPayments
       };
     });
@@ -1733,6 +1739,10 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
         } else {
           inst.status = 'PENDING';
         }
+      }
+
+      if ((inst.paidAmount || 0) <= 0 && !['WAIVED', 'DISCOUNT'].includes(inst.status) && !(inst.status === 'PAID' && (inst.expectedAmount || 0) <= 0)) {
+        inst.paidDate = null;
       }
 
       if (remarks !== undefined) inst.remarks = remarks;

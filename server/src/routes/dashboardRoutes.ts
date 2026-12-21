@@ -50,9 +50,7 @@ const resolveMinCutoffKey = (fromDate?: Date | string | null): string | undefine
   }
   const d = new Date(fromDate);
   if (isNaN(d.getTime())) return undefined;
-  const utcKey = d.toISOString().split('T')[0];
-  const istKey = new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
-  return utcKey < istKey ? utcKey : istKey;
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
 };
 
 const trackPendingInvalidation = (p: Promise<any>) => {
@@ -64,6 +62,7 @@ const trackPendingInvalidation = (p: Promise<any>) => {
 
 export function invalidateDashboardCache(branchId?: any, fromDate?: Date | string | null) {
   invalidateCollectionsCache(branchId);
+  ReportService.invalidateInterestEarnedCache(branchId);
   dashboardChartsCache.clear();
   for (const cb of extraDashboardInvalidators) {
     try {
@@ -135,7 +134,10 @@ async function computeRouteDayTotals(opts: {
     return { todayActual, todayExpected, todayShortfall };
   }
 
-  const [todayRoutePayments, todayRoutePaidInsts] = await Promise.all([
+  const routeLoanSelect =
+    '_id groupId status outstandingTotal disbursedDate loanDate createdAt closedDate collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday';
+
+  const [todayRoutePayments, todayRoutePaidInsts, baseRouteLoans] = await Promise.all([
     Payment.find({
       groupId: { $in: routeGroupIds },
       paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
@@ -146,7 +148,13 @@ async function computeRouteDayTotals(opts: {
       paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
       paidAmount: { $gt: 0 },
       status: { $nin: ['DISCOUNT', 'WAIVED'] }
-    }).select('loanId paidAmount').lean()
+    }).select('loanId paidAmount').lean(),
+    Loan.find({
+      groupId: { $in: routeGroupIds },
+      status: { $in: historicalMode ? [...DISBURSED_LOAN_STATUSES] : [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] }
+    })
+      .select(routeLoanSelect)
+      .lean()
   ]);
 
   const realPaidLoanSet = new Set(todayRoutePayments.map(p => String(p.loanId)).filter(Boolean));
@@ -155,22 +163,25 @@ async function computeRouteDayTotals(opts: {
     new Set([...todayRoutePayments.map(p => p.loanId), ...todayRoutePaidInsts.map(i => i.loanId)].filter(Boolean).map(String))
   );
 
+  let routeLoansRaw = baseRouteLoans;
+  if (!historicalMode && paidLoanIds.length > 0) {
+    const baseLoanIdSet = new Set(baseRouteLoans.map((l: any) => String(l._id)));
+    const extraPaidIds = paidLoanIds.filter((id) => !baseLoanIdSet.has(id));
+    if (extraPaidIds.length > 0) {
+      const extraLoans = await Loan.find({
+        groupId: { $in: routeGroupIds },
+        _id: { $in: extraPaidIds }
+      })
+        .select(routeLoanSelect)
+        .lean();
+      if (extraLoans.length > 0) {
+        routeLoansRaw = [...baseRouteLoans, ...extraLoans];
+      }
+    }
+  }
+
   const todayEndTs = todayRouteEnd.getTime();
   const todayStartTs = todayRouteStart.getTime();
-
-  const routeLoansRaw = await Loan.find({
-    groupId: { $in: routeGroupIds },
-    ...(historicalMode
-      ? { status: { $in: [...DISBURSED_LOAN_STATUSES] } }
-      : {
-          $or: [
-            { status: { $in: [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] } },
-            { _id: { $in: paidLoanIds } }
-          ]
-        })
-  })
-    .select('_id groupId status outstandingTotal disbursedDate loanDate createdAt closedDate collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-    .lean();
 
   const routeLoans = historicalMode
     ? routeLoansRaw.filter((loan: any) => {
@@ -210,7 +221,8 @@ async function computeRouteDayTotals(opts: {
     }
   }
 
-  const routeLoanIds = routeLoans.map(l => l._id);
+  const activeGroupLoans = routeLoans.filter(l => activeRouteGroupIds.has(String(l.groupId)));
+  const routeLoanIds = activeGroupLoans.map(l => l._id);
   const [targetInstallments, allRouteLoanPayments] = routeLoanIds.length > 0
     ? await Promise.all([
         Installment.find({ loanId: { $in: routeLoanIds } })
@@ -220,9 +232,10 @@ async function computeRouteDayTotals(opts: {
         Payment.find({
           loanId: { $in: routeLoanIds },
           isReversed: false,
+          'allocations.0': { $exists: true },
           ...(historicalMode ? { paymentDate: { $lte: todayRouteEnd } } : {})
         })
-          .select('paymentDate allocations')
+          .select('paymentDate allocations.installmentId allocations.amount')
           .lean()
       ])
     : [[], []];
@@ -335,7 +348,12 @@ async function computeRouteDayTotals(opts: {
   return { todayActual, todayExpected, todayShortfall };
 }
 
-async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, knownBranchCode?: string) {
+async function computeBranchMetrics(
+  targetBranchId: any,
+  todayDateKey: string,
+  knownBranchCode?: string,
+  forceRefresh = false
+) {
   const query: any = targetBranchId ? { branchId: targetBranchId } : {};
   const aggBranchMatch: any = targetBranchId
     ? { branchId: new mongoose.Types.ObjectId(String(targetBranchId)) }
@@ -344,26 +362,55 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   const currentWeekday = getIstWeekday();
   const { startOfDay: todayRouteStart, endOfDay: todayRouteEnd } = getRouteDateForWeekday(currentWeekday);
 
-  // Run all independent portfolio, route-group, pending-summary, transfer, and vault-ledger queries concurrently
+  // Run all independent portfolio, route-day, pending-summary, transfer, and vault-ledger queries concurrently
   const [
     selectedBranch,
     totalCustomers,
     activeGroups,
-    activeLoanDocs,
+    activeLoanResult,
     loanFinancialsAgg,
     realizedInterestCollected,
     interestDiscountAgg,
-    routeGroups,
+    routeDayTotals,
     pendingData,
     pendingApprovals,
     trfIn,
     trfOut,
-    ledgerSummary
+    ledgerSummary,
+    pendingIncomingTransfers
   ] = await Promise.all([
     targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
     Customer.countDocuments(query),
     Group.countDocuments({ ...query, status: 'LIVE' }),
-    Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } }).select('_id status').lean(),
+    Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } })
+      .select('_id status')
+      .lean()
+      .then(async (activeLoanDocs) => {
+        if (activeLoanDocs.length === 0) {
+          return { activeLoans: 0, activeNotCrossedLoans: 0, overdueCrossedLoans: 0 };
+        }
+        const activeLoanIds = activeLoanDocs.map((l: any) => l._id);
+        const maxDueAgg = await Installment.aggregate([
+          { $match: { loanId: { $in: activeLoanIds } } },
+          { $group: { _id: '$loanId', maxDueDate: { $max: '$dueDate' } } }
+        ]);
+        const maxDueMap = new Map<string, Date>(maxDueAgg.map((x: any) => [String(x._id), x.maxDueDate]));
+        let activeNotCrossedLoans = 0;
+        let overdueCrossedLoans = 0;
+        for (const l of activeLoanDocs) {
+          const maxDue = maxDueMap.get(String(l._id));
+          const crossed = maxDue
+            ? isLastInstallmentCrossed(maxDue, todayDateKey)
+            : (String(l.status) === 'CLOSED_OD' || String(l.status) === 'OVERDUE');
+          if (crossed) overdueCrossedLoans++;
+          else activeNotCrossedLoans++;
+        }
+        return {
+          activeLoans: activeLoanDocs.length,
+          activeNotCrossedLoans,
+          overdueCrossedLoans
+        };
+      }),
     Loan.aggregate([
       {
         $match: {
@@ -487,7 +534,8 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       }
     ]),
     ReportService.compileInterestEarnedFast({
-      branchId: targetBranchId ? String(targetBranchId) : undefined
+      branchId: targetBranchId ? String(targetBranchId) : undefined,
+      forceRefresh
     }).catch(() => 0),
     Expense.aggregate([
       {
@@ -512,7 +560,16 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
       collectionDay: { $in: [currentWeekday, 'MONTHLY'] }
     })
       .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
-      .lean(),
+      .lean()
+      .then((routeGroups) =>
+        computeRouteDayTotals({
+          routeGroups,
+          todayRouteStart,
+          todayRouteEnd,
+          targetDateKey: todayDateKey,
+          historicalMode: false
+        })
+      ),
     getPendingOverdueSummary(targetBranchId || undefined),
     Loan.countDocuments({ ...query, status: 'SUBMITTED' }),
     targetBranchId ? Promise.all([
@@ -541,28 +598,37 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     }) : Promise.resolve([]),
     targetBranchId
       ? getFullDailyLedger(targetBranchId, todayDateKey, true, knownBranchCode).catch(() => null)
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    targetBranchId
+      ? Promise.all([
+          withTenant(String(targetBranchId), () =>
+            BranchTransfer.find({
+              destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)),
+              status: 'PENDING',
+              direction: { $ne: 'OUTGOING' }
+            })
+              .sort({ sentDate: -1, transferDate: -1 })
+              .lean()
+          ),
+          withTenant('PP', () => Branch.find({}).select('_id name code').lean())
+        ]).then(([pendingDocs, allBranchList]) => {
+          const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
+          return pendingDocs.map((d: any) => ({
+            _id: String(d._id),
+            transferNumber: d.transferNumber,
+            counterpartTransferNumber: d.counterpartTransferNumber || '',
+            amount: d.amount,
+            accountType: d.accountType || 'CASH',
+            purpose: d.purpose || 'Inter-branch funding',
+            sentDate: d.sentDate || d.transferDate,
+            sourceBranch: bLookup.get(String(d.sourceBranchId)) || { _id: String(d.sourceBranchId), name: 'Sender Branch' },
+            destinationBranch: bLookup.get(String(d.destinationBranchId)) || { _id: String(d.destinationBranchId), name: 'Destination Branch' }
+          }));
+        })
+      : Promise.resolve([])
   ]);
 
-  const activeLoans = activeLoanDocs.length;
-  let activeNotCrossedLoans = 0;
-  let overdueCrossedLoans = 0;
-  if (activeLoanDocs.length > 0) {
-    const activeLoanIds = activeLoanDocs.map((l: any) => l._id);
-    const maxDueAgg = await Installment.aggregate([
-      { $match: { loanId: { $in: activeLoanIds } } },
-      { $group: { _id: '$loanId', maxDueDate: { $max: '$dueDate' } } }
-    ]);
-    const maxDueMap = new Map<string, Date>(maxDueAgg.map((x: any) => [String(x._id), x.maxDueDate]));
-    for (const l of activeLoanDocs) {
-      const maxDue = maxDueMap.get(String(l._id));
-      const crossed = maxDue
-        ? isLastInstallmentCrossed(maxDue, todayDateKey)
-        : (String(l.status) === 'CLOSED_OD' || String(l.status) === 'OVERDUE');
-      if (crossed) overdueCrossedLoans++;
-      else activeNotCrossedLoans++;
-    }
-  }
+  const { activeLoans, activeNotCrossedLoans, overdueCrossedLoans } = activeLoanResult;
 
   const fin = loanFinancialsAgg[0] || {
     totalMembersGiven: 0,
@@ -595,13 +661,7 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   const totalRepaymentOutstanding = totalBalanceCollection;
 
   // Today's collections, expected due, and uncollected remaining due matching active daily route register (LIVE mode) in IST
-  const { todayActual, todayExpected, todayShortfall } = await computeRouteDayTotals({
-    routeGroups,
-    todayRouteStart,
-    todayRouteEnd,
-    targetDateKey: todayDateKey,
-    historicalMode: false
-  });
+  const { todayActual, todayExpected, todayShortfall } = routeDayTotals;
   const totalOverdue = pendingData.totalActualPending;
   const totalOverdueLive = pendingData.totalLiveOdPending;
   const totalOverdueClosed = pendingData.totalClosedOdPending;
@@ -619,35 +679,6 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
     ? Math.max(0, ledgerSummary.closingBalance || 0)
     : Math.max(0, selectedBranch?.cashBalance || 0);
   const totalBankBalance = Math.max(0, selectedBranch?.bankBalance || 0);
-
-  // Pending incoming transfers awaiting receiver confirmation at this branch
-  let pendingIncomingTransfers: any[] = [];
-  if (targetBranchId) {
-    const [pendingDocs, allBranchList] = await Promise.all([
-      withTenant(String(targetBranchId), () =>
-        BranchTransfer.find({
-          destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)),
-          status: 'PENDING',
-          direction: { $ne: 'OUTGOING' }
-        })
-          .sort({ sentDate: -1, transferDate: -1 })
-          .lean()
-      ),
-      withTenant('PP', () => Branch.find({}).select('_id name code').lean())
-    ]);
-    const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
-    pendingIncomingTransfers = pendingDocs.map((d: any) => ({
-      _id: String(d._id),
-      transferNumber: d.transferNumber,
-      counterpartTransferNumber: d.counterpartTransferNumber || '',
-      amount: d.amount,
-      accountType: d.accountType || 'CASH',
-      purpose: d.purpose || 'Inter-branch funding',
-      sentDate: d.sentDate || d.transferDate,
-      sourceBranch: bLookup.get(String(d.sourceBranchId)) || { _id: String(d.sourceBranchId), name: 'Sender Branch' },
-      destinationBranch: bLookup.get(String(d.destinationBranchId)) || { _id: String(d.destinationBranchId), name: 'Destination Branch' }
-    }));
-  }
 
   return {
     totalCustomers,
@@ -691,7 +722,12 @@ async function computeBranchMetrics(targetBranchId: any, todayDateKey: string, k
   };
 }
 
-async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: string, knownBranchCode?: string) {
+async function computeBranchMetricsAsOfDate(
+  targetBranchId: any,
+  targetDateKey: string,
+  knownBranchCode?: string,
+  forceRefresh = false
+) {
   const { dateKey: cleanDateKey, startOfDay: dayStart, endOfDay: dayEnd } = getUtcDayBounds(targetDateKey);
   const targetDayStartMs = dayStart.getTime();
   const targetDayEndMs = dayEnd.getTime();
@@ -710,19 +746,30 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
     allDisbursedLoans,
     realizedInterestCollected,
     interestDiscountAgg,
-    routeGroups,
+    routeDayTotals,
     pendingApprovals,
     ledgerSummary
   ] = await Promise.all([
     targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
     Customer.countDocuments({ ...query, createdAt: { $lte: dayEnd } }),
     Group.countDocuments({ ...query, createdAt: { $lte: dayEnd }, status: 'LIVE' }),
-    Loan.find({ ...query, status: { $in: [...DISBURSED_LOAN_STATUSES] } })
+    Loan.find({
+      ...query,
+      status: { $in: [...DISBURSED_LOAN_STATUSES] },
+      $or: [
+        { disbursedDate: { $lte: dayEnd } },
+        { disbursedDate: null, loanDate: { $lte: dayEnd } },
+        { disbursedDate: { $exists: false }, loanDate: { $lte: dayEnd } },
+        { disbursedDate: null, loanDate: null, createdAt: { $lte: dayEnd } },
+        { disbursedDate: { $exists: false }, loanDate: { $exists: false }, createdAt: { $lte: dayEnd } }
+      ]
+    })
       .select('_id status principal interestAmount savingsAmount docCharges totalPaid outstandingPrincipal outstandingTotal disbursedDate loanDate createdAt closedDate savingsReturned savingsReturnedDate')
       .lean(),
     ReportService.compileInterestEarnedFast({
       branchId: targetBranchId ? String(targetBranchId) : undefined,
-      endDate: cleanDateKey
+      endDate: cleanDateKey,
+      forceRefresh
     }).catch(() => 0),
     Expense.aggregate([
       {
@@ -748,7 +795,16 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
       collectionDay: { $in: [targetWeekday, 'MONTHLY'] }
     })
       .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
-      .lean(),
+      .lean()
+      .then((routeGroups) =>
+        computeRouteDayTotals({
+          routeGroups,
+          todayRouteStart: dayStart,
+          todayRouteEnd: dayEnd,
+          targetDateKey: cleanDateKey,
+          historicalMode: true
+        })
+      ),
     Loan.countDocuments({ ...query, status: 'SUBMITTED', createdAt: { $lte: dayEnd } }),
     targetBranchId
       ? getFullDailyLedger(targetBranchId, cleanDateKey, true, knownBranchCode).catch(() => null)
@@ -761,55 +817,188 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
   });
   const disbursedLoanIds = loansAsOfDate.map((l) => l._id);
 
-  const [allPaymentsForLoans, allInstsForLoans, allFollowUpsForLoans] = disbursedLoanIds.length > 0
+  const [payLoanAgg, payAllocAgg, allFollowUpsForLoans] = disbursedLoanIds.length > 0
     ? await Promise.all([
-        Payment.find({
-          loanId: { $in: disbursedLoanIds },
-          isReversed: false
-        })
-          .select('loanId amount paymentDate allocations')
-          .lean(),
-        Installment.find({ loanId: { $in: disbursedLoanIds } })
-          .select('loanId installmentNumber dueDate expectedAmount paidAmount paidDate allocatedSavings status')
-          .sort({ installmentNumber: 1 })
-          .lean(),
+        Payment.aggregate([
+          {
+            $match: {
+              loanId: { $in: disbursedLoanIds },
+              isReversed: false,
+              $or: [{ paymentDate: { $lte: dayEnd } }, { paymentDate: null }]
+            }
+          },
+          {
+            $group: {
+              _id: '$loanId',
+              total: { $sum: { $ifNull: ['$amount', 0] } }
+            }
+          }
+        ]),
+        Payment.aggregate([
+          {
+            $match: {
+              loanId: { $in: disbursedLoanIds },
+              isReversed: false,
+              'allocations.0': { $exists: true }
+            }
+          },
+          { $unwind: '$allocations' },
+          { $match: { 'allocations.installmentId': { $ne: null } } },
+          {
+            $group: {
+              _id: { $toString: '$allocations.installmentId' },
+              totalAll: { $sum: { $ifNull: ['$allocations.amount', 0] } },
+              totalUpToDate: {
+                $sum: {
+                  $cond: [
+                    { $or: [{ $eq: [{ $ifNull: ['$paymentDate', null] }, null] }, { $lte: ['$paymentDate', dayEnd] }] },
+                    { $ifNull: ['$allocations.amount', 0] },
+                    0
+                  ]
+                }
+              }
+            }
+          }
+        ]),
         FollowUp.find({ loanId: { $in: disbursedLoanIds } })
           .select('loanId actualPending status')
           .lean()
       ])
     : [[], [], []];
 
-  const paymentSumUpToDateByLoan = new Map<string, number>();
+  const paymentSumUpToDateByLoan = new Map<string, number>(
+    (payLoanAgg as any[]).map((r) => [String(r._id), Number(r.total) || 0])
+  );
   const allocAllSumByInst = new Map<string, number>();
   const allocUpToDateByInst = new Map<string, number>();
+  const touchedInstIdSet = new Set<string>();
+  const touchedInstObjIds: mongoose.Types.ObjectId[] = [];
 
-  for (const p of allPaymentsForLoans as any[]) {
-    const pTs = p.paymentDate ? new Date(p.paymentDate).getTime() : 0;
-    const isUpToDate = pTs <= targetDayEndMs;
-    const lid = String(p.loanId);
-    if (isUpToDate) {
-      paymentSumUpToDateByLoan.set(lid, (paymentSumUpToDateByLoan.get(lid) || 0) + (Number(p.amount) || 0));
-    }
-    if (Array.isArray(p.allocations)) {
-      for (const a of p.allocations) {
-        if (!a?.installmentId) continue;
-        const iid = String(a.installmentId);
-        const amt = Number(a.amount) || 0;
-        allocAllSumByInst.set(iid, (allocAllSumByInst.get(iid) || 0) + amt);
-        if (isUpToDate) {
-          allocUpToDateByInst.set(iid, (allocUpToDateByInst.get(iid) || 0) + amt);
-        }
-      }
+  for (const row of payAllocAgg as any[]) {
+    if (!row?._id) continue;
+    const iid = String(row._id);
+    allocAllSumByInst.set(iid, (allocAllSumByInst.get(iid) || 0) + (Number(row.totalAll) || 0));
+    allocUpToDateByInst.set(iid, (allocUpToDateByInst.get(iid) || 0) + (Number(row.totalUpToDate) || 0));
+    if (!touchedInstIdSet.has(iid) && mongoose.Types.ObjectId.isValid(iid)) {
+      touchedInstIdSet.add(iid);
+      touchedInstObjIds.push(new mongoose.Types.ObjectId(iid));
     }
   }
 
-  const instsByLoan = new Map<string, any[]>();
-  for (const inst of allInstsForLoans as any[]) {
+  const [untouchedInstAgg, touchedInsts] = disbursedLoanIds.length > 0
+    ? await Promise.all([
+        Installment.aggregate([
+          {
+            $match: {
+              loanId: { $in: disbursedLoanIds },
+              ...(touchedInstObjIds.length > 0 ? { _id: { $nin: touchedInstObjIds } } : {})
+            }
+          },
+          {
+            $group: {
+              _id: '$loanId',
+              instCount: { $sum: 1 },
+              maxDueDate: { $max: '$dueDate' },
+              totalAllocSavings: { $sum: { $ifNull: ['$allocatedSavings', 0] } },
+              maxPaidDate: {
+                $max: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $gt: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                        { $not: [{ $in: ['$status', ['DISCOUNT', 'WAIVED']] }] },
+                        { $or: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $lte: ['$paidDate', dayEnd] }] }
+                      ]
+                    },
+                    '$paidDate',
+                    null
+                  ]
+                }
+              },
+              legacyPaidUpToDate: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $gt: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                        { $or: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $lte: ['$paidDate', dayEnd] }] }
+                      ]
+                    },
+                    { $ifNull: ['$paidAmount', 0] },
+                    0
+                  ]
+                }
+              },
+              loanOverdue: {
+                $sum: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $not: [{ $in: ['$status', ['DISCOUNT', 'WAIVED']] }] },
+                        { $or: [{ $and: [{ $ne: [{ $ifNull: ['$dueDate', null] }, null] }, { $lt: ['$dueDate', dayStart] }] }, { $eq: ['$status', 'BAD_DEBT'] }] }
+                      ]
+                    },
+                    {
+                      $max: [
+                        0,
+                        {
+                          $subtract: [
+                            { $max: [0, { $ifNull: ['$expectedAmount', 0] }] },
+                            {
+                              $cond: [
+                                {
+                                  $and: [
+                                    { $gt: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                                    { $or: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $lte: ['$paidDate', dayEnd] }] }
+                                  ]
+                                },
+                                { $ifNull: ['$paidAmount', 0] },
+                                0
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    0
+                  ]
+                }
+              },
+              hasBadDebtInst: {
+                $max: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: ['$status', 'BAD_DEBT'] },
+                        { $not: [{ $in: ['$status', ['DISCOUNT', 'WAIVED']] }] }
+                      ]
+                    },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          }
+        ]),
+        touchedInstObjIds.length > 0
+          ? Installment.find({ _id: { $in: touchedInstObjIds } })
+              .select('loanId installmentNumber dueDate expectedAmount paidAmount paidDate allocatedSavings status')
+              .lean()
+          : Promise.resolve([])
+      ])
+    : [[], []];
+
+  const untouchedByLoan = new Map<string, any>(
+    (untouchedInstAgg as any[]).map((r) => [String(r._id), r])
+  );
+  const touchedInstsByLoan = new Map<string, any[]>();
+  for (const inst of touchedInsts as any[]) {
     const lid = String(inst.loanId);
-    let arr = instsByLoan.get(lid);
+    let arr = touchedInstsByLoan.get(lid);
     if (!arr) {
       arr = [];
-      instsByLoan.set(lid, arr);
+      touchedInstsByLoan.set(lid, arr);
     }
     arr.push(inst);
   }
@@ -840,7 +1029,9 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
 
   for (const l of loansAsOfDate) {
     const lid = String(l._id);
-    const lInsts = instsByLoan.get(lid) || [];
+    const unt = untouchedByLoan.get(lid);
+    const lTouchedInsts = touchedInstsByLoan.get(lid) || [];
+    const totalInstCount = (unt?.instCount || 0) + lTouchedInsts.length;
     const principal = Number(l.principal) || 0;
     const interestAmt = Number(l.interestAmount) || 0;
     const savingsAmt = Number(l.savingsAmount) || 0;
@@ -851,13 +1042,12 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
     totalDocCharges += docChg;
     totalInterest += interestAmt;
 
-    let legacyPaidUpToDate = 0;
-    let instPaidUpToDateSum = 0;
-    let maxDueDate: Date | null = null;
-    let maxPaidDateMs = 0;
-    let totalAllocSavings = 0;
+    let legacyPaidUpToDate = Number(unt?.legacyPaidUpToDate) || 0;
+    let maxDueDate: Date | null = unt?.maxDueDate ? new Date(unt.maxDueDate) : null;
+    let maxPaidDateMs = unt?.maxPaidDate ? new Date(unt.maxPaidDate).getTime() : 0;
+    let totalAllocSavings = Number(unt?.totalAllocSavings) || 0;
 
-    for (const inst of lInsts) {
+    for (const inst of lTouchedInsts) {
       const iid = String(inst._id);
       if (inst.dueDate) {
         const dDate = new Date(inst.dueDate);
@@ -874,7 +1064,6 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
       const legacyUpToDate = uncoveredLegacy > 0 && (!inst.paidDate || instPaidTs <= targetDayEndMs) ? uncoveredLegacy : 0;
       legacyPaidUpToDate += legacyUpToDate;
       const instPaidAsOfDate = inst.status === 'DISCOUNT' || inst.status === 'WAIVED' ? 0 : (allocUpToDate + legacyUpToDate);
-      instPaidUpToDateSum += instPaidAsOfDate;
       if (instPaidAsOfDate > 0 && instPaidTs > maxPaidDateMs) {
         maxPaidDateMs = instPaidTs;
       }
@@ -896,7 +1085,7 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
       totalCollectedAmount += paidUpToDate;
       const remainingTotal = Math.max(0, totalPayableWithSav - paidUpToDate);
       totalRouteBalance += remainingTotal;
-      if (lInsts.length === 0) {
+      if (totalInstCount === 0) {
         totalPrincipalOutstanding += Number(l.outstandingPrincipal) || 0;
       } else {
         totalPrincipalOutstanding += Math.max(0, principal - Math.min(principal, paidUpToDate));
@@ -910,9 +1099,9 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
       else activeNotCrossedLoans += 1;
 
       if (remainingTotal > 0) {
-        let loanOverdue = 0;
-        let hasBadDebtInst = false;
-        for (const inst of lInsts) {
+        let loanOverdue = Number(unt?.loanOverdue) || 0;
+        let hasBadDebtInst = Boolean(unt?.hasBadDebtInst);
+        for (const inst of lTouchedInsts) {
           if (inst.status === 'DISCOUNT' || inst.status === 'WAIVED') continue;
           if (inst.status === 'BAD_DEBT') hasBadDebtInst = true;
           const iid = String(inst._id);
@@ -930,7 +1119,7 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
           }
         }
         const fu = followUpByLoan.get(lid);
-        if (loanOverdue === 0 && lInsts.length === 0 && fu?.actualPending > 0) {
+        if (loanOverdue === 0 && totalInstCount === 0 && fu?.actualPending > 0) {
           loanOverdue = Number(fu.actualPending) || 0;
         }
         if (loanOverdue > 0) {
@@ -959,7 +1148,6 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
         }
       }
     }
-    void instPaidUpToDateSum;
   }
 
   const totalInterestCollected = Number(realizedInterestCollected) || 0;
@@ -968,13 +1156,7 @@ async function computeBranchMetricsAsOfDate(targetBranchId: any, targetDateKey: 
   const totalContractualPayable = totalLoanAmountGiven + totalInterest;
   const totalBalanceCollection = Math.max(0, totalContractualPayable - totalCollectedAmount);
 
-  const { todayActual, todayExpected, todayShortfall } = await computeRouteDayTotals({
-    routeGroups,
-    todayRouteStart: dayStart,
-    todayRouteEnd: dayEnd,
-    targetDateKey: cleanDateKey,
-    historicalMode: true
-  });
+  const { todayActual, todayExpected, todayShortfall } = routeDayTotals;
 
   const totalCashBalance = ledgerSummary
     ? Math.max(0, ledgerSummary.closingBalance || 0)
@@ -1041,8 +1223,8 @@ async function getOrComputeBranchSnapshot(
   const computeAndPersist = async () => {
     const metrics = await withTenant(bStr, () =>
       isHistoricalDate
-        ? computeBranchMetricsAsOfDate(branchId, dateKey, knownBranchCode)
-        : computeBranchMetrics(branchId, dateKey, knownBranchCode)
+        ? computeBranchMetricsAsOfDate(branchId, dateKey, knownBranchCode, forceRefresh)
+        : computeBranchMetrics(branchId, dateKey, knownBranchCode, forceRefresh)
     );
     if (
       capBranchVer === (dashboardVersionByBranch.get(bStr) || 0) &&
@@ -1400,23 +1582,27 @@ router.get('/charts', async (req: Request, res: Response) => {
 let snapshotWarmupInFlight: Promise<{ generated: number; skipped: number; branches: number }> | null = null;
 let snapshotSchedulerStarted = false;
 
-/** Build YYYY-MM-DD (IST) keys going back `days` calendar days from today. */
-function buildIstDateKeysBack(days: number): { todayKey: string; dateKeys: string[] } {
-  const safeDays = Math.max(0, Math.min(90, Math.floor(days)));
+/** Build YYYY-MM-DD (IST) keys going back `days` calendar days from yesterday (or including today). */
+function buildIstDateKeysBack(days: number, includeToday = false): { todayKey: string; dateKeys: string[] } {
+  const safeDays = Math.max(1, Math.min(90, Math.floor(days)));
   const istNowMs = Date.now() + 5.5 * 3600 * 1000;
   const todayKey = new Date(istNowMs).toISOString().split('T')[0];
   const dateKeys: string[] = [];
-  for (let offset = safeDays; offset >= 0; offset -= 1) {
+  const minOffset = includeToday ? 0 : 1;
+  for (let offset = safeDays; offset >= minOffset; offset -= 1) {
     dateKeys.push(new Date(istNowMs - offset * 86400 * 1000).toISOString().split('T')[0]);
   }
   return { todayKey, dateKeys };
 }
 
-/** Pre-populate DashboardSnapshot (and DailyLedgerSnapshot) for today + past `days` days across all active branches. */
-export async function warmRecentDashboardSnapshots(days = 30): Promise<{ generated: number; skipped: number; branches: number }> {
+/** Pre-populate historical DashboardSnapshot (and DailyLedgerSnapshot) for past `days` days across all active branches. */
+export async function warmRecentDashboardSnapshots(
+  days = 2,
+  includeToday = false
+): Promise<{ generated: number; skipped: number; branches: number }> {
   if (snapshotWarmupInFlight) return snapshotWarmupInFlight;
   snapshotWarmupInFlight = (async () => {
-    const { todayKey, dateKeys } = buildIstDateKeysBack(days);
+    const { todayKey, dateKeys } = buildIstDateKeysBack(days, includeToday);
     const branches: any[] = await withTenant('PP', () =>
       Branch.find({ active: true }).select('_id code name').sort({ createdAt: 1 }).lean()
     );
@@ -1473,7 +1659,7 @@ function getMsUntilNextIstMidnightPlus(minuteOffset = 5): number {
   return Math.max(60_000, nextMidnightIstAsUtc - istOffsetMs - nowUtc);
 }
 
-/** Schedule non-blocking DashboardSnapshot warm-up 15s after boot and daily at 00:05 AM IST. */
+/** Schedule lightweight daily DashboardSnapshot rollover at 00:05 AM IST without running startup backfills on wake-up. */
 export function startDashboardSnapshotScheduler(): void {
   if (snapshotSchedulerStarted || process.env.NODE_ENV === 'test') return;
   snapshotSchedulerStarted = true;
@@ -1482,7 +1668,7 @@ export function startDashboardSnapshotScheduler(): void {
     const delayMs = getMsUntilNextIstMidnightPlus(5);
     const timer = setTimeout(async () => {
       try {
-        await warmRecentDashboardSnapshots(30);
+        await warmRecentDashboardSnapshots(2, false);
       } catch {
         // non-fatal background warmup
       } finally {
@@ -1492,10 +1678,6 @@ export function startDashboardSnapshotScheduler(): void {
     timer.unref();
   };
 
-  const bootTimer = setTimeout(() => {
-    warmRecentDashboardSnapshots(30).catch(() => {});
-  }, 15_000);
-  bootTimer.unref();
   scheduleNextDailyRun();
 }
 

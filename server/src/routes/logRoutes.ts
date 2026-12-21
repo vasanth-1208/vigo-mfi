@@ -120,11 +120,14 @@ router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req
     const skip = (page - 1) * limit;
     const now = new Date();
     const isMainAdmin = req.user?.role === 'MAIN_ADMIN';
+    let includeGlobalNullForMainAdmin = isMainAdmin;
 
     const branchLists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
+      const claimGlobalNull = includeGlobalNullForMainAdmin;
+      includeGlobalNullForMainAdmin = false;
       const andConditions: any[] = [{ expiresAt: { $gt: now } }];
       if (branch._id) {
-        if (isMainAdmin) {
+        if (claimGlobalNull) {
           andConditions.push({ $or: [{ branchId: branch._id }, { branchId: null }] });
         } else {
           andConditions.push({ branchId: branch._id });
@@ -149,18 +152,22 @@ router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req
         });
       }
       const query = andConditions.length > 1 ? { $and: andConditions } : andConditions[0];
-      return DeletedRecord.find(query).sort({ deletedAt: -1 }).limit(skip + limit).lean();
+      const [totalCount, rows] = await Promise.all([
+        DeletedRecord.countDocuments(query),
+        DeletedRecord.find(query).sort({ deletedAt: -1 }).limit(skip + limit).lean()
+      ]);
+      return { totalCount, rows };
     });
 
     const dedupMap = new Map<string, any>();
-    for (const row of branchLists.flat()) {
+    for (const row of branchLists.flatMap((b) => b.rows)) {
       const key = String(row._id);
       if (!dedupMap.has(key)) dedupMap.set(key, row);
     }
     const merged = Array.from(dedupMap.values()).sort(
       (a: any, b: any) => new Date(b.deletedAt).getTime() - new Date(a.deletedAt).getTime()
     );
-    const total = merged.length;
+    const total = branchLists.reduce((sum, b) => sum + b.totalCount, 0);
     const records = merged.slice(skip, skip + limit);
 
     res.json({

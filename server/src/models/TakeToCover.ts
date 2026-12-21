@@ -4,9 +4,9 @@ export interface ITakeToCover extends Document {
   branchId: mongoose.Types.ObjectId;
   date: Date;
   dateKey: string;
-  groupId: mongoose.Types.ObjectId;
+  groupId?: mongoose.Types.ObjectId | null;
   groupName: string;
-  customerId: mongoose.Types.ObjectId;
+  customerId?: mongoose.Types.ObjectId | null;
   customerName: string;
   amount: number;
   remarks: string;
@@ -23,11 +23,18 @@ const TakeToCoverSchema: Schema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true, index: true },
     date: { type: Date, required: true, index: true },
     dateKey: { type: String, required: true, index: true },
-    groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
+    groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: false, default: null },
     groupName: { type: String, required: true, trim: true },
-    customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: true },
+    customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: false, default: null },
     customerName: { type: String, required: true, trim: true },
-    amount: { type: Number, required: true, min: 1 },
+    amount: {
+      type: Number,
+      required: true,
+      validate: {
+        validator: (v: number) => typeof v === 'number' && Number.isFinite(v) && v !== 0,
+        message: 'Amount must be non-zero'
+      }
+    },
     remarks: { type: String, required: true, trim: true },
     createdById: { type: Schema.Types.ObjectId, ref: 'User' },
     createdByName: { type: String, default: '' },

@@ -228,13 +228,13 @@ export async function prefetchStaffRoutesForOffline(
 
     const prefetchDay = async (day: string) => {
       const routeDate = day === 'MONTHLY' ? todayStr : getDateForDayInWeek(todayStr, day);
-      const queryKey = ['dailySheet', opts.branchId, day, 'ALL', routeDate, todayStr, 'LIVE'];
+      const queryKey = ['dailySheet', opts.branchId, day, 'ALL', routeDate, routeDate, 'LIVE'];
       try {
         const data = await api.getDailySheet({
           branchId: opts.branchId,
           weekday: day,
           date: routeDate,
-          collectionDate: todayStr,
+          collectionDate: routeDate,
           mode: 'LIVE'
         });
         if (data?.success) {

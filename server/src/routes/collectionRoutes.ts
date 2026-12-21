@@ -3197,7 +3197,7 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
 
   await invalidateLedgerCache(payment.branchId, payment.paymentDate);
   collectionsSheetCache.clear();
-  invalidateDashboardCache();
+  invalidateDashboardCache(payment.branchId, payment.paymentDate);
 
   return { revertedInstallments, loanNumber, loanPreviousStatus, loanNewStatus };
 }

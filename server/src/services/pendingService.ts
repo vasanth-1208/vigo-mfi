@@ -436,61 +436,60 @@ export async function getPendingOverdueSummary(branchId?: any): Promise<{
   }
 
   const candidateLoanIds = candidateLoans.map(l => l._id);
-  const candidateCustIds = candidateLoans.map(l => l.customerId).filter(Boolean);
 
-  const [instTotalsAgg, batchFollowUps, allocSavAgg] = await Promise.all([
-    Installment.aggregate([
-      {
-        $match: {
-          loanId: { $in: candidateLoanIds },
-          $or: [
-            { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
-            { dueDate: { $lt: todayStart }, balanceAmount: { $gt: 0 } }
-          ]
-        }
-      },
-      {
-        $group: {
-          _id: '$loanId',
-          actualPending: { $sum: { $ifNull: ['$balanceAmount', 0] } },
-          hasBadDebtInst: { $max: { $cond: [{ $eq: ['$status', 'BAD_DEBT'] }, 1, 0] } }
-        }
-      }
-    ]),
-    FollowUp.find({ loanId: { $in: candidateLoanIds } })
-      .select('loanId actualPending status')
-      .lean(),
+  const [instCombinedAgg, batchFollowUps] = await Promise.all([
     Installment.aggregate([
       { $match: { loanId: { $in: candidateLoanIds } } },
       {
         $group: {
           _id: '$loanId',
+          actualPending: {
+            $sum: {
+              $cond: [
+                {
+                  $or: [
+                    { $in: ['$status', ['OVERDUE', 'BAD_DEBT']] },
+                    {
+                      $and: [
+                        { $lt: ['$dueDate', todayStart] },
+                        { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] }
+                      ]
+                    }
+                  ]
+                },
+                { $ifNull: ['$balanceAmount', 0] },
+                0
+              ]
+            }
+          },
+          hasBadDebtInst: { $max: { $cond: [{ $eq: ['$status', 'BAD_DEBT'] }, 1, 0] } },
           totalAllocSavings: { $sum: { $ifNull: ['$allocatedSavings', 0] } },
           maxDueDate: { $max: '$dueDate' }
         }
       }
-    ])
+    ]),
+    FollowUp.find({ loanId: { $in: candidateLoanIds } })
+      .select('loanId actualPending status')
+      .lean()
   ]);
 
   const instPendingByLoan = new Map<string, { actualPending: number; hasBadDebtInst: boolean }>();
-  for (const row of instTotalsAgg as any[]) {
-    instPendingByLoan.set(String(row._id), {
+  const allocSavByLoan = new Map<string, { totalAllocSavings: number; maxDueDate: Date | null }>();
+  for (const row of instCombinedAgg as any[]) {
+    const lid = String(row._id);
+    instPendingByLoan.set(lid, {
       actualPending: row.actualPending || 0,
       hasBadDebtInst: Boolean(row.hasBadDebtInst)
+    });
+    allocSavByLoan.set(lid, {
+      totalAllocSavings: Number(row.totalAllocSavings) || 0,
+      maxDueDate: row.maxDueDate || null
     });
   }
 
   const followUpByLoanId = new Map<string, any>();
   for (const f of batchFollowUps) {
     if (f.loanId) followUpByLoanId.set(String(f.loanId), f);
-  }
-
-  const allocSavByLoan = new Map<string, { totalAllocSavings: number; maxDueDate: Date | null }>();
-  for (const row of allocSavAgg as any[]) {
-    allocSavByLoan.set(String(row._id), {
-      totalAllocSavings: Number(row.totalAllocSavings) || 0,
-      maxDueDate: row.maxDueDate || null
-    });
   }
 
   let totalActualPending = 0;

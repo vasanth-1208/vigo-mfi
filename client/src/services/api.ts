@@ -190,12 +190,14 @@ export async function apiRequest<T = any>(
   }
 
   const reqMethod = String(options.method || 'GET').toUpperCase();
+  const epClean = endpoint.split('?')[0].toLowerCase();
   if (
     typeof window !== 'undefined' &&
     reqMethod !== 'GET' &&
     reqMethod !== 'HEAD' &&
-    !endpoint.startsWith('/auth/login') &&
-    !endpoint.startsWith('/notifications/')
+    !epClean.startsWith('/auth/login') &&
+    !epClean.startsWith('/notifications/') &&
+    epClean !== '/loans/calculate'
   ) {
     window.dispatchEvent(new CustomEvent('app:mutation-success', { detail: { endpoint, method: reqMethod } }));
   }
