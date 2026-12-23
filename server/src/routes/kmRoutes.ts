@@ -7,7 +7,6 @@ import { User } from '../models/User';
 import { recordCashbookEntry } from '../services/cashbookService';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { invalidateLedgerCache } from './cashbookRoutes';
-import { invalidateDashboardCache } from './dashboardRoutes';
 import { authenticate } from '../middleware/auth';
 import {
   assertBranchActionPermission,
@@ -514,8 +513,7 @@ router.post('/pay', async (req: Request, res: Response) => {
         totalPaidOut += staffAmount;
       }
 
-      await invalidateLedgerCache(branchId, expenseDate);
-      invalidateDashboardCache(branchId);
+      await invalidateLedgerCache(branchId, expenseDate, ['cashbook']);
       return { createdExpenses, totalPaidOut, count: docs.length };
     }));
 

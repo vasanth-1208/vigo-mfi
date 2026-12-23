@@ -5,6 +5,7 @@ export interface IDashboardSnapshot extends Document {
   branchId: mongoose.Types.ObjectId;
   dateKey: string; // YYYY-MM-DD (IST)
   isHistorical: boolean;
+  dirtySlices?: string[];
   metrics: Record<string, any>;
   createdAt: Date;
   updatedAt: Date;
@@ -15,6 +16,7 @@ const DashboardSnapshotSchema: Schema = new Schema(
     branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     dateKey: { type: String, required: true, trim: true },
     isHistorical: { type: Boolean, default: false },
+    dirtySlices: { type: [String], default: [] },
     metrics: { type: Schema.Types.Mixed, required: true }
   },
   { timestamps: true }

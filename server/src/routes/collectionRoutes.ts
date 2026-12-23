@@ -15,7 +15,6 @@ import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsRe
 import { getNextReceiptNumber } from '../services/receiptService';
 import { createNotification } from '../services/notificationService';
 import { invalidateLedgerCache, onLedgerCacheInvalidate } from './cashbookRoutes';
-import { invalidateDashboardCache } from './dashboardRoutes';
 import { isSecondaryBranch, tenantContext, withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
@@ -85,7 +84,11 @@ export function invalidateCollectionsCache(branchId?: any) {
   }
 }
 
-onLedgerCacheInvalidate((branchId) => invalidateCollectionsCache(branchId));
+onLedgerCacheInvalidate((branchId, _cutoffKey, slices) => {
+  if (!slices || slices.length === 0 || slices.some((s) => s === 'portfolio' || s === 'todayRoute' || s === 'overdue')) {
+    invalidateCollectionsCache(branchId);
+  }
+});
 
 const getCollectionsTenantKey = (req: Request): string => {
   if (tenantContext.getStore()?.isSecondaryCluster) return 'SECONDARY';
@@ -2402,7 +2405,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     await fu.save();
   }
 
-  await invalidateLedgerCache(loan.branchId, payment.paymentDate);
+  await invalidateLedgerCache(loan.branchId, payment.paymentDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
 
   return {
     status: 'SYNCED',
@@ -2849,7 +2852,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
       return;
     }
 
-    await invalidateLedgerCache(grp.branchId, paymentDate);
+    await invalidateLedgerCache(grp.branchId, paymentDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
 
     res.status(201).json({
       success: true,
@@ -3195,9 +3198,8 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
   // Hard delete the Payment receipt BEFORE invalidating caches so refetches never see deleted payment
   await Payment.findByIdAndDelete(payment._id);
 
-  await invalidateLedgerCache(payment.branchId, payment.paymentDate);
+  await invalidateLedgerCache(payment.branchId, payment.paymentDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
   collectionsSheetCache.clear();
-  invalidateDashboardCache(payment.branchId, payment.paymentDate);
 
   return { revertedInstallments, loanNumber, loanPreviousStatus, loanNewStatus };
 }

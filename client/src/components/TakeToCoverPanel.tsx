@@ -19,6 +19,7 @@ import { api } from '../services/api';
 import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { getIstDateString } from '../utils/dateUtils';
+import { formatShortCustomerId, matchesCustomerIdSearch } from '../utils/loanNumber';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
@@ -154,7 +155,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
       : customers;
     if (!q || (isOtherCustomer && q === 'other')) return base.slice(0, 80);
     return base
-      .filter((c) => `${c.name || ''} ${c.customerId || ''} ${c.phone || ''}`.toLowerCase().includes(q))
+      .filter((c) => `${c.name || ''} ${c.phone || ''}`.toLowerCase().includes(q) || matchesCustomerIdSearch(c.customerId, q))
       .slice(0, 80);
   }, [customers, groupId, customerSearch, isOtherCustomer]);
 
@@ -233,11 +234,16 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
       uiAlert('Please select a specific branch before adding a Take to Cover entry.');
       return;
     }
-    if (!groupId && !isOtherGroup) {
+    const cleanGroupText = groupSearch.trim();
+    const cleanCustomerText = customerSearch.trim();
+    const effectiveOtherGroup = isOtherGroup || (!groupId && cleanGroupText.toLowerCase() === 'other');
+    const effectiveOtherCustomer = isOtherCustomer || (!customerId && cleanCustomerText.toLowerCase() === 'other');
+
+    if (!groupId && !effectiveOtherGroup) {
       uiAlert('Please select a Group or choose Other from the dropdown.');
       return;
     }
-    if (!customerId && !isOtherCustomer) {
+    if (!customerId && !effectiveOtherCustomer) {
       uiAlert('Please select a Customer or choose Other from the dropdown.');
       return;
     }
@@ -253,8 +259,8 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     }
 
     const signedAmt = entryType === 'DEBIT' ? -Math.abs(parsedAmt) : Math.abs(parsedAmt);
-    const customGroupName = isOtherGroup ? (groupSearch.trim() || 'Other') : undefined;
-    const customCustomerName = isOtherCustomer ? (customerSearch.trim() || 'Other') : undefined;
+    const customGroupName = effectiveOtherGroup ? (cleanGroupText || 'Other') : undefined;
+    const customCustomerName = effectiveOtherCustomer ? (cleanCustomerText || 'Other') : undefined;
 
     saveMutation.mutate({
       id: editingId || undefined,
@@ -553,10 +559,11 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                                 type="button"
                                 disabled={deleteMutation.isPending}
                                 onClick={() => handleDelete(row)}
-                                className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition cursor-pointer disabled:opacity-50"
+                                className="inline-flex items-center gap-1 p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition cursor-pointer disabled:opacity-50 text-[10px] font-bold"
                                 title="Delete entry"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
+                                {deleteMutation.isPending && <span>Deleting...</span>}
                               </button>
                             )}
                           </div>
@@ -817,8 +824,8 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                           }`}
                         >
                           <div className="font-bold text-stone-900 dark:text-white text-xs truncate">{c.name}</div>
-                          <div className="text-[10px] text-stone-500 dark:text-stone-400 font-mono truncate">
-                            {c.customerId || ''}{c.phone ? ` • ${c.phone}` : ''}
+                          <div className="text-[10px] text-stone-500 dark:text-stone-400 font-mono truncate" title={c.customerId}>
+                            {formatShortCustomerId(c.customerId)}{c.phone ? ` • ${c.phone}` : ''}
                           </div>
                         </button>
                       ))

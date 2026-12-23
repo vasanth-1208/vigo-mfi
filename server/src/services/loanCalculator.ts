@@ -376,3 +376,172 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   };
 }
 
+/**
+ * Enforces strict Loan Product Tier & read-only balance rules during loan edits.
+ * Derived totals (`totalPayable`, `totalPaid`, `outstandingTotal`) can never be edited directly;
+ * tier financial terms can be switched atomically via `productType`, re-allocating any recorded `totalPaid`
+ * FIFO across the new schedule while preserving existing installment IDs.
+ */
+export async function applyLoanTierAndBalanceGuard(
+  loan: any,
+  body: { productType?: string },
+  InstallmentModel: any
+): Promise<void> {
+  const requestedTier = typeof body?.productType === 'string' ? body.productType.trim() : '';
+  const currentTier = String(loan.productType || '').trim();
+
+  if (requestedTier && requestedTier !== currentTier && requestedTier !== 'CUSTOM') {
+    const tier: any = await LoanTier.findOne({ code: requestedTier, isActive: true }).lean();
+    if (!tier) {
+      const err: any = new Error('Selected Loan Product Tier was not found or is inactive.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const existingInstallments = await InstallmentModel.find({ loanId: loan._id })
+      .sort({ installmentNumber: 1 })
+      .lean();
+
+    const paidFromInstallments = existingInstallments.reduce(
+      (sum: number, ins: any) => sum + Number(ins.paidAmount || 0),
+      0
+    );
+    const effectivePaid = Math.max(Number(loan.totalPaid || 0), paidFromInstallments);
+    const newTotalPayable =
+      Number(tier.principal || 0) + Number(tier.interestAmount || 0) + Number(tier.savingsAmount || 0);
+
+    if (effectivePaid > newTotalPayable) {
+      const err: any = new Error(
+        `Cannot switch to ${tier.name} (Total Payable ₹${newTotalPayable.toLocaleString('en-IN')}) because ₹${effectivePaid.toLocaleString('en-IN')} has already been collected.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    loan.productType = tier.code;
+    loan.loanCategory = tier.category || loan.loanCategory || 'REGULAR';
+    loan.repaymentFrequency = tier.frequency || loan.repaymentFrequency || 'WEEKLY';
+    loan.principal = Number(tier.principal || 0);
+    loan.interestAmount = Number(tier.interestAmount || 0);
+    loan.docCharges = Number(tier.docCharges || 0);
+    loan.savingsAmount = Number(tier.savingsAmount || 0);
+    loan.tenureWeeks = Number(tier.tenureWeeks || 0);
+    loan.interestRate =
+      loan.principal > 0 ? Math.round((loan.interestAmount / loan.principal) * 100 * 10) / 10 : 0;
+
+    if (existingInstallments.length > 0) {
+      const calc = await calculateLoanSchedule({
+        principal: loan.principal,
+        productType: tier.code,
+        docCharges: loan.docCharges,
+        savingsAmount: loan.savingsAmount,
+        tenureWeeks: loan.tenureWeeks,
+        startDate: loan.disbursedDate || loan.loanDate || loan.createdAt || new Date(),
+        firstInstallmentDate: existingInstallments[0]?.dueDate || null,
+        collectionDay: loan.collectionDay,
+        frequency: loan.repaymentFrequency,
+        monthlyScheduleType: loan.monthlyScheduleType,
+        monthlyDayOfMonth: loan.monthlyDayOfMonth,
+        monthlyWeekOrdinal: loan.monthlyWeekOrdinal,
+        monthlyWeekday: loan.monthlyWeekday
+      });
+
+      const existingByNum = new Map<number, any>(
+        existingInstallments.map((inst: any) => [Number(inst.installmentNumber), inst])
+      );
+      const latestExistingPaidDate =
+        existingInstallments
+          .map((ins: any) => ins.paidDate)
+          .filter(Boolean)
+          .sort((a: any, b: any) => new Date(b).getTime() - new Date(a).getTime())[0] ||
+        loan.disbursedDate ||
+        new Date();
+      const todayMidnight = new Date(
+        `${new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0]}T00:00:00.000Z`
+      );
+
+      let remainingPaid = effectivePaid;
+      const docsToInsert: any[] = [];
+
+      for (const item of calc.schedule) {
+        const paidForWeek = Math.min(item.expectedAmount, Math.max(0, remainingPaid));
+        remainingPaid = Math.max(0, remainingPaid - paidForWeek);
+        const balanceForWeek = Math.max(0, item.expectedAmount - paidForWeek);
+        const existing = existingByNum.get(item.installmentNumber);
+
+        let instStatus: string = 'PENDING';
+        if (loan.status === 'BAD_DEBT') {
+          instStatus = 'BAD_DEBT';
+        } else if (balanceForWeek <= 0) {
+          instStatus = 'PAID';
+        } else if (new Date(item.dueDate).getTime() < todayMidnight.getTime()) {
+          instStatus = 'OVERDUE';
+        } else if (paidForWeek > 0) {
+          instStatus = 'PARTIAL';
+        }
+
+        const instPaidDate = paidForWeek > 0 ? existing?.paidDate || latestExistingPaidDate : null;
+
+        if (existing) {
+          await InstallmentModel.updateOne(
+            { _id: existing._id },
+            {
+              $set: {
+                dueDate: item.dueDate,
+                expectedAmount: item.expectedAmount,
+                allocatedPrincipal: item.allocatedPrincipal,
+                allocatedInterest: item.allocatedInterest,
+                allocatedSavings: item.allocatedSavings,
+                paidAmount: paidForWeek,
+                balanceAmount: balanceForWeek,
+                status: instStatus,
+                paidDate: instPaidDate
+              }
+            }
+          );
+        } else {
+          docsToInsert.push({
+            loanId: loan._id,
+            branchId: loan.branchId,
+            customerId: loan.customerId,
+            groupId: loan.groupId,
+            installmentNumber: item.installmentNumber,
+            dueDate: item.dueDate,
+            expectedAmount: item.expectedAmount,
+            allocatedPrincipal: item.allocatedPrincipal,
+            allocatedInterest: item.allocatedInterest,
+            allocatedSavings: item.allocatedSavings,
+            paidAmount: paidForWeek,
+            balanceAmount: balanceForWeek,
+            status: instStatus,
+            paidDate: instPaidDate
+          });
+        }
+      }
+
+      await InstallmentModel.deleteMany({
+        loanId: loan._id,
+        installmentNumber: { $gt: calc.schedule.length }
+      });
+
+      if (docsToInsert.length > 0) {
+        await InstallmentModel.insertMany(docsToInsert);
+      }
+    }
+  }
+
+  loan.totalPayable =
+    Number(loan.principal || 0) + Number(loan.interestAmount || 0) + Number(loan.savingsAmount || 0);
+
+  if (loan.status === 'CLOSED' || loan.status === 'SETTLED') {
+    loan.outstandingTotal = 0;
+  } else {
+    loan.outstandingTotal = Math.max(
+      0,
+      Number(loan.totalPayable || 0) -
+        Number(loan.totalPaid || 0) -
+        Number(loan.earlySettlementDiscount || 0)
+    );
+  }
+}
+

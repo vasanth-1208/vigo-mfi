@@ -2,7 +2,17 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
 import { useScopedState } from '../hooks/useScopedState';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import {
+  sanitizePhoneInput,
+  validateOptionalPhone10,
+  sanitizeAadhaarInput,
+  sanitizeSmartCardInput,
+  sanitizePanInput,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
+import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 import { 
   ClipboardList, 
   Plus, 
@@ -38,6 +48,7 @@ import { Enquiry, EnquiryMemberKYC } from '../types';
 import { LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
 import { uiAlert } from '../utils/uiConfirm';
+import { formatShortCustomerId, matchesCustomerIdSearch } from '../utils/loanNumber';
 
 const GlassEnquiryCardSkeleton: React.FC = () => (
   <div className="glass-skeleton rounded-2xl p-5 space-y-4">
@@ -118,7 +129,7 @@ export const LoanEnquiries: React.FC = () => {
     const term = memberSearchTerm.toLowerCase().trim();
     return allCustomers.filter((c: any) =>
       (c.name && c.name.toLowerCase().includes(term)) ||
-      (c.customerId && c.customerId.toLowerCase().includes(term)) ||
+      matchesCustomerIdSearch(c.customerId, term) ||
       (c.phone && c.phone.includes(term)) ||
       (c.area && c.area.toLowerCase().includes(term)) ||
       (c.aadharNumber && c.aadharNumber.includes(term)) ||
@@ -380,20 +391,23 @@ export const LoanEnquiries: React.FC = () => {
       setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Nominee Name is required.`);
       return;
     }
-    if (!cur.smartCardNumber || !cur.smartCardNumber.trim()) {
-      setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Smart Card Number is required.`);
+    const scErr = validateSmartCard12(cur.smartCardNumber, { required: true, fieldLabel: `Member #${activeMemberTab + 1} (${cur.memberName}): Smart Card Number` });
+    if (scErr) {
+      setKycError(scErr);
       return;
     }
-    if (!cur.aadharNumber || !cur.aadharNumber.trim()) {
-      setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Aadhaar Number is required.`);
+    const aadharErr = validateAadhaar12(cur.aadharNumber, { required: true, fieldLabel: `Member #${activeMemberTab + 1} (${cur.memberName}): Aadhaar Number` });
+    if (aadharErr) {
+      setKycError(aadharErr);
       return;
     }
     if (!cur.voterIdNumber || !cur.voterIdNumber.trim()) {
       setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Voter ID Number is required.`);
       return;
     }
-    if (!cur.panNumber || !cur.panNumber.trim()) {
-      setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): PAN Card Number is required.`);
+    const panErr = validatePan10(cur.panNumber, { required: true, fieldLabel: `Member #${activeMemberTab + 1} (${cur.memberName}): PAN Card Number` });
+    if (panErr) {
+      setKycError(panErr);
       return;
     }
     const memPhErr = validateOptionalPhone10(cur.phone, `Member #${activeMemberTab + 1} Contact Phone`);
@@ -513,13 +527,15 @@ export const LoanEnquiries: React.FC = () => {
         setActiveMemberTab(i);
         return;
       }
-      if (!m.smartCardNumber || !m.smartCardNumber.trim()) {
-        setKycError(`Member #${i + 1} (${m.memberName}): Smart Card Number is required.`);
+      const scErr = validateSmartCard12(m.smartCardNumber, { required: true, fieldLabel: `Member #${i + 1} (${m.memberName}): Smart Card Number` });
+      if (scErr) {
+        setKycError(scErr);
         setActiveMemberTab(i);
         return;
       }
-      if (!m.aadharNumber || !m.aadharNumber.trim()) {
-        setKycError(`Member #${i + 1} (${m.memberName}): Aadhaar Number is required.`);
+      const aadharErr = validateAadhaar12(m.aadharNumber, { required: true, fieldLabel: `Member #${i + 1} (${m.memberName}): Aadhaar Number` });
+      if (aadharErr) {
+        setKycError(aadharErr);
         setActiveMemberTab(i);
         return;
       }
@@ -528,8 +544,9 @@ export const LoanEnquiries: React.FC = () => {
         setActiveMemberTab(i);
         return;
       }
-      if (!m.panNumber || !m.panNumber.trim()) {
-        setKycError(`Member #${i + 1} (${m.memberName}): PAN Card Number is required.`);
+      const panErr = validatePan10(m.panNumber, { required: true, fieldLabel: `Member #${i + 1} (${m.memberName}): PAN Card Number` });
+      if (panErr) {
+        setKycError(panErr);
         setActiveMemberTab(i);
         return;
       }
@@ -1499,8 +1516,8 @@ export const LoanEnquiries: React.FC = () => {
                                       <span className="font-black text-stone-900 text-xs group-hover:text-[#164b29]">
                                         {c.name}
                                       </span>
-                                      <span className="font-mono text-[10px] font-bold text-amber-900 bg-amber-100 px-1.5 py-0.2 rounded border border-amber-300">
-                                        {c.customerId}
+                                      <span className="font-mono text-[10px] font-bold text-amber-900 bg-amber-100 px-1.5 py-0.2 rounded border border-amber-300" title={c.customerId}>
+                                        {formatShortCustomerId(c.customerId)}
                                       </span>
                                       {c.area && (
                                         <span className="text-[10px] font-bold text-stone-500 bg-stone-100 px-1.5 py-0.2 rounded">
@@ -1675,36 +1692,40 @@ export const LoanEnquiries: React.FC = () => {
 
                     {/* KYC Identification */}
                     <div>
-                      <span className="text-[10px] font-bold text-amber-900 uppercase tracking-wider block mb-2 flex items-center gap-1">
-                        <CreditCard className="w-3 h-3 text-amber-700" />
-                        <span>Mandatory Government KYC Identification</span>
-                      </span>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="text-[10px] font-bold text-amber-900 uppercase tracking-wider flex items-center gap-1">
+                          <CreditCard className="w-3 h-3 text-amber-700" />
+                          <span>Mandatory Government KYC Identification</span>
+                        </span>
+                        <AadhaarUidaiLinkButton aadhaar={cur.aadharNumber} phone={cur.phone || kycModalEnquiry?.phone} />
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                            1. Smart Card Number <span className="text-rose-500">*</span>
+                            1. Smart Card Number (12 Chars) <span className="text-rose-500">*</span>
                           </label>
                           <input
                             type="text"
                             required
-                            placeholder="e.g. 33/G/1234567"
+                            maxLength={12}
+                            placeholder="12-character Smart Card"
                             value={cur.smartCardNumber}
-                            onChange={(e) => updateCurrentMember('smartCardNumber', e.target.value.toUpperCase())}
+                            onChange={(e) => updateCurrentMember('smartCardNumber', sanitizeSmartCardInput(e.target.value))}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold uppercase"
                           />
                         </div>
 
                         <div>
                           <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                            2. Aadhaar Number <span className="text-rose-500">*</span>
+                            2. Aadhaar Number (12 Digits) <span className="text-rose-500">*</span>
                           </label>
                           <input
                             type="text"
                             required
-                            maxLength={14}
+                            inputMode="numeric"
                             placeholder="12-digit Aadhaar"
                             value={cur.aadharNumber}
-                            onChange={(e) => updateCurrentMember('aadharNumber', e.target.value)}
+                            onChange={(e) => updateCurrentMember('aadharNumber', sanitizeAadhaarInput(e.target.value))}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold"
                           />
                         </div>
@@ -1725,15 +1746,15 @@ export const LoanEnquiries: React.FC = () => {
 
                         <div>
                           <label className="block text-[11px] font-bold text-stone-700 uppercase tracking-wider mb-1">
-                            4. PAN Card Number <span className="text-rose-500">*</span>
+                            4. PAN Card Number (10 Chars) <span className="text-rose-500">*</span>
                           </label>
                           <input
                             type="text"
                             required
                             maxLength={10}
-                            placeholder="e.g. ABCDE1234F"
+                            placeholder="10-char PAN (e.g. ABCDE1234F)"
                             value={cur.panNumber}
-                            onChange={(e) => updateCurrentMember('panNumber', e.target.value.toUpperCase())}
+                            onChange={(e) => updateCurrentMember('panNumber', sanitizePanInput(e.target.value))}
                             className="w-full bg-white border border-[#cde0d3] rounded-xl px-3 py-2 text-xs text-stone-900 placeholder-stone-400 focus:outline-hidden focus:border-emerald-600 font-mono font-bold uppercase"
                           />
                         </div>

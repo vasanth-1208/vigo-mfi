@@ -66,7 +66,8 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const decoded = jwt.verify(token, ENV.JWT_SECRET) as AuthUser;
     const userId = String(decoded.id || decoded._id || '');
 
-    let cached = USER_AUTH_CACHE.get(userId);
+    const forceRefresh = req.headers['x-force-refresh'] === '1';
+    let cached = forceRefresh ? undefined : USER_AUTH_CACHE.get(userId);
     const now = Date.now();
     if (!cached || cached.expiresAt <= now) {
       const dbUser = await withTenant('PP', () =>
@@ -108,7 +109,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
     // Warm active branches cache on non-test authenticated requests so resolveScopedBranchId is deterministic
     if (process.env.NODE_ENV !== 'test') {
-      await getCachedActiveBranches().catch(() => {});
+      await getCachedActiveBranches(forceRefresh).catch(() => {});
     }
 
     // Bind tenant context securely after authenticating token and checking branchPermissions

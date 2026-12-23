@@ -100,6 +100,13 @@ export const Groups: React.FC = () => {
 
   const handleOpenEdit = (g: any) => {
     setEditingGroup(g);
+    const rawSid = g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : '');
+    const rawSname = String(g.staffName || '').trim();
+    const matchedByName = !rawSid && rawSname
+      ? (staffUsersData?.users || []).find(
+          (u: any) => String(u.name || '').trim().toLowerCase() === rawSname.toLowerCase()
+        )
+      : null;
     setEditGroupForm({
       name: g.name || '',
       groupCode: g.groupCode || 1,
@@ -107,8 +114,8 @@ export const Groups: React.FC = () => {
       headName: g.headName || '',
       headPhone: g.headPhone || '',
       area: g.area || '',
-      staffId: g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : ''),
-      staffName: g.staffName || '',
+      staffId: rawSid || (matchedByName ? String(matchedByName._id) : ''),
+      staffName: matchedByName?.name || g.staffName || '',
       cycle: g.cycle || 1,
       status: g.status === 'CLOSED' ? 'CLOSED' : 'LIVE'
     });
@@ -797,28 +804,37 @@ export const Groups: React.FC = () => {
 
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Staff Collector</label>
-                  <select
-                    value={editGroupForm.staffId || (editGroupForm.staffName ? '__LEGACY__' : '')}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      if (nextId === '__LEGACY__') return;
-                      const matched = (staffUsersData?.users || []).find((u: any) => String(u._id) === nextId);
-                      setEditGroupForm({
-                        ...editGroupForm,
-                        staffId: nextId,
-                        staffName: matched?.name || ''
-                      });
-                    }}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
-                  >
-                    <option value="">-- Unassigned --</option>
-                    {!editGroupForm.staffId && editGroupForm.staffName && (
-                      <option value="__LEGACY__">{editGroupForm.staffName} (Unlinked)</option>
-                    )}
-                    {(staffUsersData?.users || []).map((u: any) => (
-                      <option key={u._id} value={u._id}>{u.name}</option>
-                    ))}
-                  </select>
+                  {(() => {
+                    const staffList = (staffUsersData?.users || []);
+                    const matchedByName = !editGroupForm.staffId && editGroupForm.staffName
+                      ? staffList.find((u: any) => String(u.name || '').trim().toLowerCase() === String(editGroupForm.staffName || '').trim().toLowerCase())
+                      : null;
+                    const resolvedStaffId = editGroupForm.staffId || (matchedByName ? String(matchedByName._id) : '');
+                    return (
+                      <select
+                        value={resolvedStaffId || (editGroupForm.staffName ? '__LEGACY__' : '')}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          if (nextId === '__LEGACY__') return;
+                          const matched = staffList.find((u: any) => String(u._id) === nextId);
+                          setEditGroupForm({
+                            ...editGroupForm,
+                            staffId: nextId,
+                            staffName: matched?.name || ''
+                          });
+                        }}
+                        className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="">-- Unassigned --</option>
+                        {!resolvedStaffId && editGroupForm.staffName && (
+                          <option value="__LEGACY__">{editGroupForm.staffName} (Unlinked)</option>
+                        )}
+                        {staffList.map((u: any) => (
+                          <option key={u._id} value={u._id}>{u.name}</option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 <div>

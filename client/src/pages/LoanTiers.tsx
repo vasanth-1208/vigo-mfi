@@ -16,6 +16,7 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import { numInputValue, parseNumInput } from '../utils/numberInput';
 
 interface SlabItem {
   fromWeek: number;
@@ -476,10 +477,11 @@ export const LoanTiers: React.FC = () => {
                                     deleteMutation.mutate(tier._id);
                                   }
                                 }}
-                                className="p-1.5 bg-white border border-[#cde0d3] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs disabled:opacity-50"
+                                className="inline-flex items-center gap-1 p-1.5 bg-white border border-[#cde0d3] hover:bg-rose-100 text-rose-700 rounded-lg transition cursor-pointer shadow-2xs disabled:opacity-50 text-[11px] font-bold"
                                 title="Delete Inactive Tier"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
+                                {deleteMutation.isPending && <span>Deleting...</span>}
                               </button>
                             )}
                           </div>
@@ -667,8 +669,9 @@ export const LoanTiers: React.FC = () => {
                   <label className="text-[11px] font-bold text-stone-700 uppercase block mb-1">Principal Amount (₹)</label>
                   <input
                     type="number"
-                    value={formData.principal}
-                    onChange={e => setFormData({ ...formData, principal: Number(e.target.value) })}
+                    value={numInputValue(formData.principal)}
+                    placeholder="0"
+                    onChange={e => setFormData({ ...formData, principal: parseNumInput(e, 'int', 0) })}
                     required
                     min={1}
                     step={1}
@@ -680,8 +683,9 @@ export const LoanTiers: React.FC = () => {
                   <label className="text-[11px] font-bold text-stone-700 uppercase block mb-1">Doc / Processing Charges (₹)</label>
                   <input
                     type="number"
-                    value={formData.docCharges}
-                    onChange={e => setFormData({ ...formData, docCharges: Number(e.target.value) })}
+                    value={numInputValue(formData.docCharges)}
+                    placeholder="0"
+                    onChange={e => setFormData({ ...formData, docCharges: parseNumInput(e, 'int', 0) })}
                     min={0}
                     step={1}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
@@ -731,8 +735,10 @@ export const LoanTiers: React.FC = () => {
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">From {unitShort}</span>
                         <input
                           type="number"
-                          value={slab.fromWeek}
-                          onChange={e => handleSlabChange(idx, 'fromWeek', Number(e.target.value))}
+                          min={1}
+                          value={numInputValue(slab.fromWeek)}
+                          placeholder="1"
+                          onChange={e => handleSlabChange(idx, 'fromWeek', parseNumInput(e, 'int', 0))}
                           className="w-full px-2 py-1 bg-white border border-[#cde0d3] rounded text-xs font-bold text-stone-900"
                         />
                       </div>
@@ -741,8 +747,10 @@ export const LoanTiers: React.FC = () => {
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">To {unitShort}</span>
                         <input
                           type="number"
-                          value={slab.toWeek}
-                          onChange={e => handleSlabChange(idx, 'toWeek', Number(e.target.value))}
+                          min={1}
+                          value={numInputValue(slab.toWeek)}
+                          placeholder="1"
+                          onChange={e => handleSlabChange(idx, 'toWeek', parseNumInput(e, 'int', 0))}
                           className="w-full px-2 py-1 bg-white border border-[#cde0d3] rounded text-xs font-bold text-stone-900"
                         />
                       </div>
@@ -751,8 +759,10 @@ export const LoanTiers: React.FC = () => {
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">Principal</span>
                         <input
                           type="number"
-                          value={slab.principal}
-                          onChange={e => handleSlabChange(idx, 'principal', Number(e.target.value))}
+                          min={0}
+                          value={numInputValue(slab.principal)}
+                          placeholder="0"
+                          onChange={e => handleSlabChange(idx, 'principal', parseNumInput(e, 'float', 0))}
                           className="w-full px-2 py-1 bg-white border border-[#cde0d3] rounded text-xs font-bold text-stone-900"
                         />
                       </div>
@@ -761,8 +771,10 @@ export const LoanTiers: React.FC = () => {
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">Interest</span>
                         <input
                           type="number"
-                          value={slab.interest}
-                          onChange={e => handleSlabChange(idx, 'interest', Number(e.target.value))}
+                          min={0}
+                          value={numInputValue(slab.interest)}
+                          placeholder="0"
+                          onChange={e => handleSlabChange(idx, 'interest', parseNumInput(e, 'float', 0))}
                           className="w-full px-2 py-1 bg-white border border-[#cde0d3] rounded text-xs font-bold text-stone-900"
                         />
                       </div>
@@ -771,8 +783,10 @@ export const LoanTiers: React.FC = () => {
                         <span className="text-[9px] font-bold uppercase text-stone-500 block">Savings</span>
                         <input
                           type="number"
-                          value={slab.savings}
-                          onChange={e => handleSlabChange(idx, 'savings', Number(e.target.value))}
+                          min={0}
+                          value={numInputValue(slab.savings)}
+                          placeholder="0"
+                          onChange={e => handleSlabChange(idx, 'savings', parseNumInput(e, 'float', 0))}
                           className="w-full px-2 py-1 bg-white border border-[#cde0d3] rounded text-xs font-bold text-stone-900"
                         />
                       </div>

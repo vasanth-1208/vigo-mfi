@@ -704,12 +704,14 @@ export const Transfers: React.FC = () => {
 
                               {canDelete && rowSrcCaps.canDelete && (
                                 <button
+                                  type="button"
+                                  disabled={deleteTransferMutation.isPending}
                                   onClick={() => handleDeleteTransfer(t)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 font-bold rounded-lg text-[11px] border border-rose-300 transition cursor-pointer"
                                   title="Delete Transfer"
                                 >
                                   <Trash2 className="w-3 h-3 text-rose-600" />
-                                  <span>Delete</span>
+                                  <span>{deleteTransferMutation.isPending ? 'Deleting...' : 'Delete'}</span>
                                 </button>
                               )}
                             </div>

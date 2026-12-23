@@ -29,6 +29,28 @@ router.use(authenticate);
 router.use(enforceBranchScope);
 router.use(requirePagePermission('dashboard', 'VIEW'));
 
+export type DashboardSlice =
+  | 'portfolio'
+  | 'todayRoute'
+  | 'cashbook'
+  | 'overdue'
+  | 'interest'
+  | 'transfers';
+
+export interface InvalidateDashboardOptions {
+  slices?: DashboardSlice[];
+  skipPrewarm?: boolean;
+}
+
+const ALL_DASHBOARD_SLICES: DashboardSlice[] = [
+  'portfolio',
+  'todayRoute',
+  'cashbook',
+  'overdue',
+  'interest',
+  'transfers'
+];
+
 const DASHBOARD_CACHE_TTL_MS = 5 * 60 * 1000;
 const dashboardMetricsCache = new Map<string, { metrics: any; expiresAt: number }>();
 const dashboardChartsCache = new Map<string, { payload: any; expiresAt: number }>();
@@ -37,6 +59,54 @@ const dashboardVersionByBranch = new Map<string, number>();
 let globalDashboardVersion = 0;
 const pendingSnapshotInvalidations = new Set<Promise<any>>();
 const dashboardInFlight = new Map<string, Promise<any>>();
+const branchTodayBaseCache = new Map<string, { dateKey: string; metrics: any }>();
+const dirtySlicesByBranch = new Map<string, Set<DashboardSlice>>();
+const sliceVersionByBranch = new Map<string, Record<DashboardSlice, number>>();
+const prewarmTimers = new Map<string, NodeJS.Timeout>();
+const ACTIVE_DASHBOARD_VIEWER_WINDOW_MS = 5 * 60 * 1000;
+const PREWARM_DEBOUNCE_MS = 10_000;
+const lastDashboardViewedAt = new Map<string, number>();
+const dbMarkedDirtyByBranch = new Map<string, { dateKey: string; slices: Set<DashboardSlice> }>();
+
+const recordDashboardViewer = (branchId?: any) => {
+  const key = branchId && branchId !== 'ALL' ? String((branchId as any)?._id || branchId) : 'ALL';
+  lastDashboardViewedAt.set(key, Date.now());
+};
+
+const hasRecentDashboardViewer = (bStr: string): boolean => {
+  const now = Date.now();
+  const lastView = Math.max(lastDashboardViewedAt.get(bStr) || 0, lastDashboardViewedAt.get('ALL') || 0);
+  return lastView > 0 && now - lastView <= ACTIVE_DASHBOARD_VIEWER_WINDOW_MS;
+};
+
+const getSliceVersionMap = (bStr: string): Record<DashboardSlice, number> => {
+  let map = sliceVersionByBranch.get(bStr);
+  if (!map) {
+    map = {
+      portfolio: 0,
+      todayRoute: 0,
+      cashbook: 0,
+      overdue: 0,
+      interest: 0,
+      transfers: 0
+    };
+    sliceVersionByBranch.set(bStr, map);
+  }
+  return map;
+};
+
+const markBranchSlicesDirty = (bStr: string, slices: DashboardSlice[]) => {
+  const vers = getSliceVersionMap(bStr);
+  let dirty = dirtySlicesByBranch.get(bStr);
+  if (!dirty) {
+    dirty = new Set<DashboardSlice>();
+    dirtySlicesByBranch.set(bStr, dirty);
+  }
+  for (const s of slices) {
+    vers[s] = (vers[s] || 0) + 1;
+    dirty.add(s);
+  }
+};
 
 /** Register secondary route caches (Pending, Reports) to auto-clear alongside Dashboard invalidation. */
 export function onDashboardCacheInvalidate(listener: (branchId?: any) => void): void {
@@ -60,31 +130,107 @@ const trackPendingInvalidation = (p: Promise<any>) => {
   });
 };
 
-export function invalidateDashboardCache(branchId?: any, fromDate?: Date | string | null) {
-  invalidateCollectionsCache(branchId);
-  ReportService.invalidateInterestEarnedCache(branchId);
+function scheduleBranchPrewarm(branchIds: string[], delayMs = PREWARM_DEBOUNCE_MS): void {
+  if (process.env.NODE_ENV === 'test') return;
+  for (const bStr of branchIds) {
+    if (!bStr || bStr === 'ALL') continue;
+    if (!hasRecentDashboardViewer(bStr)) continue;
+    const prev = prewarmTimers.get(bStr);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      prewarmTimers.delete(bStr);
+      if (!hasRecentDashboardViewer(bStr)) return;
+      const todayKey = getIstDateKey();
+      void getOrComputeBranchSnapshot(bStr, todayKey, false, false).catch(() => {});
+    }, delayMs);
+    timer.unref?.();
+    prewarmTimers.set(bStr, timer);
+  }
+}
+
+export function invalidateDashboardCache(
+  branchId?: any,
+  fromDate?: Date | string | null,
+  options?: InvalidateDashboardOptions
+) {
+  const requestedSlices =
+    options?.slices && options.slices.length > 0 ? Array.from(new Set(options.slices)) : undefined;
+  const isFullWipe = !requestedSlices;
+  const targetSlices = requestedSlices || ALL_DASHBOARD_SLICES;
+
+  if (isFullWipe || targetSlices.some((s) => s === 'portfolio' || s === 'todayRoute' || s === 'overdue')) {
+    invalidateCollectionsCache(branchId);
+  }
+  if (isFullWipe || targetSlices.includes('interest')) {
+    ReportService.invalidateInterestEarnedCache(branchId);
+  }
   dashboardChartsCache.clear();
-  for (const cb of extraDashboardInvalidators) {
-    try {
-      cb(branchId);
-    } catch {
-      // non-fatal cache listener error
+  if (isFullWipe || targetSlices.some((s) => s === 'portfolio' || s === 'todayRoute' || s === 'overdue' || s === 'interest')) {
+    for (const cb of extraDashboardInvalidators) {
+      try {
+        cb(branchId);
+      } catch {
+        // non-fatal cache listener error
+      }
     }
   }
+
   const cutoffKey = resolveMinCutoffKey(fromDate);
   const todayKey = getIstDateKey();
 
   if (!branchId) {
     globalDashboardVersion += 1;
     dashboardMetricsCache.clear();
-    const snapQuery: any = cutoffKey
-      ? { $or: [{ dateKey: { $gte: cutoffKey } }, { isHistorical: { $ne: true } }] }
-      : { $or: [{ dateKey: { $gte: todayKey } }, { isHistorical: { $ne: true } }] };
+    if (isFullWipe) {
+      branchTodayBaseCache.clear();
+      dirtySlicesByBranch.clear();
+      dbMarkedDirtyByBranch.clear();
+      const snapQuery: any = cutoffKey
+        ? { $or: [{ dateKey: { $gte: cutoffKey } }, { isHistorical: { $ne: true } }] }
+        : { $or: [{ dateKey: { $gte: todayKey } }, { isHistorical: { $ne: true } }] };
+      const p = Promise.all([
+        withTenant('PP', () => DashboardSnapshot.deleteMany(snapQuery)),
+        getSecondaryConnection() ? withTenant('SECONDARY', () => DashboardSnapshot.deleteMany(snapQuery)) : Promise.resolve()
+      ]).catch(() => {});
+      trackPendingInvalidation(p);
+      return p;
+    }
+
+    for (const bKey of branchTodayBaseCache.keys()) {
+      markBranchSlicesDirty(bKey, targetSlices);
+    }
+    const histDelete =
+      cutoffKey && cutoffKey < todayKey
+        ? { dateKey: { $gte: cutoffKey, $lt: todayKey }, isHistorical: true }
+        : null;
     const p = Promise.all([
-      withTenant('PP', () => DashboardSnapshot.deleteMany(snapQuery)),
-      getSecondaryConnection() ? withTenant('SECONDARY', () => DashboardSnapshot.deleteMany(snapQuery)) : Promise.resolve()
+      ...(histDelete
+        ? [
+            withTenant('PP', () => DashboardSnapshot.deleteMany(histDelete)),
+            getSecondaryConnection() ? withTenant('SECONDARY', () => DashboardSnapshot.deleteMany(histDelete)) : Promise.resolve()
+          ]
+        : []),
+      withTenant('PP', () =>
+        DashboardSnapshot.updateMany(
+          { dateKey: todayKey, isHistorical: { $ne: true } },
+          { $addToSet: { dirtySlices: { $each: targetSlices } } }
+        )
+      ),
+      getSecondaryConnection()
+        ? withTenant('SECONDARY', () =>
+            DashboardSnapshot.updateMany(
+              { dateKey: todayKey, isHistorical: { $ne: true } },
+              { $addToSet: { dirtySlices: { $each: targetSlices } } }
+            )
+          )
+        : Promise.resolve()
     ]).catch(() => {});
     trackPendingInvalidation(p);
+    if (!options?.skipPrewarm && process.env.NODE_ENV !== 'test') {
+      void withTenant('PP', () => Branch.find({ active: true }).select('_id').lean())
+        .then((bs: any[]) => scheduleBranchPrewarm((bs || []).map((b) => String(b._id))))
+        .catch(() => {});
+    }
     return p;
   }
 
@@ -95,16 +241,62 @@ export function invalidateDashboardCache(branchId?: any, fromDate?: Date | strin
       dashboardMetricsCache.delete(key);
     }
   }
-  const snapQuery: any = cutoffKey
-    ? { branchId: bStr, $or: [{ dateKey: { $gte: cutoffKey } }, { isHistorical: { $ne: true } }] }
-    : { branchId: bStr, $or: [{ dateKey: { $gte: todayKey } }, { isHistorical: { $ne: true } }] };
-  const p = withTenant(bStr, () => DashboardSnapshot.deleteMany(snapQuery)).catch(() => {});
-  trackPendingInvalidation(p);
+
+  if (isFullWipe) {
+    branchTodayBaseCache.delete(bStr);
+    dirtySlicesByBranch.delete(bStr);
+    dbMarkedDirtyByBranch.delete(bStr);
+    const snapQuery: any = cutoffKey
+      ? { branchId: bStr, $or: [{ dateKey: { $gte: cutoffKey } }, { isHistorical: { $ne: true } }] }
+      : { branchId: bStr, $or: [{ dateKey: { $gte: todayKey } }, { isHistorical: { $ne: true } }] };
+    const p = withTenant(bStr, () => DashboardSnapshot.deleteMany(snapQuery)).catch(() => {});
+    trackPendingInvalidation(p);
+    if (!options?.skipPrewarm) scheduleBranchPrewarm([bStr]);
+    return p;
+  }
+
+  markBranchSlicesDirty(bStr, targetSlices);
+  const existingDbMark = dbMarkedDirtyByBranch.get(bStr);
+  const slicesToPersistDb =
+    existingDbMark && existingDbMark.dateKey === todayKey
+      ? targetSlices.filter((s) => !existingDbMark.slices.has(s))
+      : targetSlices;
+  if (slicesToPersistDb.length > 0) {
+    const markSet =
+      existingDbMark && existingDbMark.dateKey === todayKey ? existingDbMark.slices : new Set<DashboardSlice>();
+    for (const s of slicesToPersistDb) markSet.add(s);
+    dbMarkedDirtyByBranch.set(bStr, { dateKey: todayKey, slices: markSet });
+  }
+  const histDelete =
+    cutoffKey && cutoffKey < todayKey
+      ? { branchId: bStr, dateKey: { $gte: cutoffKey, $lt: todayKey }, isHistorical: true }
+      : null;
+  const dbOps: Promise<any>[] = [];
+  if (histDelete) {
+    dbOps.push(withTenant(bStr, () => DashboardSnapshot.deleteMany(histDelete)));
+  }
+  if (slicesToPersistDb.length > 0) {
+    dbOps.push(
+      withTenant(bStr, () =>
+        DashboardSnapshot.updateMany(
+          { branchId: bStr, dateKey: todayKey, isHistorical: { $ne: true } },
+          { $addToSet: { dirtySlices: { $each: slicesToPersistDb } } }
+        )
+      )
+    );
+  }
+  const p = dbOps.length > 0 ? Promise.all(dbOps).catch(() => {}) : Promise.resolve();
+  if (dbOps.length > 0) {
+    trackPendingInvalidation(p);
+  }
+  if (!options?.skipPrewarm) scheduleBranchPrewarm([bStr]);
   return p;
 }
 
-onLedgerCacheInvalidate((branchId?: any, cutoffKey?: string) => {
-  invalidateDashboardCache(branchId, cutoffKey);
+onLedgerCacheInvalidate((branchId?: any, cutoffKey?: string, slices?: DashboardSlice[]) => {
+  invalidateDashboardCache(branchId, cutoffKey, {
+    slices: slices && slices.length > 0 ? slices : ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']
+  });
 });
 
 const getIstDateKey = (): string => {
@@ -348,191 +540,259 @@ async function computeRouteDayTotals(opts: {
   return { todayActual, todayExpected, todayShortfall };
 }
 
-async function computeBranchMetrics(
-  targetBranchId: any,
-  todayDateKey: string,
-  knownBranchCode?: string,
-  forceRefresh = false
-) {
+async function computePortfolioSlice(targetBranchId: any, todayDateKey: string) {
   const query: any = targetBranchId ? { branchId: targetBranchId } : {};
   const aggBranchMatch: any = targetBranchId
     ? { branchId: new mongoose.Types.ObjectId(String(targetBranchId)) }
     : {};
 
-  const currentWeekday = getIstWeekday();
-  const { startOfDay: todayRouteStart, endOfDay: todayRouteEnd } = getRouteDateForWeekday(currentWeekday);
-
-  // Run all independent portfolio, route-day, pending-summary, transfer, and vault-ledger queries concurrently
-  const [
-    selectedBranch,
-    totalCustomers,
-    activeGroups,
-    activeLoanResult,
-    loanFinancialsAgg,
-    realizedInterestCollected,
-    interestDiscountAgg,
-    routeDayTotals,
-    pendingData,
-    pendingApprovals,
-    trfIn,
-    trfOut,
-    ledgerSummary,
-    pendingIncomingTransfers
-  ] = await Promise.all([
-    targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
-    Customer.countDocuments(query),
-    Group.countDocuments({ ...query, status: 'LIVE' }),
-    Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } })
-      .select('_id status')
-      .lean()
-      .then(async (activeLoanDocs) => {
-        if (activeLoanDocs.length === 0) {
-          return { activeLoans: 0, activeNotCrossedLoans: 0, overdueCrossedLoans: 0 };
-        }
-        const activeLoanIds = activeLoanDocs.map((l: any) => l._id);
-        const maxDueAgg = await Installment.aggregate([
-          { $match: { loanId: { $in: activeLoanIds } } },
-          { $group: { _id: '$loanId', maxDueDate: { $max: '$dueDate' } } }
-        ]);
-        const maxDueMap = new Map<string, Date>(maxDueAgg.map((x: any) => [String(x._id), x.maxDueDate]));
-        let activeNotCrossedLoans = 0;
-        let overdueCrossedLoans = 0;
-        for (const l of activeLoanDocs) {
-          const maxDue = maxDueMap.get(String(l._id));
-          const crossed = maxDue
-            ? isLastInstallmentCrossed(maxDue, todayDateKey)
-            : (String(l.status) === 'CLOSED_OD' || String(l.status) === 'OVERDUE');
-          if (crossed) overdueCrossedLoans++;
-          else activeNotCrossedLoans++;
-        }
-        return {
-          activeLoans: activeLoanDocs.length,
-          activeNotCrossedLoans,
-          overdueCrossedLoans
-        };
-      }),
-    Loan.aggregate([
-      {
-        $match: {
-          ...aggBranchMatch,
-          status: { $in: [...DISBURSED_LOAN_STATUSES] }
-        }
-      },
-      {
-        $group: {
-          _id: null,
-          totalMembersGiven: { $sum: 1 },
-          totalLoanAmountGiven: { $sum: '$principal' },
-          totalDocCharges: { $sum: { $ifNull: ['$docCharges', 0] } },
-          totalInterest: { $sum: { $ifNull: ['$interestAmount', 0] } },
-          totalCollectedWithSavings: { $sum: { $ifNull: ['$totalPaid', 0] } },
-          totalPrincipalOutstanding: {
-            $sum: {
-              $cond: [
-                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
-                { $ifNull: ['$outstandingPrincipal', 0] },
-                0
-              ]
-            }
-          },
-          totalRouteBalance: {
-            $sum: {
-              $cond: [
-                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
-                {
-                  $cond: [
-                    { $ne: [{ $type: '$outstandingTotal' }, 'missing'] },
-                    { $ifNull: ['$outstandingTotal', 0] },
-                    {
-                      $max: [
-                        0,
-                        {
-                          $subtract: [
-                            { $add: ['$principal', '$interestAmount', { $ifNull: ['$savingsAmount', 0] }] },
-                            { $ifNull: ['$totalPaid', 0] }
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                },
-                0
-              ]
-            }
-          },
-          totalCollectedAmount: {
-            $sum: {
-              $cond: [
-                { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
-                { $ifNull: ['$totalPaid', 0] },
-                {
-                  $cond: [
-                    {
-                      $and: [
-                        { $ne: ['$savingsReturned', false] },
-                        { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] }
-                      ]
-                    },
-                    {
-                      $max: [
-                        0,
-                        {
-                          $subtract: [
-                            { $ifNull: ['$totalPaid', 0] },
-                            {
-                              $min: [
-                                { $ifNull: ['$savingsAmount', 0] },
-                                {
-                                  $subtract: [
-                                    { $ifNull: ['$totalPaid', 0] },
-                                    { $add: ['$principal', '$interestAmount'] }
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    { $ifNull: ['$totalPaid', 0] }
-                  ]
-                }
-              ]
-            }
-          },
-          savingsPendingReturnCount: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $in: ['$status', ['CLOSED', 'SETTLED']] },
-                    { $eq: ['$savingsReturned', false] },
-                    { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
-                  ]
-                },
-                1,
-                0
-              ]
-            }
-          },
-          savingsPendingReturnAmount: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $in: ['$status', ['CLOSED', 'SETTLED']] },
-                    { $eq: ['$savingsReturned', false] },
-                    { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
-                  ]
-                },
-                { $ifNull: ['$savingsAmount', 0] },
-                0
-              ]
+  const [selectedBranch, totalCustomers, activeGroups, activeLoanResult, loanFinancialsAgg, pendingApprovals] =
+    await Promise.all([
+      targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).select('bankBalance').lean()) : Promise.resolve(null),
+      Customer.countDocuments(query),
+      Group.countDocuments({ ...query, status: 'LIVE' }),
+      Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } })
+        .select('_id status')
+        .lean()
+        .then(async (activeLoanDocs) => {
+          if (activeLoanDocs.length === 0) {
+            return { activeLoans: 0, activeNotCrossedLoans: 0, overdueCrossedLoans: 0 };
+          }
+          const activeLoanIds = activeLoanDocs.map((l: any) => l._id);
+          const maxDueAgg = await Installment.aggregate([
+            { $match: { loanId: { $in: activeLoanIds } } },
+            { $group: { _id: '$loanId', maxDueDate: { $max: '$dueDate' } } }
+          ]);
+          const maxDueMap = new Map<string, Date>(maxDueAgg.map((x: any) => [String(x._id), x.maxDueDate]));
+          let activeNotCrossedLoans = 0;
+          let overdueCrossedLoans = 0;
+          for (const l of activeLoanDocs) {
+            const maxDue = maxDueMap.get(String(l._id));
+            const crossed = maxDue
+              ? isLastInstallmentCrossed(maxDue, todayDateKey)
+              : (String(l.status) === 'CLOSED_OD' || String(l.status) === 'OVERDUE');
+            if (crossed) overdueCrossedLoans++;
+            else activeNotCrossedLoans++;
+          }
+          return {
+            activeLoans: activeLoanDocs.length,
+            activeNotCrossedLoans,
+            overdueCrossedLoans
+          };
+        }),
+      Loan.aggregate([
+        {
+          $match: {
+            ...aggBranchMatch,
+            status: { $in: [...DISBURSED_LOAN_STATUSES] }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            totalMembersGiven: { $sum: 1 },
+            totalLoanAmountGiven: { $sum: '$principal' },
+            totalDocCharges: { $sum: { $ifNull: ['$docCharges', 0] } },
+            totalInterest: { $sum: { $ifNull: ['$interestAmount', 0] } },
+            totalCollectedWithSavings: { $sum: { $ifNull: ['$totalPaid', 0] } },
+            totalPrincipalOutstanding: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
+                  { $ifNull: ['$outstandingPrincipal', 0] },
+                  0
+                ]
+              }
+            },
+            totalRouteBalance: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
+                  {
+                    $cond: [
+                      { $ne: [{ $type: '$outstandingTotal' }, 'missing'] },
+                      { $ifNull: ['$outstandingTotal', 0] },
+                      {
+                        $max: [
+                          0,
+                          {
+                            $subtract: [
+                              { $add: ['$principal', '$interestAmount', { $ifNull: ['$savingsAmount', 0] }] },
+                              { $ifNull: ['$totalPaid', 0] }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  0
+                ]
+              }
+            },
+            totalCollectedAmount: {
+              $sum: {
+                $cond: [
+                  { $in: ['$status', [...ACTIVE_PORTFOLIO_STATUSES]] },
+                  { $ifNull: ['$totalPaid', 0] },
+                  {
+                    $cond: [
+                      {
+                        $and: [
+                          { $ne: ['$savingsReturned', false] },
+                          { $gt: [{ $ifNull: ['$totalPaid', 0] }, { $add: ['$principal', '$interestAmount'] }] }
+                        ]
+                      },
+                      {
+                        $max: [
+                          0,
+                          {
+                            $subtract: [
+                              { $ifNull: ['$totalPaid', 0] },
+                              {
+                                $min: [
+                                  { $ifNull: ['$savingsAmount', 0] },
+                                  {
+                                    $subtract: [
+                                      { $ifNull: ['$totalPaid', 0] },
+                                      { $add: ['$principal', '$interestAmount'] }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      { $ifNull: ['$totalPaid', 0] }
+                    ]
+                  }
+                ]
+              }
+            },
+            savingsPendingReturnCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $in: ['$status', ['CLOSED', 'SETTLED']] },
+                      { $eq: ['$savingsReturned', false] },
+                      { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            savingsPendingReturnAmount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $in: ['$status', ['CLOSED', 'SETTLED']] },
+                      { $eq: ['$savingsReturned', false] },
+                      { $gt: [{ $ifNull: ['$savingsAmount', 0] }, 0] }
+                    ]
+                  },
+                  { $ifNull: ['$savingsAmount', 0] },
+                  0
+                ]
+              }
             }
           }
         }
-      }
-    ]),
+      ]),
+      Loan.countDocuments({ ...query, status: 'SUBMITTED' })
+    ]);
+
+  const { activeLoans, activeNotCrossedLoans, overdueCrossedLoans } = activeLoanResult;
+  const fin = loanFinancialsAgg[0] || {
+    totalMembersGiven: 0,
+    totalLoanAmountGiven: 0,
+    totalDocCharges: 0,
+    totalInterest: 0,
+    totalCollectedWithSavings: 0,
+    totalPrincipalOutstanding: 0,
+    totalRouteBalance: 0,
+    totalCollectedAmount: 0,
+    savingsPendingReturnCount: 0,
+    savingsPendingReturnAmount: 0
+  };
+  const totalContractualPayable = fin.totalLoanAmountGiven + fin.totalInterest;
+  const totalBalanceCollection = Math.max(0, totalContractualPayable - fin.totalCollectedAmount);
+
+  return {
+    totalCustomers,
+    activeGroups,
+    activeLoans,
+    activeNotCrossedLoans,
+    overdueCrossedLoans,
+    totalLoanAmountGiven: fin.totalLoanAmountGiven,
+    totalMembersGiven: fin.totalMembersGiven,
+    totalDocCharges: fin.totalDocCharges,
+    totalInterest: fin.totalInterest,
+    totalContractualPayable,
+    totalCollectedAmount: fin.totalCollectedAmount,
+    totalBalanceCollection,
+    totalRouteBalance: fin.totalRouteBalance,
+    totalPrincipalOutstanding: fin.totalPrincipalOutstanding,
+    totalRepaymentOutstanding: totalBalanceCollection,
+    totalCollectedWithSavings: fin.totalCollectedWithSavings,
+    totalRepaymentWithSavings: fin.totalRouteBalance,
+    pendingApprovals,
+    totalBankBalance: Math.max(0, (selectedBranch as any)?.bankBalance || 0),
+    savingsPendingReturnCount: fin.savingsPendingReturnCount || 0,
+    savingsPendingReturnAmount: fin.savingsPendingReturnAmount || 0
+  };
+}
+
+async function computeTodayRouteSlice(targetBranchId: any, todayDateKey: string) {
+  const query: any = targetBranchId ? { branchId: targetBranchId } : {};
+  const currentWeekday = getIstWeekday();
+  const { startOfDay: todayRouteStart, endOfDay: todayRouteEnd } = getRouteDateForWeekday(currentWeekday);
+  const routeGroups = await Group.find({
+    ...query,
+    collectionDay: { $in: [currentWeekday, 'MONTHLY'] }
+  })
+    .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
+    .lean();
+  return computeRouteDayTotals({
+    routeGroups,
+    todayRouteStart,
+    todayRouteEnd,
+    targetDateKey: todayDateKey,
+    historicalMode: false
+  });
+}
+
+async function computeCashbookSlice(targetBranchId: any, todayDateKey: string, knownBranchCode?: string) {
+  if (!targetBranchId) return { totalCashBalance: 0 };
+  const [ledgerSummary, selectedBranch] = await Promise.all([
+    getFullDailyLedger(targetBranchId, todayDateKey, true, knownBranchCode).catch(() => null),
+    withTenant('PP', () => Branch.findById(targetBranchId).select('cashBalance').lean()).catch(() => null)
+  ]);
+  const totalCashBalance = ledgerSummary
+    ? Math.max(0, ledgerSummary.closingBalance || 0)
+    : Math.max(0, (selectedBranch as any)?.cashBalance || 0);
+  return { totalCashBalance };
+}
+
+async function computeOverdueSlice(targetBranchId: any) {
+  const pendingData = await getPendingOverdueSummary(targetBranchId || undefined);
+  return {
+    totalOverdue: pendingData.totalActualPending,
+    totalOverdueLive: pendingData.totalLiveOdPending,
+    totalOverdueClosed: pendingData.totalClosedOdPending,
+    totalOverdueBadDebt: pendingData.totalBadDebtPending,
+    totalBalancePending: pendingData.totalBalancePending
+  };
+}
+
+async function computeInterestSlice(targetBranchId: any, forceRefresh = false) {
+  const aggBranchMatch: any = targetBranchId
+    ? { branchId: new mongoose.Types.ObjectId(String(targetBranchId)) }
+    : {};
+  const [realizedInterestCollected, interestDiscountAgg] = await Promise.all([
     ReportService.compileInterestEarnedFast({
       branchId: targetBranchId ? String(targetBranchId) : undefined,
       forceRefresh
@@ -554,172 +814,137 @@ async function computeBranchMetrics(
           }
         }
       }
-    ]),
-    Group.find({
-      ...query,
-      collectionDay: { $in: [currentWeekday, 'MONTHLY'] }
-    })
-      .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
-      .lean()
-      .then((routeGroups) =>
-        computeRouteDayTotals({
-          routeGroups,
-          todayRouteStart,
-          todayRouteEnd,
-          targetDateKey: todayDateKey,
-          historicalMode: false
-        })
+    ])
+  ]);
+  return {
+    totalInterestCollected: Number(realizedInterestCollected) || 0,
+    totalInterestDiscount: interestDiscountAgg?.[0]?.totalInterestDiscount || 0,
+    interestDiscountCount: interestDiscountAgg?.[0]?.interestDiscountCount || 0
+  };
+}
+
+async function computeTransfersSlice(targetBranchId: any) {
+  if (!targetBranchId) {
+    return { interBranchBalance: 0, pendingIncomingTransfers: [] as any[] };
+  }
+  const bObjId = new mongoose.Types.ObjectId(String(targetBranchId));
+  const [trfIn, trfOut, pendingIncomingTransfers] = await Promise.all([
+    Promise.all([
+      withTenant('PP', () =>
+        BranchTransfer.aggregate([
+          { $match: { destinationBranchId: bObjId, status: 'COMPLETED', direction: { $ne: 'OUTGOING' } } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ])
       ),
-    getPendingOverdueSummary(targetBranchId || undefined),
-    Loan.countDocuments({ ...query, status: 'SUBMITTED' }),
-    targetBranchId ? Promise.all([
-      withTenant('PP', () => BranchTransfer.aggregate([
-        { $match: { destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED', direction: { $ne: 'OUTGOING' } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])),
-      getSecondaryConnection() ? withTenant('SECONDARY', () => BranchTransfer.aggregate([
-        { $match: { destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: 'COMPLETED', direction: 'INCOMING' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])) : Promise.resolve([])
-    ]).then(([a, b]) => [{ total: (a[0]?.total || 0) + (b[0]?.total || 0) }]) : Promise.resolve([]),
-    targetBranchId ? Promise.all([
-      withTenant(String(targetBranchId), () => BranchTransfer.aggregate([
-        { $match: { sourceBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $ne: 'INCOMING' } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ])),
-      withTenant('PP', () => BranchTransfer.aggregate([
-        { $match: { sourceBranchId: new mongoose.Types.ObjectId(String(targetBranchId)), status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $exists: false } } },
-        { $group: { _id: null, total: { $sum: '$amount' } } }
-      ]))
+      getSecondaryConnection()
+        ? withTenant('SECONDARY', () =>
+            BranchTransfer.aggregate([
+              { $match: { destinationBranchId: bObjId, status: 'COMPLETED', direction: 'INCOMING' } },
+              { $group: { _id: null, total: { $sum: '$amount' } } }
+            ])
+          )
+        : Promise.resolve([])
+    ]).then(([a, b]) => [{ total: (a[0]?.total || 0) + (b[0]?.total || 0) }]),
+    Promise.all([
+      withTenant(String(targetBranchId), () =>
+        BranchTransfer.aggregate([
+          { $match: { sourceBranchId: bObjId, status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $ne: 'INCOMING' } } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ])
+      ),
+      withTenant('PP', () =>
+        BranchTransfer.aggregate([
+          { $match: { sourceBranchId: bObjId, status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $exists: false } } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ])
+      )
     ]).then(([a, b]) => {
       const sumA = a[0]?.total || 0;
       const sumB = b[0]?.total || 0;
       return [{ total: sumA > 0 ? sumA : sumB }];
-    }) : Promise.resolve([]),
-    targetBranchId
-      ? getFullDailyLedger(targetBranchId, todayDateKey, true, knownBranchCode).catch(() => null)
-      : Promise.resolve(null),
-    targetBranchId
-      ? Promise.all([
-          withTenant(String(targetBranchId), () =>
-            BranchTransfer.find({
-              destinationBranchId: new mongoose.Types.ObjectId(String(targetBranchId)),
-              status: 'PENDING',
-              direction: { $ne: 'OUTGOING' }
-            })
-              .sort({ sentDate: -1, transferDate: -1 })
-              .lean()
-          ),
-          withTenant('PP', () => Branch.find({}).select('_id name code').lean())
-        ]).then(([pendingDocs, allBranchList]) => {
-          const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
-          return pendingDocs.map((d: any) => ({
-            _id: String(d._id),
-            transferNumber: d.transferNumber,
-            counterpartTransferNumber: d.counterpartTransferNumber || '',
-            amount: d.amount,
-            accountType: d.accountType || 'CASH',
-            purpose: d.purpose || 'Inter-branch funding',
-            sentDate: d.sentDate || d.transferDate,
-            sourceBranch: bLookup.get(String(d.sourceBranchId)) || { _id: String(d.sourceBranchId), name: 'Sender Branch' },
-            destinationBranch: bLookup.get(String(d.destinationBranchId)) || { _id: String(d.destinationBranchId), name: 'Destination Branch' }
-          }));
+    }),
+    Promise.all([
+      withTenant(String(targetBranchId), () =>
+        BranchTransfer.find({
+          destinationBranchId: bObjId,
+          status: 'PENDING',
+          direction: { $ne: 'OUTGOING' }
         })
-      : Promise.resolve([])
+          .sort({ sentDate: -1, transferDate: -1 })
+          .lean()
+      ),
+      withTenant('PP', () => Branch.find({}).select('_id name code').lean())
+    ]).then(([pendingDocs, allBranchList]) => {
+      const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
+      return pendingDocs.map((d: any) => ({
+        _id: String(d._id),
+        transferNumber: d.transferNumber,
+        counterpartTransferNumber: d.counterpartTransferNumber || '',
+        amount: d.amount,
+        accountType: d.accountType || 'CASH',
+        purpose: d.purpose || 'Inter-branch funding',
+        sentDate: d.sentDate || d.transferDate,
+        sourceBranch: bLookup.get(String(d.sourceBranchId)) || { _id: String(d.sourceBranchId), name: 'Sender Branch' },
+        destinationBranch: bLookup.get(String(d.destinationBranchId)) || { _id: String(d.destinationBranchId), name: 'Destination Branch' }
+      }));
+    })
   ]);
-
-  const { activeLoans, activeNotCrossedLoans, overdueCrossedLoans } = activeLoanResult;
-
-  const fin = loanFinancialsAgg[0] || {
-    totalMembersGiven: 0,
-    totalLoanAmountGiven: 0,
-    totalDocCharges: 0,
-    totalInterest: 0,
-    totalCollectedWithSavings: 0,
-    totalPrincipalOutstanding: 0,
-    totalRouteBalance: 0,
-    totalCollectedAmount: 0,
-    savingsPendingReturnCount: 0,
-    savingsPendingReturnAmount: 0
-  };
-
-  const totalLoanAmountGiven = fin.totalLoanAmountGiven;
-  const totalDocCharges = fin.totalDocCharges;
-  const totalInterest = fin.totalInterest;
-  const totalInterestCollected = Number(realizedInterestCollected) || 0;
-  const totalInterestDiscount = interestDiscountAgg?.[0]?.totalInterestDiscount || 0;
-  const interestDiscountCount = interestDiscountAgg?.[0]?.interestDiscountCount || 0;
-  const totalCollectedWithSavings = fin.totalCollectedWithSavings;
-  const totalPrincipalOutstanding = fin.totalPrincipalOutstanding;
-  const totalRouteBalance = fin.totalRouteBalance;
-  const totalRepaymentWithSavings = fin.totalRouteBalance;
-  const totalCollectedAmount = fin.totalCollectedAmount;
-  const totalMembersGiven = fin.totalMembersGiven;
-
-  const totalContractualPayable = totalLoanAmountGiven + totalInterest;
-  const totalBalanceCollection = Math.max(0, totalContractualPayable - totalCollectedAmount);
-  const totalRepaymentOutstanding = totalBalanceCollection;
-
-  // Today's collections, expected due, and uncollected remaining due matching active daily route register (LIVE mode) in IST
-  const { todayActual, todayExpected, todayShortfall } = routeDayTotals;
-  const totalOverdue = pendingData.totalActualPending;
-  const totalOverdueLive = pendingData.totalLiveOdPending;
-  const totalOverdueClosed = pendingData.totalClosedOdPending;
-  const totalOverdueBadDebt = pendingData.totalBadDebtPending;
-  const totalBalancePending = pendingData.totalBalancePending;
-
-  let interBranchBalance = 0;
-  if (targetBranchId) {
-    const inAmt = trfIn[0]?.total || 0;
-    const outAmt = trfOut[0]?.total || 0;
-    interBranchBalance = Math.abs(inAmt - outAmt);
-  }
-
-  const totalCashBalance = ledgerSummary
-    ? Math.max(0, ledgerSummary.closingBalance || 0)
-    : Math.max(0, selectedBranch?.cashBalance || 0);
-  const totalBankBalance = Math.max(0, selectedBranch?.bankBalance || 0);
-
+  const inAmt = trfIn[0]?.total || 0;
+  const outAmt = trfOut[0]?.total || 0;
   return {
-    totalCustomers,
-    activeGroups,
-    activeLoans,
-    activeNotCrossedLoans,
-    overdueCrossedLoans,
-    totalLoanAmountGiven,
-    totalMembersGiven,
-    totalDocCharges,
-    totalInterest,
-    totalInterestCollected,
-    totalInterestDiscount,
-    interestDiscountCount,
-    totalContractualPayable,
-    totalCollectedAmount,
-    totalBalanceCollection,
-    totalRouteBalance,
-    totalOutstanding: totalCashBalance + totalBalanceCollection,
-    totalPrincipalOutstanding,
-    totalRepaymentOutstanding,
-    totalCollectedWithSavings,
-    totalRepaymentWithSavings,
-    todayExpected,
-    todayActual,
-    todayShortfall,
-    totalOverdue,
-    totalOverdueLive,
-    totalOverdueClosed,
-    totalOverdueBadDebt,
-    totalBalancePending,
-    pendingApprovals,
-    totalCashBalance,
-    totalBankBalance,
-    savingsPendingReturnCount: fin.savingsPendingReturnCount || 0,
-    savingsPendingReturnAmount: fin.savingsPendingReturnAmount || 0,
-    interBranchBalance,
-    pendingIncomingTransfers,
-    asOfDate: todayDateKey,
-    isHistorical: false
+    interBranchBalance: Math.abs(inAmt - outAmt),
+    pendingIncomingTransfers
   };
+}
+
+async function computeBranchMetricsSlices(
+  targetBranchId: any,
+  todayDateKey: string,
+  slices: DashboardSlice[],
+  existingMetrics?: any,
+  knownBranchCode?: string,
+  forceRefresh = false
+) {
+  const uniqueSlices = Array.from(new Set(slices));
+  const sliceResults = await Promise.all(
+    uniqueSlices.map((s) => {
+      switch (s) {
+        case 'portfolio':
+          return computePortfolioSlice(targetBranchId, todayDateKey);
+        case 'todayRoute':
+          return computeTodayRouteSlice(targetBranchId, todayDateKey);
+        case 'cashbook':
+          return computeCashbookSlice(targetBranchId, todayDateKey, knownBranchCode);
+        case 'overdue':
+          return computeOverdueSlice(targetBranchId);
+        case 'interest':
+          return computeInterestSlice(targetBranchId, forceRefresh);
+        case 'transfers':
+          return computeTransfersSlice(targetBranchId);
+      }
+    })
+  );
+  const merged = Object.assign({}, existingMetrics || {}, ...sliceResults);
+  merged.totalOutstanding = Number(merged.totalCashBalance || 0) + Number(merged.totalBalanceCollection || 0);
+  merged.asOfDate = todayDateKey;
+  merged.isHistorical = false;
+  return merged;
+}
+
+async function computeBranchMetrics(
+  targetBranchId: any,
+  todayDateKey: string,
+  knownBranchCode?: string,
+  forceRefresh = false
+) {
+  return computeBranchMetricsSlices(
+    targetBranchId,
+    todayDateKey,
+    ALL_DASHBOARD_SLICES,
+    undefined,
+    knownBranchCode,
+    forceRefresh
+  );
 }
 
 async function computeBranchMetricsAsOfDate(
@@ -1220,20 +1445,109 @@ async function getOrComputeBranchSnapshot(
   const capBranchVer = dashboardVersionByBranch.get(bStr) || 0;
   const capGlobalVer = globalDashboardVersion;
 
-  const computeAndPersist = async () => {
+  if (isHistoricalDate) {
+    const computeAndPersistHist = async () => {
+      const metrics = await withTenant(bStr, () =>
+        computeBranchMetricsAsOfDate(branchId, dateKey, knownBranchCode, forceRefresh)
+      );
+      if (
+        capBranchVer === (dashboardVersionByBranch.get(bStr) || 0) &&
+        capGlobalVer === globalDashboardVersion
+      ) {
+        const savePromise = withTenant(bStr, () =>
+          DashboardSnapshot.findOneAndUpdate(
+            { branchId, dateKey },
+            { $set: { metrics, isHistorical: true, dirtySlices: [] } },
+            { upsert: true, setDefaultsOnInsert: true }
+          )
+        ).catch(() => {});
+        if (process.env.NODE_ENV === 'test' || awaitPersist) {
+          await savePromise;
+        }
+      }
+      return metrics;
+    };
+
+    if (forceRefresh) return computeAndPersistHist();
+    const inFlightKey = `${bStr}:${dateKey}:1`;
+    const existingPromise = dashboardInFlight.get(inFlightKey);
+    if (existingPromise) return existingPromise;
+    const work = (async () => {
+      const existingSnap: any = await withTenant(bStr, () =>
+        DashboardSnapshot.findOne({ branchId, dateKey }).select('isHistorical metrics').lean()
+      ).catch(() => null);
+      if (existingSnap?.metrics && existingSnap.isHistorical) {
+        return existingSnap.metrics;
+      }
+      return computeAndPersistHist();
+    })().finally(() => {
+      dashboardInFlight.delete(inFlightKey);
+    });
+    dashboardInFlight.set(inFlightKey, work);
+    return work;
+  }
+
+  // TODAY: Selective slice recomputation + base cache preservation
+  const runTodaySlices = async () => {
+    const ramBase = branchTodayBaseCache.get(bStr);
+    let baseMetrics: any = !forceRefresh && ramBase && ramBase.dateKey === dateKey ? ramBase.metrics : null;
+    let dbDirty: DashboardSlice[] = [];
+
+    if (!baseMetrics || forceRefresh) {
+      const existingSnap: any = !forceRefresh
+        ? await withTenant(bStr, () =>
+            DashboardSnapshot.findOne({ branchId, dateKey }).select('isHistorical metrics dirtySlices').lean()
+          ).catch(() => null)
+        : null;
+      if (existingSnap?.metrics && !existingSnap.isHistorical) {
+        baseMetrics = existingSnap.metrics;
+        dbDirty = Array.isArray(existingSnap.dirtySlices) ? (existingSnap.dirtySlices as DashboardSlice[]) : [];
+      }
+    }
+
+    const dirtySet = new Set<DashboardSlice>([
+      ...(dirtySlicesByBranch.get(bStr) || []),
+      ...dbDirty
+    ]);
+
+    const slicesToRun: DashboardSlice[] =
+      forceRefresh || !baseMetrics ? [...ALL_DASHBOARD_SLICES] : Array.from(dirtySet);
+
+    if (slicesToRun.length === 0 && baseMetrics) {
+      branchTodayBaseCache.set(bStr, { dateKey, metrics: baseMetrics });
+      return baseMetrics;
+    }
+
+    const sliceVers = getSliceVersionMap(bStr);
+    const startVersions: Record<string, number> = {};
+    for (const s of slicesToRun) {
+      startVersions[s] = sliceVers[s] || 0;
+    }
+
     const metrics = await withTenant(bStr, () =>
-      isHistoricalDate
-        ? computeBranchMetricsAsOfDate(branchId, dateKey, knownBranchCode, forceRefresh)
-        : computeBranchMetrics(branchId, dateKey, knownBranchCode, forceRefresh)
+      computeBranchMetricsSlices(branchId, dateKey, slicesToRun, baseMetrics, knownBranchCode, forceRefresh)
     );
-    if (
-      capBranchVer === (dashboardVersionByBranch.get(bStr) || 0) &&
-      capGlobalVer === globalDashboardVersion
-    ) {
+
+    // Clear ONLY slices whose version did not change while computing
+    const currentDirty = dirtySlicesByBranch.get(bStr);
+    for (const s of slicesToRun) {
+      if ((sliceVers[s] || 0) === startVersions[s]) {
+        currentDirty?.delete(s);
+      }
+    }
+    const remainingDirty = currentDirty ? Array.from(currentDirty) : [];
+
+    if (capGlobalVer === globalDashboardVersion) {
+      branchTodayBaseCache.set(bStr, { dateKey, metrics });
+      if (remainingDirty.length === 0) {
+        dbMarkedDirtyByBranch.delete(bStr);
+      } else {
+        dbMarkedDirtyByBranch.set(bStr, { dateKey, slices: new Set(remainingDirty) });
+      }
       const savePromise = withTenant(bStr, () =>
         DashboardSnapshot.findOneAndUpdate(
           { branchId, dateKey },
-          { $set: { metrics, isHistorical: isHistoricalDate } },
+          { $set: { metrics, isHistorical: false, dirtySlices: remainingDirty } },
           { upsert: true, setDefaultsOnInsert: true }
         )
       ).catch(() => {});
@@ -1244,24 +1558,14 @@ async function getOrComputeBranchSnapshot(
     return metrics;
   };
 
-  if (forceRefresh) {
-    return computeAndPersist();
-  }
+  if (forceRefresh) return runTodaySlices();
 
-  const inFlightKey = `${bStr}:${dateKey}:${isHistoricalDate ? 1 : 0}`;
+  const inFlightKey = `${bStr}:${dateKey}:0`;
   const existingPromise = dashboardInFlight.get(inFlightKey);
   if (existingPromise) {
     return existingPromise;
   }
-  const work = (async () => {
-    const existingSnap: any = await withTenant(bStr, () =>
-      DashboardSnapshot.findOne({ branchId, dateKey }).select('isHistorical metrics').lean()
-    ).catch(() => null);
-    if (existingSnap?.metrics && (!isHistoricalDate || existingSnap.isHistorical)) {
-      return existingSnap.metrics;
-    }
-    return computeAndPersist();
-  })().finally(() => {
+  const work = runTodaySlices().finally(() => {
     dashboardInFlight.delete(inFlightKey);
   });
   dashboardInFlight.set(inFlightKey, work);
@@ -1275,6 +1579,7 @@ router.get('/metrics', async (req: Request, res: Response) => {
     }
     const { branchId, date } = req.query;
     const targetBranchId: any = resolveScopedBranchId(req, branchId, 'dashboard');
+    recordDashboardViewer(targetBranchId || 'ALL');
     const forceRefresh = req.headers['x-force-refresh'] === '1' || req.query.refresh === 'true';
     const todayDateKey = getIstDateKey();
     const requestedDateKey =
@@ -1464,6 +1769,7 @@ router.get('/charts', async (req: Request, res: Response) => {
   try {
     const { branchId } = req.query;
     const targetBranchId: any = resolveScopedBranchId(req, branchId, 'dashboard');
+    recordDashboardViewer(targetBranchId || 'ALL');
     const forceRefresh = req.headers['x-force-refresh'] === '1';
     const userScope = req.user?.role === 'MAIN_ADMIN' ? 'ADMIN' : String(req.user?._id || req.user?.id || '');
     const chartsCacheKey = `${targetBranchId ? String(targetBranchId) : 'ALL'}:${userScope}`;

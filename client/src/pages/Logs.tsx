@@ -15,8 +15,10 @@ import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
 import { useDebounce } from '../hooks/useDebounce';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
-import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatCustomerIdIfCanonical, formatShortCustomerId, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import { SortableTh } from '../components/SortableTh';
+import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 
 export const Logs: React.FC = () => {
   const { user } = useAuth();
@@ -34,6 +36,17 @@ export const Logs: React.FC = () => {
   const [delSearch, setDelSearch] = useState('');
   const debouncedDelSearch = useDebounce(delSearch, 300);
   const [delPage, setDelPage] = useState(1);
+  const [delSort, setDelSort] = useState<SortState<'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt' | 'expiresAt'> | null>(null);
+  const toggleDelSort = (
+    key: 'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt' | 'expiresAt',
+    defaultDir: SortDirection = 'asc'
+  ) => {
+    setDelSort((prev) =>
+      prev && prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: defaultDir }
+    );
+  };
   const [viewingDeletedItem, setViewingDeletedItem] = useState<any | null>(null);
   const [reviewingReq, setReviewingReq] = useState<{ item: any; action: 'APPROVE' | 'REJECT' } | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
@@ -357,10 +370,11 @@ export const Logs: React.FC = () => {
                           type="button"
                           disabled={deleteRequestMutation.isPending}
                           onClick={() => handleDeleteRequest(r)}
-                          className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-pointer transition"
+                          className="inline-flex items-center gap-1 p-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 cursor-pointer transition disabled:opacity-50 text-[10px] font-bold"
                           title="Main Admin only: delete request & linked log"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                          {deleteRequestMutation.isPending && <span>Deleting...</span>}
                         </button>
                       )}
                     </div>
@@ -482,18 +496,29 @@ export const Logs: React.FC = () => {
                 <thead className="bg-[#edf5ef] dark:bg-[#163322] text-[10px] font-black uppercase tracking-wider text-stone-600 dark:text-amber-300 border-b border-[#cde0d3] dark:border-[#244733]">
                   <tr>
                     <th className="px-3 py-2.5">#</th>
-                    <th className="px-3 py-2.5">Page / Type</th>
-                    <th className="px-3 py-2.5">Deleted Record</th>
-                    <th className="px-3 py-2.5">Amount</th>
-                    <th className="px-3 py-2.5">Details</th>
-                    <th className="px-3 py-2.5">Deleted By</th>
-                    <th className="px-3 py-2.5">Deleted At (IST)</th>
-                    <th className="px-3 py-2.5">Retention</th>
+                    <SortableTh label="Page / Type" sortKey="sourcePage" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
+                    <SortableTh label="Deleted Record" sortKey="recordLabel" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
+                    <SortableTh label="Amount" sortKey="amount" sortState={delSort} onSort={toggleDelSort} defaultDir="desc" className="!px-3 !py-2.5" />
+                    <SortableTh label="Details" sortKey="details" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
+                    <SortableTh label="Deleted By" sortKey="deletedByName" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
+                    <SortableTh label="Deleted At (IST)" sortKey="deletedAt" sortState={delSort} onSort={toggleDelSort} defaultDir="desc" className="!px-3 !py-2.5" />
+                    <SortableTh label="Retention" sortKey="expiresAt" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
                     <th className="px-3 py-2.5 text-right">Snapshot</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#dfece3] dark:divide-[#1e3e2b] text-[11px]">
-                  {deletedRecords.map((rec: any, idx: number) => {
+                  {(delSort
+                    ? sortRowsByKey(deletedRecords, delSort, {
+                        sourcePage: (r: any) => `${r.sourcePage || ''} ${r.entityType || ''}`,
+                        recordLabel: (r: any) => r.recordLabel || '',
+                        amount: (r: any) => Number(r.amount || 0),
+                        details: (r: any) => (Array.isArray(r.summaryLines) ? r.summaryLines.join(' ') : r.reason || ''),
+                        deletedByName: (r: any) => r.deletedByName || '',
+                        deletedAt: (r: any) => (r.deletedAt ? new Date(r.deletedAt).getTime() : 0),
+                        expiresAt: (r: any) => (r.expiresAt ? new Date(r.expiresAt).getTime() : 0)
+                      })
+                    : deletedRecords
+                  ).map((rec: any, idx: number) => {
                     const delTime = rec.deletedAt
                       ? new Date(rec.deletedAt).toLocaleString('en-IN', {
                           day: '2-digit',
@@ -713,8 +738,8 @@ export const Logs: React.FC = () => {
                           </span>
                         )}
                         {(log.entityLabel || log.receiptNumber) && (
-                          <span className="font-mono text-xs font-black text-stone-900 dark:text-amber-200">
-                            {log.entityLabel || log.receiptNumber}
+                          <span className="font-mono text-xs font-black text-stone-900 dark:text-amber-200" title={log.entityLabel || log.receiptNumber}>
+                            {formatCustomerIdIfCanonical(log.entityLabel || log.receiptNumber)}
                           </span>
                         )}
                         {Number(log.amount || 0) > 0 && (
@@ -730,7 +755,7 @@ export const Logs: React.FC = () => {
                       {(log.customerName || log.loanNumber || log.groupName) && (
                         <p className="text-xs text-stone-800 dark:text-stone-200 font-bold">
                           {log.customerName || ''}
-                          {log.customerCode ? ` (${log.customerCode})` : ''}
+                          {log.customerCode ? ` (${formatShortCustomerId(log.customerCode)})` : ''}
                           {log.customerPhone ? ` • ${log.customerPhone}` : ''}
                           {log.loanNumber ? <>{log.customerName ? ' • ' : ''}Loan <span title={log.loanNumber}>{formatShortLoanNumber(log.loanNumber)}</span></> : ''}
                           {log.groupName ? ` • ${log.groupName}` : ''}
@@ -743,11 +768,11 @@ export const Logs: React.FC = () => {
                         type="button"
                         disabled={deleteLogMutation.isPending}
                         onClick={() => handleDeleteLog(log)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-[11px] font-bold cursor-pointer transition self-end sm:self-start shrink-0"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-[11px] font-bold cursor-pointer transition disabled:opacity-50 self-end sm:self-start shrink-0"
                         title="Main Admin only: permanently delete log"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Delete Log</span>
+                        <span>{deleteLogMutation.isPending ? 'Deleting...' : 'Delete Log'}</span>
                       </button>
                     )}
                   </div>

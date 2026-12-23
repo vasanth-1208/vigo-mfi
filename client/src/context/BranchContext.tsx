@@ -93,7 +93,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [user, staffBranchId, isAdmin]);
 
-  const loadBranches = useCallback(() => {
+  const loadBranches = useCallback(async () => {
     if (!user) return;
     if (!navigator.onLine) {
       Promise.resolve().then(() => {
@@ -107,7 +107,7 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
       return;
     }
-    api.getBranches()
+    return api.getBranches()
       .then((res: any) => {
         if (res.success && Array.isArray(res.branches)) {
           try {

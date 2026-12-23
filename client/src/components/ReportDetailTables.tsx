@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { SortableTh } from './SortableTh';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
-import { useTableSort } from '../utils/tableSort';
+import { sortRowsByKey, SortDirection, SortState, useTableSort } from '../utils/tableSort';
 import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
@@ -73,7 +73,7 @@ export const ReportOperationalStrip: React.FC<OperationalStripProps> = ({
           {formatInr(totalCash)} <span className="text-stone-400 font-semibold">/</span>{' '}
           <span className="text-sky-700">{formatInr(totalDigital)}</span>
         </p>
-        <span className="text-[10px] text-stone-500 font-medium block">Cash vs UPI / Bank</span>
+        <span className="text-[10px] text-stone-500 font-medium block">Cash vs Bank Transfer (CA)</span>
       </div>
     </div>
 
@@ -657,6 +657,18 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
     totalPayable: (g: any) => Number(g.totalPayable || 0)
   });
 
+  const [memberSortState, setMemberSortState] = useState<SortState<'loanNumber' | 'disbursedDate' | 'customerName' | 'tenure' | 'principal' | 'interestAmount' | 'docCharges' | 'savingsAmount' | 'totalPayable' | 'status'> | null>(null);
+  const toggleMemberSort = (
+    key: 'loanNumber' | 'disbursedDate' | 'customerName' | 'tenure' | 'principal' | 'interestAmount' | 'docCharges' | 'savingsAmount' | 'totalPayable' | 'status',
+    defaultDir: SortDirection = 'asc'
+  ) => {
+    setMemberSortState((prev) =>
+      prev && prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: defaultDir }
+    );
+  };
+
   const toggleGroupExpand = (key: string, currentExpanded: boolean) => {
     setExpandedGroups((prev) => ({ ...prev, [key]: !currentExpanded }));
   };
@@ -814,20 +826,34 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
                               <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
                                 <tr>
                                   <th className="px-3 py-2">S.No</th>
-                                  <th className="px-3 py-2">Account #</th>
-                                  {showDate && <th className="px-3 py-2">Date</th>}
-                                  <th className="px-3 py-2">Member Name &amp; Phone</th>
-                                  <th className="px-3 py-2">Tenure</th>
-                                  <th className="px-3 py-2 text-right">Principal (₹)</th>
-                                  <th className="px-3 py-2 text-right">Interest (₹)</th>
-                                  <th className="px-3 py-2 text-right">Doc Charge (₹)</th>
-                                  <th className="px-3 py-2 text-right">Savings (₹)</th>
-                                  <th className="px-3 py-2 text-right">Total Payable (₹)</th>
-                                  <th className="px-3 py-2 text-right">Status</th>
+                                  <SortableTh label="Account #" sortKey="loanNumber" sortState={memberSortState} onSort={toggleMemberSort} className="!px-3 !py-2" />
+                                  {showDate && <SortableTh label="Date" sortKey="disbursedDate" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" className="!px-3 !py-2" />}
+                                  <SortableTh label={<>Member Name &amp; Phone</>} sortKey="customerName" sortState={memberSortState} onSort={toggleMemberSort} className="!px-3 !py-2" />
+                                  <SortableTh label="Tenure" sortKey="tenure" sortState={memberSortState} onSort={toggleMemberSort} className="!px-3 !py-2" />
+                                  <SortableTh label="Principal (₹)" sortKey="principal" sortState={memberSortState} onSort={toggleMemberSort} align="right" defaultDir="desc" className="!px-3 !py-2" />
+                                  <SortableTh label="Interest (₹)" sortKey="interestAmount" sortState={memberSortState} onSort={toggleMemberSort} align="right" defaultDir="desc" className="!px-3 !py-2" />
+                                  <SortableTh label="Doc Charge (₹)" sortKey="docCharges" sortState={memberSortState} onSort={toggleMemberSort} align="right" defaultDir="desc" className="!px-3 !py-2" />
+                                  <SortableTh label="Savings (₹)" sortKey="savingsAmount" sortState={memberSortState} onSort={toggleMemberSort} align="right" defaultDir="desc" className="!px-3 !py-2" />
+                                  <SortableTh label="Total Payable (₹)" sortKey="totalPayable" sortState={memberSortState} onSort={toggleMemberSort} align="right" defaultDir="desc" className="!px-3 !py-2" />
+                                  <SortableTh label="Status" sortKey="status" sortState={memberSortState} onSort={toggleMemberSort} align="right" className="!px-3 !py-2" />
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-[#e4f0e8]">
-                                {g.members.map((m: any, mIdx: number) => {
+                                {(memberSortState
+                                  ? sortRowsByKey(g.members, memberSortState, {
+                                      loanNumber: (m: any) => formatShortLoanNumber(m.loanNumber),
+                                      disbursedDate: (m: any) => m.disbursedDate || '',
+                                      customerName: (m: any) => m.customerId?.name || '',
+                                      tenure: (m: any) => Number(m.tenureWeeks || m.tenure || 0),
+                                      principal: (m: any) => Number(m.principal || 0),
+                                      interestAmount: (m: any) => Number(m.interestAmount || 0),
+                                      docCharges: (m: any) => Number(m.docCharges || 0),
+                                      savingsAmount: (m: any) => Number(m.savingsAmount || 0),
+                                      totalPayable: (m: any) => Number(m.totalPayable || 0),
+                                      status: (m: any) => formatLoanStatusLabel(m.status)
+                                    })
+                                  : g.members
+                                ).map((m: any, mIdx: number) => {
                                   const isMon =
                                     String(m.repaymentFrequency || '').toUpperCase() === 'MONTHLY' ||
                                     String(m.groupId?.collectionDay || '').toUpperCase() === 'MONTHLY';

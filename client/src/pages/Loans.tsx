@@ -3,7 +3,19 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
-import { sanitizePhoneInput, validateOptionalPhone10, validateRequiredPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
+import {
+  sanitizePhoneInput,
+  validateOptionalPhone10,
+  validateRequiredPhone10,
+  formatGuardianDisplay,
+  sanitizeAadhaarInput,
+  sanitizeSmartCardInput,
+  sanitizePanInput,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
+import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 import { LocationInputField } from '../components/CustomerLocationModal';
 import { formatLocationText, parseLocationInput, buildGoogleMapsUrl } from '../utils/location';
 import { 
@@ -55,11 +67,19 @@ import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
-import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
+import {
+  formatShortCustomerId,
+  formatShortLoanNumber,
+  formatProductTierName,
+  matchesCustomerIdSearch,
+  validateShortOrCanonicalCustomerId,
+  validateShortOrCanonicalLoanNumber
+} from '../utils/loanNumber';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { MemoFreeze } from '../components/MemoFreeze';
 import { useScopedState } from '../hooks/useScopedState';
 import { uiAlert } from '../utils/uiConfirm';
+import { numInputValue, parseNumInput } from '../utils/numberInput';
 
 const EMPTY_STRING_ARRAY: string[] = [];
 
@@ -194,9 +214,21 @@ export const Loans: React.FC = () => {
 
   // Edit Loan Modal States (Manager & Admin - All Fields)
   const [editingLoan, setEditingLoan] = useState<any | null>(null);
+  const [savingsSort, setSavingsSort] = useState<SortState<'loanNumber' | 'customerName' | 'groupName' | 'closedDate' | 'principal' | 'savingsAmount' | 'staffName'> | null>(null);
+  const toggleSavingsSort = (
+    key: 'loanNumber' | 'customerName' | 'groupName' | 'closedDate' | 'principal' | 'savingsAmount' | 'staffName',
+    defaultDir: SortDirection = 'asc'
+  ) => {
+    setSavingsSort(prev =>
+      prev && prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: defaultDir }
+    );
+  };
   const [editLoanForm, setEditLoanForm] = useState({
     loanNumber: '',
     customerId: '',
+    productType: '',
     cycle: 1,
     principal: 0,
     interestAmount: 0,
@@ -224,7 +256,7 @@ export const Loans: React.FC = () => {
   const [showClosed, setShowClosed] = useState(false);
   const [showSavingsPending, setShowSavingsPending] = useState(false);
   const [returnSavingsLoan, setReturnSavingsLoan] = useState<any | null>(null);
-  const [returnMethod, setReturnMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [returnMethod, setReturnMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
   const [returnCaId, setReturnCaId] = useState('');
   const [returnDate, setReturnDate] = useState<string>(() => getIstDateString());
   const [returnRemarks, setReturnRemarks] = useState('');
@@ -466,7 +498,7 @@ export const Loans: React.FC = () => {
     return {
       ...rawManagerLoanForm,
       customerId: autoUrlCustomer._id,
-      customCustomerId: autoUrlCustomer.customerId,
+      customCustomerId: formatShortCustomerId(autoUrlCustomer.customerId),
       cycle: nextCycle,
       customerName: autoUrlCustomer.name,
       customerPhone: autoUrlCustomer.phone || '',
@@ -636,8 +668,18 @@ export const Loans: React.FC = () => {
         return d === selectedDayFilter;
       });
     }
-    return list;
-  }, [allSavingsPendingLoans, selectedDayFilter]);
+    return savingsSort
+      ? sortRowsByKey(list, savingsSort, {
+          loanNumber: (l: any) => formatShortLoanNumber(l.loanNumber),
+          customerName: (l: any) => l.customerId?.name || l.customerName || '',
+          groupName: (l: any) => `${l.groupId?.name || l.groupName || ''} ${l.groupId?.collectionDay || l.collectionDay || ''}`,
+          closedDate: (l: any) => (l.closedDate ? new Date(l.closedDate).getTime() : 0),
+          principal: (l: any) => Number(l.principal || 0),
+          savingsAmount: (l: any) => Number(l.savingsAmount || 0),
+          staffName: (l: any) => l.assignedStaffName || l.groupId?.staffName || 'Staff'
+        })
+      : list;
+  }, [allSavingsPendingLoans, selectedDayFilter, savingsSort]);
 
   const handleToggleSort = (ascKey: string, descKey: string) => {
     setHasExplicitSort(true);
@@ -819,9 +861,8 @@ export const Loans: React.FC = () => {
       }
     }
     const nextVal = maxNum + 1;
-    const bCode = (selectedBranch?.code || 'PP').trim().toUpperCase();
-    return `VIGO-${bCode}-CUST-${String(nextVal).padStart(4, '0')}`;
-  }, [customers, selectedBranch]);
+    return `CUST-${String(nextVal).padStart(4, '0')}`;
+  }, [customers]);
 
   // Next sequential Group No (skip synthetic 9000+ BL placeholder codes)
   const nextGroupNo = React.useMemo(() => {
@@ -843,7 +884,7 @@ export const Loans: React.FC = () => {
     const term = customerSearchTerm.toLowerCase().trim();
     return customers.filter((c: any) =>
       (c.name && c.name.toLowerCase().includes(term)) ||
-      (c.customerId && c.customerId.toLowerCase().includes(term)) ||
+      matchesCustomerIdSearch(c.customerId, term) ||
       (c.phone && c.phone.includes(term)) ||
       (c.area && c.area.toLowerCase().includes(term))
     ).slice(0, 10);
@@ -913,7 +954,7 @@ export const Loans: React.FC = () => {
       setManagerLoanForm(prev => ({
         ...prev,
         customerId: cust._id,
-        customCustomerId: cust.customerId,
+        customCustomerId: formatShortCustomerId(cust.customerId),
         cycle: localSuggested,
         customerName: cust.name,
         customerPhone: cust.phone || '',
@@ -1342,6 +1383,28 @@ export const Loans: React.FC = () => {
       uiAlert(`Please fill all mandatory fields:\n• ${missing.join('\n• ')}`);
       return;
     }
+    const aadharErr = validateAadhaar12(managerLoanForm.aadharNumber, { required: true });
+    if (aadharErr) {
+      uiAlert(aadharErr);
+      return;
+    }
+    const linkedCust = managerLoanForm.customerId
+      ? customers.find((c: any) => String(c._id) === String(managerLoanForm.customerId))
+      : null;
+    const scErr = validateSmartCard12(managerLoanForm.smartCardNumber, {
+      untouchedLegacyValue: linkedCust?.smartCardNumber
+    });
+    if (scErr) {
+      uiAlert(scErr);
+      return;
+    }
+    const panErr = validatePan10(managerLoanForm.panNumber, {
+      untouchedLegacyValue: linkedCust?.panNumber
+    });
+    if (panErr) {
+      uiAlert(panErr);
+      return;
+    }
     if (effectiveFirstInstallmentDate < managerLoanForm.loanDate) {
       uiAlert('First Installment Date cannot be earlier than Loan Date.');
       return;
@@ -1364,6 +1427,14 @@ export const Loans: React.FC = () => {
     if (Math.abs(schedTotal - formTotal) > 1) {
       uiAlert(`Amortization schedule total (₹${schedTotal.toLocaleString('en-IN')}) must match Principal + Interest + Savings (₹${formTotal.toLocaleString('en-IN')}).`);
       return;
+    }
+    const trimmedCustomCustId = String(effectiveCustomCustomerId || '').trim();
+    if (trimmedCustomCustId) {
+      const cidCheck = validateShortOrCanonicalCustomerId(trimmedCustomCustId);
+      if (!cidCheck.ok) {
+        uiAlert(cidCheck.message);
+        return;
+      }
     }
     const parsedLoc = managerLoanForm.location.trim()
       ? parseLocationInput(managerLoanForm.location)
@@ -1441,6 +1512,11 @@ export const Loans: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateLoan(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['loan'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['collections'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setEditingLoan(null);
       setEditLoanError('');
@@ -1453,8 +1529,9 @@ export const Loans: React.FC = () => {
   const handleOpenEditLoan = (l: any) => {
     setEditingLoan(l);
     setEditLoanForm({
-      loanNumber: l.loanNumber || '',
+      loanNumber: formatShortLoanNumber(l.loanNumber || ''),
       customerId: l.customerId?.customerId || (typeof l.customerId === 'string' ? l.customerId : ''),
+      productType: l.productType || '',
       cycle: l.cycle || 1,
       principal: l.principal || 0,
       interestAmount: l.interestAmount || 0,
@@ -1481,6 +1558,11 @@ export const Loans: React.FC = () => {
 
   const handleEditLoanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const lnCheck = validateShortOrCanonicalLoanNumber(editLoanForm.loanNumber);
+    if (!lnCheck.ok) {
+      setEditLoanError(lnCheck.message);
+      return;
+    }
     const custPhErr = validateOptionalPhone10(
       editLoanForm.customerPhone,
       'Customer Primary Phone',
@@ -1509,6 +1591,21 @@ export const Loans: React.FC = () => {
     e.preventDefault();
     if (!verificationForm.smartCardNumber || !verificationForm.aadharNumber || !verificationForm.voterIdNumber || !verificationForm.panNumber) {
       setVerificationError('All 4 identification documents are strictly required: Smart Card No, Aadhaar No, Voter ID No, and PAN No.');
+      return;
+    }
+    const scErr = validateSmartCard12(verificationForm.smartCardNumber, { required: true });
+    if (scErr) {
+      setVerificationError(scErr);
+      return;
+    }
+    const aadharErr = validateAadhaar12(verificationForm.aadharNumber, { required: true });
+    if (aadharErr) {
+      setVerificationError(aadharErr);
+      return;
+    }
+    const panErr = validatePan10(verificationForm.panNumber, { required: true });
+    if (panErr) {
+      setVerificationError(panErr);
       return;
     }
     verifyLoanMutation.mutate({
@@ -1784,13 +1881,13 @@ export const Loans: React.FC = () => {
             <table className="w-full text-left text-xs">
               <thead className="bg-[#f2f8f4] text-[#164b29] font-bold uppercase tracking-wider border-b border-[#cde0d3]">
                 <tr>
-                  <th className="px-3 py-2.5">Loan Account</th>
-                  <th className="px-3 py-2.5">Customer &amp; Phone</th>
-                  <th className="px-3 py-2.5">Group / Route</th>
-                  <th className="px-3 py-2.5">Closed Date</th>
-                  <th className="px-3 py-2.5 text-right">Principal / Paid</th>
-                  <th className="px-3 py-2.5 text-right">Savings Held (₹)</th>
-                  <th className="px-3 py-2.5">Assigned Staff</th>
+                  <SortableTh label="Loan Account" sortKey="loanNumber" sortState={savingsSort} onSort={toggleSavingsSort} className="!px-3 !py-2.5" />
+                  <SortableTh label={<>Customer &amp; Phone</>} sortKey="customerName" sortState={savingsSort} onSort={toggleSavingsSort} className="!px-3 !py-2.5" />
+                  <SortableTh label="Group / Route" sortKey="groupName" sortState={savingsSort} onSort={toggleSavingsSort} className="!px-3 !py-2.5" />
+                  <SortableTh label="Closed Date" sortKey="closedDate" sortState={savingsSort} onSort={toggleSavingsSort} defaultDir="desc" className="!px-3 !py-2.5" />
+                  <SortableTh label="Principal / Paid" sortKey="principal" sortState={savingsSort} onSort={toggleSavingsSort} align="right" defaultDir="desc" className="!px-3 !py-2.5" />
+                  <SortableTh label="Savings Held (₹)" sortKey="savingsAmount" sortState={savingsSort} onSort={toggleSavingsSort} align="right" defaultDir="desc" className="!px-3 !py-2.5" />
+                  <SortableTh label="Assigned Staff" sortKey="staffName" sortState={savingsSort} onSort={toggleSavingsSort} className="!px-3 !py-2.5" />
                   <th className="px-3 py-2.5 text-right">Action</th>
                 </tr>
               </thead>
@@ -2058,8 +2155,8 @@ export const Loans: React.FC = () => {
                         </div>
                         <div className="flex items-center gap-1 mt-0.5 leading-tight whitespace-nowrap">
                           {l.customerId?.customerId && (
-                            <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800" title="Canonical Customer ID">
-                              {l.customerId.customerId}
+                            <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-800" title={l.customerId.customerId}>
+                              {formatShortCustomerId(l.customerId.customerId)}
                             </span>
                           )}
                           {l.cycle && (
@@ -2588,8 +2685,8 @@ export const Loans: React.FC = () => {
                                           <div className="flex items-center gap-1.5 flex-wrap">
                                             <span className="font-bold text-stone-900">{ml.customerId?.name || ml.customerName}</span>
                                             {ml.customerId?.customerId && (
-                                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                                                {ml.customerId.customerId}
+                                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-100 text-amber-900 border border-amber-300" title={ml.customerId.customerId}>
+                                                {formatShortCustomerId(ml.customerId.customerId)}
                                               </span>
                                             )}
                                             {ml.cycle && (
@@ -2697,18 +2794,29 @@ export const Loans: React.FC = () => {
             )}
 
             <form onSubmit={handleVerificationSubmit} className="space-y-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2 border-b border-[#dcebe0] pb-1.5">
+                <span className="text-[11px] font-bold text-[#164b29] uppercase tracking-wider">
+                  KYC Verification Credentials (Smart Card, Aadhaar, Voter ID, PAN)
+                </span>
+                <AadhaarUidaiLinkButton
+                  aadhaar={verificationForm.aadharNumber}
+                  phone={verifyingLoan?.customerPhone || verifyingLoan?.customerId?.phone}
+                />
+              </div>
+
               {/* Smart Card Number */}
               <div>
                 <label className="block font-bold text-stone-800 mb-1">
-                  1. Smart Card Number (Ration Card) <span className="text-rose-600">*</span>
+                  1. Smart Card Number (12 Chars) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. 33/089/0123456"
+                  maxLength={12}
+                  placeholder="12-character Smart Card"
                   value={verificationForm.smartCardNumber}
-                  onChange={(e) => setVerificationForm({ ...verificationForm, smartCardNumber: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-xs"
+                  onChange={(e) => setVerificationForm({ ...verificationForm, smartCardNumber: sanitizeSmartCardInput(e.target.value) })}
+                  className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
 
@@ -2720,10 +2828,10 @@ export const Loans: React.FC = () => {
                 <input
                   type="text"
                   required
-                  maxLength={14}
-                  placeholder="e.g. 1234 5678 9012"
+                  inputMode="numeric"
+                  placeholder="12-digit Aadhaar"
                   value={verificationForm.aadharNumber}
-                  onChange={(e) => setVerificationForm({ ...verificationForm, aadharNumber: e.target.value })}
+                  onChange={(e) => setVerificationForm({ ...verificationForm, aadharNumber: sanitizeAadhaarInput(e.target.value) })}
                   className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
@@ -2738,23 +2846,23 @@ export const Loans: React.FC = () => {
                   required
                   placeholder="e.g. TN/12/345/678901 or WXZ1234567"
                   value={verificationForm.voterIdNumber}
-                  onChange={(e) => setVerificationForm({ ...verificationForm, voterIdNumber: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-xs"
+                  onChange={(e) => setVerificationForm({ ...verificationForm, voterIdNumber: e.target.value.toUpperCase() })}
+                  className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
 
               {/* PAN Number */}
               <div>
                 <label className="block font-bold text-stone-800 mb-1">
-                  4. PAN Number <span className="text-rose-600">*</span>
+                  4. PAN Number (10 Chars) <span className="text-rose-600">*</span>
                 </label>
                 <input
                   type="text"
                   required
                   maxLength={10}
-                  placeholder="e.g. ABCDE1234F"
+                  placeholder="10-char PAN (e.g. ABCDE1234F)"
                   value={verificationForm.panNumber}
-                  onChange={(e) => setVerificationForm({ ...verificationForm, panNumber: e.target.value.toUpperCase() })}
+                  onChange={(e) => setVerificationForm({ ...verificationForm, panNumber: sanitizePanInput(e.target.value) })}
                   className="w-full px-3.5 py-2.5 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 uppercase focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
@@ -2870,11 +2978,14 @@ export const Loans: React.FC = () => {
                       <CreditCard className="w-4 h-4 text-amber-700" />
                       Verified KYC Credentials
                     </span>
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                      isReviewKycVerified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
-                    }`}>
-                      {isReviewKycVerified ? `Verified by ${verifiedByLabel}` : 'Verification Pending'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <AadhaarUidaiLinkButton aadhaar={aadhaarVal} phone={reviewLoan?.customerPhone || rCust?.phone} />
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        isReviewKycVerified ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'
+                      }`}>
+                        {isReviewKycVerified ? `Verified by ${verifiedByLabel}` : 'Verification Pending'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 text-xs">
@@ -2976,7 +3087,7 @@ export const Loans: React.FC = () => {
                   className="px-4 py-2.5 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <X className="w-4 h-4" />
-                  <span>Reject Loan</span>
+                  <span>{rejectLoanMutation.isPending ? 'Rejecting...' : 'Reject Loan'}</span>
                 </button>
                 <button
                   type="button"
@@ -2986,7 +3097,7 @@ export const Loans: React.FC = () => {
                   className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-900/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Approve & Authorize</span>
+                  <span>{approveLoanMutation.isPending ? 'Approving...' : 'Approve & Authorize'}</span>
                 </button>
               </div>
             </div>
@@ -3074,7 +3185,6 @@ export const Loans: React.FC = () => {
                   className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                 >
                   <option value="CASH">CASH (Vault)</option>
-                  <option value="UPI">UPI / Bank Savings</option>
                   <option value="BANK_TRANSFER">BANK TRANSFER (Current Account)</option>
                 </select>
                 {returnMethod === 'BANK_TRANSFER' && (() => {
@@ -3366,8 +3476,8 @@ export const Loans: React.FC = () => {
                               <div>
                                 <div className="flex items-center gap-2">
                                   <span className="font-bold text-amber-200 text-xs">{c.name}</span>
-                                  <span className="font-mono text-[10px] bg-amber-950/80 text-amber-400 px-1.5 py-0.5 rounded border border-emerald-900/60">
-                                    {c.customerId}
+                                  <span className="font-mono text-[10px] bg-amber-950/80 text-amber-400 px-1.5 py-0.5 rounded border border-emerald-900/60" title={c.customerId}>
+                                    {formatShortCustomerId(c.customerId)}
                                   </span>
                                 </div>
                                 <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-2">
@@ -3394,7 +3504,7 @@ export const Loans: React.FC = () => {
                     <div className="flex items-center justify-between p-2 rounded-lg bg-amber-950/40 border border-emerald-800/40 text-[11px]">
                       <span className="text-amber-300 font-semibold flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Linked Existing Customer: <strong>{managerLoanForm.customerName}</strong> ({managerLoanForm.customCustomerId}) - {managerLoanForm.area}</span>
+                        <span>Linked Existing Customer: <strong>{managerLoanForm.customerName}</strong> ({formatShortCustomerId(managerLoanForm.customCustomerId)}) - {managerLoanForm.area}</span>
                       </span>
                       <button
                         type="button"
@@ -3428,9 +3538,9 @@ export const Loans: React.FC = () => {
                     </label>
                     <input
                       type="text"
-                      placeholder={`e.g. VIGO-${(selectedBranch?.code || 'PP').trim().toUpperCase()}-CUST-0170`}
+                      placeholder="e.g. CUST-0170"
                       value={effectiveCustomCustomerId}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, customCustomerId: e.target.value })}
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, customCustomerId: e.target.value.toUpperCase() })}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold"
                     />
                   </div>
@@ -3585,41 +3695,50 @@ export const Loans: React.FC = () => {
 
                 {/* Verified KYC Documents (Pre-filled from Staff Enquiry Verification) */}
                 <div className="pt-2 border-t border-emerald-950/40">
-                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider block mb-2 flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Verified KYC Credentials (Smart Card, Aadhaar, Voter ID, PAN)</span>
-                  </span>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Verified KYC Credentials (Smart Card, Aadhaar, Voter ID, PAN)</span>
+                    </span>
+                    <AadhaarUidaiLinkButton
+                      aadhaar={managerLoanForm.aadharNumber}
+                      phone={managerLoanForm.customerPhone}
+                      dark
+                    />
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                        Smart Card Number
+                        Smart Card Number (12 Chars)
                       </label>
                       <input
                         type="text"
-                        placeholder="e.g. 33/G/1234567"
+                        maxLength={12}
+                        placeholder="12-char Smart Card"
                         value={managerLoanForm.smartCardNumber}
                         onChange={(e) => {
-                          setManagerLoanForm({ ...managerLoanForm, smartCardNumber: e.target.value.toUpperCase() });
-                          checkDuplicateKYC('smartCardNumber', e.target.value);
+                          const clean = sanitizeSmartCardInput(e.target.value);
+                          setManagerLoanForm({ ...managerLoanForm, smartCardNumber: clean });
+                          checkDuplicateKYC('smartCardNumber', clean);
                         }}
-                        className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold"
+                        className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold uppercase"
                       />
                     </div>
 
                     <div>
                       <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                        Aadhaar Number <span className="text-rose-400">*</span>
+                        Aadhaar Number (12 Digits) <span className="text-rose-400">*</span>
                       </label>
                       <input
                         type="text"
                         required
-                        minLength={12}
-                        maxLength={14}
+                        inputMode="numeric"
                         placeholder="12-digit Aadhaar"
                         value={managerLoanForm.aadharNumber}
                         onChange={(e) => {
-                          setManagerLoanForm({ ...managerLoanForm, aadharNumber: e.target.value });
-                          checkDuplicateKYC('aadharNumber', e.target.value);
+                          const clean = sanitizeAadhaarInput(e.target.value);
+                          setManagerLoanForm({ ...managerLoanForm, aadharNumber: clean });
+                          checkDuplicateKYC('aadharNumber', clean);
                         }}
                         className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold"
                       />
@@ -3642,15 +3761,15 @@ export const Loans: React.FC = () => {
 
                     <div>
                       <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
-                        PAN Card Number
+                        PAN Card Number (10 Chars)
                       </label>
                       <input
                         type="text"
                         maxLength={10}
-                        placeholder="e.g. ABCDE1234F"
+                        placeholder="10-char PAN (e.g. ABCDE1234F)"
                         value={managerLoanForm.panNumber}
                         onChange={(e) => {
-                          setManagerLoanForm({ ...managerLoanForm, panNumber: e.target.value.toUpperCase() });
+                          setManagerLoanForm({ ...managerLoanForm, panNumber: sanitizePanInput(e.target.value) });
                         }}
                         className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold uppercase"
                       />
@@ -3667,7 +3786,7 @@ export const Loans: React.FC = () => {
                             ⚠️ EXISTING CUSTOMER DETECTED ({kycDuplicateWarning.field}: {kycDuplicateWarning.value})
                           </p>
                           <p className="text-xs text-rose-100 mt-0.5">
-                            Already registered as: <strong>{kycDuplicateWarning.customer.name}</strong> (CUS ID: <strong>{kycDuplicateWarning.customer.customerId}</strong> • Area: {kycDuplicateWarning.customer.area || 'N/A'} • Branch: {kycDuplicateWarning.customer.branchName || 'N/A'})
+                            Already registered as: <strong>{kycDuplicateWarning.customer.name}</strong> (CUS ID: <strong title={kycDuplicateWarning.customer.customerId}>{formatShortCustomerId(kycDuplicateWarning.customer.customerId)}</strong> • Area: {kycDuplicateWarning.customer.area || 'N/A'} • Branch: {kycDuplicateWarning.customer.branchName || 'N/A'})
                           </p>
                         </div>
                       </div>
@@ -4171,9 +4290,10 @@ export const Loans: React.FC = () => {
                       type="number"
                       required
                       min="1"
-                      value={managerLoanForm.loanAmount}
+                      value={numInputValue(managerLoanForm.loanAmount)}
+                      placeholder="0"
                       onChange={(e) => {
-                        const amt = parseFloat(e.target.value) || 0;
+                        const amt = parseNumInput(e, 'float', 0);
                         setManagerLoanForm({ ...managerLoanForm, loanAmount: amt });
                         syncSingleSlabFromForm(amt, managerLoanForm.interest, managerLoanForm.savingsAmount, managerLoanForm.noOfWeeks);
                       }}
@@ -4189,9 +4309,10 @@ export const Loans: React.FC = () => {
                       type="number"
                       required
                       min="0"
-                      value={managerLoanForm.interest}
+                      value={numInputValue(managerLoanForm.interest)}
+                      placeholder="0"
                       onChange={(e) => {
-                        const intr = parseFloat(e.target.value) || 0;
+                        const intr = parseNumInput(e, 'float', 0);
                         setManagerLoanForm({ ...managerLoanForm, interest: intr });
                         syncSingleSlabFromForm(managerLoanForm.loanAmount, intr, managerLoanForm.savingsAmount, managerLoanForm.noOfWeeks);
                       }}
@@ -4207,8 +4328,9 @@ export const Loans: React.FC = () => {
                       type="number"
                       required
                       min="0"
-                      value={managerLoanForm.documentCharge}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, documentCharge: parseFloat(e.target.value) || 0 })}
+                      value={numInputValue(managerLoanForm.documentCharge)}
+                      placeholder="0"
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, documentCharge: parseNumInput(e, 'float', 0) })}
                       className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 font-bold focus:outline-none focus:border-emerald-500"
                     />
                   </div>
@@ -4306,16 +4428,18 @@ export const Loans: React.FC = () => {
                                 <input
                                   type="number"
                                   min="1"
-                                  value={slab.fromWeek}
-                                  onChange={(e) => handleSlabChange(idx, 'fromWeek', parseInt(e.target.value) || 1)}
+                                  value={numInputValue(slab.fromWeek)}
+                                  placeholder="1"
+                                  onChange={(e) => handleSlabChange(idx, 'fromWeek', parseNumInput(e, 'int', 1))}
                                   className="w-12 bg-[#173122] border border-emerald-950/80 rounded px-1 py-0.5 text-center text-xs font-bold text-amber-100 focus:outline-none focus:border-emerald-500"
                                 />
                                 <span>to</span>
                                 <input
                                   type="number"
                                   min={slab.fromWeek}
-                                  value={slab.toWeek}
-                                  onChange={(e) => handleSlabChange(idx, 'toWeek', parseInt(e.target.value) || slab.fromWeek)}
+                                  value={numInputValue(slab.toWeek)}
+                                  placeholder="1"
+                                  onChange={(e) => handleSlabChange(idx, 'toWeek', parseNumInput(e, 'int', slab.fromWeek))}
                                   className="w-12 bg-[#173122] border border-emerald-950/80 rounded px-1 py-0.5 text-center text-xs font-bold text-amber-100 focus:outline-none focus:border-emerald-500"
                                 />
                               </div>
@@ -4326,32 +4450,36 @@ export const Loans: React.FC = () => {
                             <td className="py-2 px-2 text-right">
                               <input
                                 type="number"
-                                value={slab.principal}
-                                onChange={(e) => handleSlabChange(idx, 'principal', parseFloat(e.target.value) || 0)}
+                                value={numInputValue(slab.principal)}
+                                placeholder="0"
+                                onChange={(e) => handleSlabChange(idx, 'principal', parseNumInput(e, 'float', 0))}
                                 className="w-20 bg-[#173122] border border-emerald-950/80 rounded px-2 py-1 text-right text-xs font-mono font-bold text-amber-100 focus:outline-none focus:border-emerald-500"
                               />
                             </td>
                             <td className="py-2 px-2 text-right">
                               <input
                                 type="number"
-                                value={slab.interest}
-                                onChange={(e) => handleSlabChange(idx, 'interest', parseFloat(e.target.value) || 0)}
+                                value={numInputValue(slab.interest)}
+                                placeholder="0"
+                                onChange={(e) => handleSlabChange(idx, 'interest', parseNumInput(e, 'float', 0))}
                                 className="w-18 bg-[#173122] border border-emerald-950/80 rounded px-2 py-1 text-right text-xs font-mono font-bold text-amber-100 focus:outline-none focus:border-emerald-500"
                               />
                             </td>
                             <td className="py-2 px-2 text-right">
                               <input
                                 type="number"
-                                value={slab.savings}
-                                onChange={(e) => handleSlabChange(idx, 'savings', parseFloat(e.target.value) || 0)}
+                                value={numInputValue(slab.savings)}
+                                placeholder="0"
+                                onChange={(e) => handleSlabChange(idx, 'savings', parseNumInput(e, 'float', 0))}
                                 className="w-18 bg-[#173122] border border-emerald-950/80 rounded px-2 py-1 text-right text-xs font-mono font-bold text-amber-100 focus:outline-none focus:border-emerald-500"
                               />
                             </td>
                             <td className="py-2 px-2 text-right">
                               <input
                                 type="number"
-                                value={slab.total}
-                                onChange={(e) => handleSlabChange(idx, 'total', parseFloat(e.target.value) || 0)}
+                                value={numInputValue(slab.total)}
+                                placeholder="0"
+                                onChange={(e) => handleSlabChange(idx, 'total', parseNumInput(e, 'float', 0))}
                                 className="w-20 bg-[#09150e] border border-amber-600/70 rounded px-2 py-1 text-right text-xs font-mono font-black text-amber-300 focus:outline-none focus:border-amber-400"
                               />
                             </td>
@@ -4488,13 +4616,20 @@ export const Loans: React.FC = () => {
                       type="text"
                       required
                       value={editLoanForm.loanNumber}
+                      placeholder="e.g. LN-26-C0042"
                       onChange={(e) => {
-                        const val = e.target.value;
-                        const match = val.match(/(?:VIGO|ATH)-[A-Z]+-CUST-\d+/i) || val.match(/CUST-\d+/i);
+                        const val = e.target.value.toUpperCase();
+                        const match =
+                          val.match(/(?:VIGO|ATH)-[A-Z0-9]+-CUST-\d+/i) ||
+                          val.match(/CUST-\d+/i);
+                        const shortCustMatch = !match ? val.match(/-C(\d+)(?:-|$)/i) : null;
+                        const nextCustomerId = match
+                          ? match[0].toUpperCase()
+                          : (shortCustMatch ? `CUST-${shortCustMatch[1]}` : editLoanForm.customerId);
                         setEditLoanForm({
                           ...editLoanForm,
                           loanNumber: val,
-                          customerId: match ? match[0].toUpperCase() : editLoanForm.customerId
+                          customerId: nextCustomerId
                         });
                       }}
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
@@ -4603,153 +4738,123 @@ export const Loans: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Tenure ({isMonthlyLoan(editLoanForm) ? 'Months' : 'Weeks'}) *</label>
+                    <label className="block font-bold text-stone-800 dark:text-stone-100 mb-1">Loan Product Tier</label>
+                    <select
+                      value={editLoanForm.productType || ''}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const tier = presets.find((p: any) => p.code === code);
+                        if (!tier) return;
+                        const tp = Number(tier.principal || 0) + Number(tier.interestAmount || 0) + Number(tier.savingsAmount || 0);
+                        setEditLoanForm({
+                          ...editLoanForm,
+                          productType: tier.code,
+                          principal: Number(tier.principal || 0),
+                          interestAmount: Number(tier.interestAmount || 0),
+                          docCharges: Number(tier.docCharges || 0),
+                          savingsAmount: Number(tier.savingsAmount || 0),
+                          tenureWeeks: Number(tier.tenureWeeks || 0),
+                          repaymentFrequency: (tier as any).frequency || editLoanForm.repaymentFrequency || 'WEEKLY',
+                          totalPayable: tp,
+                          outstandingTotal: Math.max(0, tp - Number(editLoanForm.totalPaid || 0))
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                    >
+                      {(!editLoanForm.productType || !presets.some((p: any) => p.code === editLoanForm.productType)) && (
+                        <option value={editLoanForm.productType || ''}>
+                          {editLoanForm.productType && editLoanForm.productType !== 'CUSTOM'
+                            ? editLoanForm.productType
+                            : `Current Plan (₹${(editLoanForm.principal || 0).toLocaleString('en-IN')})`}
+                        </option>
+                      )}
+                      {presets.map((p: any) => (
+                        <option key={p._id || p.code} value={p.code}>
+                          ₹{Number(p.principal || 0).toLocaleString('en-IN')} • {p.tenureWeeks}{p.frequency === 'MONTHLY' ? 'M' : 'W'} ({p.name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-stone-800 dark:text-stone-100 mb-1">Tenure ({isMonthlyLoan(editLoanForm) ? 'Months' : 'Weeks'})</label>
                     <input
-                      type="number"
-                      required
-                      min={1}
-                      value={editLoanForm.tenureWeeks}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, tenureWeeks: parseInt(e.target.value) || 0 })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      type="text"
+                      readOnly
+                      value={`${editLoanForm.tenureWeeks || 0} ${isMonthlyLoan(editLoanForm) ? 'Months' : 'Weeks'}`}
+                      className="w-full px-3 py-2 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-mono font-bold text-stone-700 dark:text-stone-200 cursor-not-allowed"
                     />
                   </div>
 
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
+                    <label className="block font-bold text-stone-800 dark:text-stone-100 mb-1">Loan Cycle *</label>
                     <input
                       type="number"
                       required
                       min={1}
                       max={99}
-                      value={editLoanForm.cycle || ''}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, cycle: Math.max(1, parseInt(e.target.value) || 1) })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                      value={numInputValue(editLoanForm.cycle)}
+                      onChange={(e) => setEditLoanForm({ ...editLoanForm, cycle: Math.max(1, parseNumInput(e, 'int', 1) || 1) })}
+                      className="w-full px-3 py-2 bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-mono font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Section 2: Financial Amounts & Balances */}
+              {/* Section 2: Tier Financial Amounts & Read-Only Balance Totals */}
               <div className="space-y-3">
-                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
-                  2. Financial Amounts & Balance Totals
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dcebe0] dark:border-[#244733] pb-1">
+                  <h4 className="font-bold text-[#164b29] dark:text-[#ecc26a] uppercase tracking-wider text-[11px]">
+                    2. Tier Financial Terms &amp; Ledger Totals (Read-Only)
+                  </h4>
+                  <span className="text-[10px] font-bold text-stone-500 dark:text-emerald-200/80">
+                    {(editLoanForm.totalPaid || 0) > 0
+                      ? 'Switching Tier updates schedule & preserves Total Paid'
+                      : 'Select a Loan Product Tier above to change plan'}
+                  </span>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Principal (₹) *</label>
-                    <input
-                      type="number"
-                      required
-                      value={editLoanForm.principal}
-                      onChange={(e) => {
-                        const p = parseFloat(e.target.value) || 0;
-                        const i = editLoanForm.interestAmount;
-                        const s = editLoanForm.savingsAmount || 0;
-                        setEditLoanForm({
-                          ...editLoanForm,
-                          principal: p,
-                          totalPayable: p + i + s,
-                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
-                        });
-                      }}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Principal (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(editLoanForm.principal || 0).toLocaleString('en-IN')}</span>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Interest Due (₹) *</label>
-                    <input
-                      type="number"
-                      required
-                      value={editLoanForm.interestAmount}
-                      onChange={(e) => {
-                        const i = parseFloat(e.target.value) || 0;
-                        const p = editLoanForm.principal;
-                        const s = editLoanForm.savingsAmount || 0;
-                        setEditLoanForm({
-                          ...editLoanForm,
-                          interestAmount: i,
-                          totalPayable: p + i + s,
-                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
-                        });
-                      }}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Interest Due (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(editLoanForm.interestAmount || 0).toLocaleString('en-IN')}</span>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Doc Charges (₹)</label>
-                    <input
-                      type="number"
-                      value={editLoanForm.docCharges}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, docCharges: parseFloat(e.target.value) || 0 })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Doc Charges (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(editLoanForm.docCharges || 0).toLocaleString('en-IN')}</span>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Savings Deposit (₹)</label>
-                    <input
-                      type="number"
-                      value={editLoanForm.savingsAmount}
-                      onChange={(e) => {
-                        const s = parseFloat(e.target.value) || 0;
-                        const p = editLoanForm.principal;
-                        const i = editLoanForm.interestAmount;
-                        setEditLoanForm({
-                          ...editLoanForm,
-                          savingsAmount: s,
-                          totalPayable: p + i + s,
-                          outstandingTotal: (p + i + s) - editLoanForm.totalPaid
-                        });
-                      }}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Savings Deposit (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(editLoanForm.savingsAmount || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-2.5 bg-[#f5faf6] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Total Payable (Locked)</span>
+                    <span className="font-mono font-black text-[#164b29] dark:text-[#ecc26a] text-sm">
+                      ₹{(Number(editLoanForm.principal || 0) + Number(editLoanForm.interestAmount || 0) + Number(editLoanForm.savingsAmount || 0)).toLocaleString('en-IN')}
+                    </span>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Total Payable (₹) *</label>
-                    <input
-                      type="number"
-                      required
-                      value={editLoanForm.totalPayable}
-                      onChange={(e) => {
-                        const tp = parseFloat(e.target.value) || 0;
-                        setEditLoanForm({
-                          ...editLoanForm,
-                          totalPayable: tp,
-                          outstandingTotal: tp - editLoanForm.totalPaid
-                        });
-                      }}
-                      className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-[#164b29] focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl">
+                    <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Total Paid So Far (Locked)</span>
+                    <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                      ₹{Number(editLoanForm.totalPaid || 0).toLocaleString('en-IN')}
+                    </span>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-stone-800 mb-1">Total Paid So Far (₹)</label>
-                    <input
-                      type="number"
-                      value={editLoanForm.totalPaid}
-                      onChange={(e) => {
-                        const paid = parseFloat(e.target.value) || 0;
-                        setEditLoanForm({
-                          ...editLoanForm,
-                          totalPaid: paid,
-                          outstandingTotal: editLoanForm.totalPayable - paid
-                        });
-                      }}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-emerald-700 focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block font-bold text-stone-800 mb-1">Remaining Balance / Outstanding (₹)</label>
-                    <input
-                      type="number"
-                      value={editLoanForm.outstandingTotal}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, outstandingTotal: parseFloat(e.target.value) || 0 })}
-                      className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800 focus:outline-none focus:border-emerald-600"
-                    />
+                  <div className="p-2.5 bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl">
+                    <span className="block text-[10px] font-bold text-rose-800 dark:text-rose-300 uppercase">Remaining Balance (Locked)</span>
+                    <span className="font-mono font-black text-rose-800 dark:text-rose-400 text-sm">
+                      ₹{Number(editLoanForm.outstandingTotal || 0).toLocaleString('en-IN')}
+                    </span>
                   </div>
                 </div>
               </div>

@@ -19,7 +19,6 @@ import {
   Wallet,
   Save,
   X,
-  Edit3,
   SlidersHorizontal,
   RotateCcw,
   Undo2,
@@ -45,7 +44,7 @@ import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { SortableTh } from '../components/SortableTh';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
-import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatShortLoanNumber, matchesCustomerIdSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import {
   addManyToOutbox,
   addToOutbox,
@@ -439,6 +438,7 @@ export const Collections: React.FC = () => {
   const [payingLoanIds, setPayingLoanIds] = useState<Record<string, boolean>>({});
   const [payingGroupId, setPayingGroupId] = useState<string | null>(null);
   const [memberSort, setMemberSort] = useState<SortState<'customerName' | 'principal' | 'installmentNumber' | 'expectedAmount' | 'status'> | null>(null);
+  const [summaryPanelSort, setSummaryPanelSort] = useState<SortState<'customerName' | 'groupName' | 'staffName' | 'detail' | 'amount'> | null>(null);
   const [payModePrompt, setPayModePrompt] = useState<{
     type: 'MEMBER' | 'GROUP';
     title: string;
@@ -463,6 +463,17 @@ export const Collections: React.FC = () => {
     );
   };
 
+  const toggleSummaryPanelSort = (
+    key: 'customerName' | 'groupName' | 'staffName' | 'detail' | 'amount',
+    defaultDir: SortDirection = 'asc'
+  ) => {
+    setSummaryPanelSort(prev =>
+      prev && prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: defaultDir }
+    );
+  };
+
   // Optimistic tracking for instant zero-latency updates without waiting for server refetch
   const [optimisticPaidLoans, setOptimisticPaidLoans] = useScopedState<Record<string, { amount: number; time: number; collectionDate?: string }>>(
     EMPTY_OPTIMISTIC_LOANS,
@@ -474,7 +485,7 @@ export const Collections: React.FC = () => {
   const [actionMember, setActionMember] = useState<any | null>(null);
   const [actionTab, setActionTab] = useState<'COLLECT' | 'ADVANCE' | 'REVERSE'>('COLLECT');
   const [actionAmount, setActionAmount] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'UPI' | 'BANK_TRANSFER'>('CASH');
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
   const [selectedCurrentAccountKey, setSelectedCurrentAccountKey] = useState<string>('');
   const [actionReturnSavings, setActionReturnSavings] = useState<boolean>(true);
   const [actionTargetInstId, setActionTargetInstId] = useState<string | null>(null);
@@ -1747,36 +1758,6 @@ export const Collections: React.FC = () => {
       : undefined
   );
 
-  const handlePromptEditCollectedDate = async (member: any, groupObj?: any) => {
-    const mUnits = getInstallmentUnits({
-      ...member,
-      group: groupObj,
-      collectionDay: member.collectionDay || groupObj?.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
-    });
-    const currentIso = member.paidDate ? getLocalDateString(member.paidDate) : getTodayDateString();
-    const newDateStr = await uiPrompt({
-      title: 'Edit Collected Date',
-      subtitle: `${member.customer?.name || 'Customer'} • ${mUnits.singular} ${member.installmentNumber}`,
-      message: `Select or enter the collected date for ${member.customer?.name || 'Customer'} (${mUnits.singular} ${member.installmentNumber}).`,
-      inputLabel: 'Collected Date (YYYY-MM-DD)',
-      inputType: 'date',
-      defaultValue: currentIso,
-      required: true,
-      tone: 'info',
-      confirmLabel: 'Save Date'
-    });
-    if (!newDateStr || newDateStr.trim() === currentIso) return;
-    
-    try {
-      await api.updateMasterInstallment(member.installmentId, { paidDate: newDateStr.trim() });
-      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-    } catch (err: any) {
-      uiAlert(err.message || 'Failed to update collected date');
-    }
-  };
-
   const isWeekly = selectedDay === 'WEEKLY' && isManagerOrAdmin;
   const isLoading = isWeekly ? isWeeklyLoading : isDailyLoading;
   const isFetching = isWeekly ? isWeeklyFetching : isDailyFetching;
@@ -1804,7 +1785,7 @@ export const Collections: React.FC = () => {
         const matchingMembers = item.members?.filter((m: any) =>
           m.customer?.name?.toLowerCase().includes(term) ||
           m.customer?.phone?.toLowerCase().includes(term) ||
-          m.customer?.customerId?.toLowerCase().includes(term) ||
+          matchesCustomerIdSearch(m.customer?.customerId, term) ||
           m.customer?.area?.toLowerCase().includes(term) ||
           (m.customer?.nomineeName || m.nomineeName || '').toLowerCase().includes(term) ||
           (m.customer?.nomineePhone || m.nomineePhone || '').toLowerCase().includes(term) ||
@@ -2848,7 +2829,7 @@ export const Collections: React.FC = () => {
               ? sourceRows.filter((r: any) =>
                   String(r.customerName || '').toLowerCase().includes(term) ||
                   String(r.customerPhone || '').toLowerCase().includes(term) ||
-                  String(r.customerCode || r.customerId || '').toLowerCase().includes(term) ||
+                  matchesCustomerIdSearch(r.customerCode || r.customerId, term) ||
                   String(r.groupName || '').toLowerCase().includes(term) ||
                   String(r.groupCode || '').toLowerCase().includes(term) ||
                   String(r.receiptNumber || '').toLowerCase().includes(term) ||
@@ -2859,12 +2840,25 @@ export const Collections: React.FC = () => {
                 )
               : sourceRows;
 
-            const panelTotalAmount = filteredRows.reduce(
+            const sortedPanelRows = summaryPanelSort
+              ? sortRowsByKey(filteredRows, summaryPanelSort, {
+                  customerName: (r: any) => r.customerName || '',
+                  groupName: (r: any) => `${r.groupName || ''} ${r.collectionDay || ''}`,
+                  staffName: (r: any) => r.assignedStaffName || r.staffName || '',
+                  detail: (r: any) =>
+                    isCollectedTab
+                      ? (r.receiptNumber || r.recordedAt || '')
+                      : Number(r.installmentNumber || 0),
+                  amount: (r: any) => Number(isCollectedTab ? r.amount || 0 : r.dueAmt || 0)
+                })
+              : filteredRows;
+
+            const panelTotalAmount = sortedPanelRows.reduce(
               (sum: number, r: any) => sum + Number(isCollectedTab ? r.amount || 0 : r.dueAmt || 0),
               0
             );
             const panelClearedLaterTotal = isShortfallTab
-              ? filteredRows.reduce((sum: number, r: any) => sum + Number(r.paidLaterAmt || 0), 0)
+              ? sortedPanelRows.reduce((sum: number, r: any) => sum + Number(r.paidLaterAmt || 0), 0)
               : 0;
 
             const focusGroupInList = (groupKey: string, customerName?: string, groupName?: string) => {
@@ -2980,30 +2974,52 @@ export const Collections: React.FC = () => {
                       <thead className="sticky top-0 bg-emerald-50/90 dark:bg-[#0d2219] text-stone-700 dark:text-stone-200 uppercase text-[10px] font-black tracking-wider border-b border-emerald-200 dark:border-emerald-900/60">
                         <tr>
                           <th className="py-2.5 px-3 w-10">#</th>
-                          <th className="py-2.5 px-3">Customer</th>
-                          <th className="py-2.5 px-3">Group &amp; Route</th>
-                          <th className="py-2.5 px-3">Staff</th>
-                          <th className="py-2.5 px-3">
-                            {isCollectedTab
-                              ? 'Receipt / Mode / Time'
-                              : isShortfallTab
-                              ? 'Installment / Later Payment Status'
-                              : 'Installment / Due'}
-                          </th>
-                          <th className={`py-2.5 px-3 text-right ${isCollectedTab ? 'pr-7 sm:pr-10' : ''}`}>
-                            {isCollectedTab ? 'Collected (₹)' : isShortfallTab ? 'Shortfall (₹)' : 'Balance Due (₹)'}
-                          </th>
+                          <SortableTh label="Customer" sortKey="customerName" sortState={summaryPanelSort} onSort={toggleSummaryPanelSort} className="!py-2.5 !px-3" />
+                          <SortableTh label={<>Group &amp; Route</>} sortKey="groupName" sortState={summaryPanelSort} onSort={toggleSummaryPanelSort} className="!py-2.5 !px-3" />
+                          <SortableTh label="Staff" sortKey="staffName" sortState={summaryPanelSort} onSort={toggleSummaryPanelSort} className="!py-2.5 !px-3" />
+                          <SortableTh
+                            label={
+                              isCollectedTab
+                                ? 'Receipt / Mode / Time'
+                                : isShortfallTab
+                                ? 'Installment / Later Payment Status'
+                                : 'Installment / Due'
+                            }
+                            sortKey="detail"
+                            sortState={summaryPanelSort}
+                            onSort={toggleSummaryPanelSort}
+                            className="!py-2.5 !px-3"
+                          />
+                          <SortableTh
+                            label={isCollectedTab ? 'Collected (₹)' : isShortfallTab ? 'Shortfall (₹)' : 'Balance Due (₹)'}
+                            sortKey="amount"
+                            sortState={summaryPanelSort}
+                            onSort={toggleSummaryPanelSort}
+                            align="right"
+                            defaultDir="desc"
+                            className={`!py-2.5 !px-3 ${isCollectedTab ? '!pr-7 sm:!pr-10' : ''}`}
+                          />
                           <th className="py-2.5 px-3 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-200 dark:divide-emerald-950/60">
-                        {filteredRows.map((row: any, idx: number) => (
+                        {sortedPanelRows.map((row: any, idx: number) => (
                           <tr key={row.id || idx} className="hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 transition">
                             <td className="py-2.5 px-3 font-mono text-stone-500">{idx + 1}</td>
                             <td className="py-2.5 px-3">
                               <div className="font-bold text-stone-900 dark:text-stone-100">{row.customerName}</div>
-                              <div className="text-[10px] text-stone-500 font-mono" title={row.loanNumber}>
-                                {row.customerPhone ? `${row.customerPhone} • ` : ''}{formatShortLoanNumber(row.loanNumber)}
+                              <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-stone-500 font-mono mt-0.5">
+                                {row.customerPhone && String(row.customerPhone).trim() !== '-' && (
+                                  <a
+                                    href={`tel:${String(row.customerPhone).replace(/[^0-9+]/g, '')}`}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 font-bold transition cursor-pointer"
+                                    title={`Click to call ${row.customerName} (${row.customerPhone})`}
+                                  >
+                                    <Phone className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{row.customerPhone}</span>
+                                  </a>
+                                )}
+                                <span title={row.loanNumber}>{formatShortLoanNumber(row.loanNumber)}</span>
                               </div>
                             </td>
                             <td className="py-2.5 px-3">
@@ -3261,9 +3277,6 @@ export const Collections: React.FC = () => {
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-base font-black text-stone-900 dark:text-stone-100">{item.group?.name}</h3>
-                          <span className="font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white font-bold border border-emerald-800/60 shadow-xs">
-                            Group {item.group?.groupCode}
-                          </span>
                           {(item.group?.headName || item.group?.headPhone) && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shadow-2xs">
                               <span>Head : {item.group?.headName || '-'}</span>
@@ -3581,16 +3594,6 @@ export const Collections: React.FC = () => {
                                             <span className="text-[10px] text-emerald-800 font-bold">
                                               Collected: {new Date(m.paidDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })}
                                             </span>
-                                            {canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit && m.installmentId && (
-                                              <button
-                                                type="button"
-                                                onClick={() => handlePromptEditCollectedDate(m, item.group)}
-                                                className="text-stone-400 hover:text-amber-800 transition p-0.5 rounded cursor-pointer"
-                                                title="Edit collected date in database"
-                                              >
-                                                <Edit3 className="w-2.5 h-2.5" />
-                                              </button>
-                                            )}
                                           </div>
                                         )}
                                         {m.overdueWeeks > 1 && (
@@ -3968,6 +3971,12 @@ export const Collections: React.FC = () => {
                 <span className="text-stone-600 dark:text-stone-400">Loan Account:</span>
                 <span title={actionMember.loanNumber} className="font-mono text-stone-800 dark:text-amber-200 font-bold">{formatShortLoanNumber(actionMember.loanNumber)}</span>
               </div>
+              <div className="flex justify-between items-center">
+                <span className="text-stone-600 dark:text-stone-400">Savings:</span>
+                <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                  ₹{(actionMember.savingsAmount || 0).toLocaleString('en-IN')}
+                </span>
+              </div>
               {!actionMember._isFromCollectedRow && (
                 <>
                   <div className="flex justify-between items-center">
@@ -4302,7 +4311,6 @@ export const Collections: React.FC = () => {
                     className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
                   >
                     <option value="CASH">CASH (Field / Hand Collection)</option>
-                    {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
                     {!isOffline && <option value="BANK_TRANSFER">CA (Current Account)</option>}
                   </select>
                   {!isOffline && paymentMethod === 'BANK_TRANSFER' && (() => {
@@ -4738,7 +4746,6 @@ export const Collections: React.FC = () => {
                     className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-800 dark:text-stone-200 focus:outline-none focus:border-emerald-600 disabled:opacity-75"
                   >
                     <option value="CASH">CASH (Field / Hand Collection)</option>
-                    {!isOffline && <option value="UPI">UPI (Google Pay / PhonePe)</option>}
                     {!isOffline && <option value="BANK_TRANSFER">CA (Current Account)</option>}
                   </select>
                   {!isOffline && paymentMethod === 'BANK_TRANSFER' && (() => {
@@ -4999,6 +5006,7 @@ export const Collections: React.FC = () => {
                   <div className="grid grid-cols-1 gap-2">
                     <button
                       type="button"
+                      disabled={recordMutation.isPending || Boolean(payingGroupId)}
                       onClick={() => {
                         const promptData = payModePrompt;
                         setPayModePrompt(null);
@@ -5008,16 +5016,17 @@ export const Collections: React.FC = () => {
                           void executeMarkWholeGroupPaid(promptData.groupItem, 'CASH', undefined, retSav);
                         }
                       }}
-                      className="px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
+                      className="px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
                     >
                       <Coins className="w-4 h-4" />
-                      <span>CASH (Hand Collection)</span>
+                      <span>{recordMutation.isPending || payingGroupId ? 'Updating...' : 'CASH (Hand Collection)'}</span>
                     </button>
                     {cas.length > 0 ? (
                       cas.map((ca: any, idx: number) => (
                         <button
                           key={ca._id || idx}
                           type="button"
+                          disabled={recordMutation.isPending || Boolean(payingGroupId)}
                           onClick={() => {
                             const promptData = payModePrompt;
                             setPayModePrompt(null);
@@ -5027,7 +5036,7 @@ export const Collections: React.FC = () => {
                               void executeMarkWholeGroupPaid(promptData.groupItem, 'BANK_TRANSFER', ca, retSav);
                             }
                           }}
-                          className="px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-between gap-2"
+                          className="px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-between gap-2"
                         >
                           <span className="flex items-center gap-2">
                             <Building2 className="w-4 h-4 shrink-0" />
@@ -5041,6 +5050,7 @@ export const Collections: React.FC = () => {
                     ) : (
                       <button
                         type="button"
+                        disabled={recordMutation.isPending || Boolean(payingGroupId)}
                         onClick={() => {
                           const promptData = payModePrompt;
                           setPayModePrompt(null);
@@ -5050,10 +5060,10 @@ export const Collections: React.FC = () => {
                             void executeMarkWholeGroupPaid(promptData.groupItem, 'BANK_TRANSFER', undefined, retSav);
                           }
                         }}
-                        className="px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
+                        className="px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
                       >
                         <Building2 className="w-4 h-4" />
-                        <span>CA (Current Account)</span>
+                        <span>{recordMutation.isPending || payingGroupId ? 'Updating...' : 'CA (Current Account)'}</span>
                       </button>
                     )}
                   </div>
@@ -5543,7 +5553,7 @@ export const Collections: React.FC = () => {
                                       onClick={() => handleSaveStaffSession(sessNum, sKey)}
                                       className="px-2.5 py-1 bg-[#1f6337] hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50"
                                     >
-                                      Save {staffObj.name} (S{sessNum})
+                                      {saveDenomMutation.isPending ? 'Saving...' : `Save ${staffObj.name} (S${sessNum})`}
                                     </button>
                                   </div>
                                 </div>
@@ -5571,7 +5581,7 @@ export const Collections: React.FC = () => {
                                           }
                                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black transition cursor-pointer disabled:opacity-50"
                                         >
-                                          Approve
+                                          {reviewDenomMutation.isPending ? 'Approving...' : 'Approve'}
                                         </button>
                                       )}
                                       {approvalStatus !== 'REJECTED' && (
@@ -5610,9 +5620,9 @@ export const Collections: React.FC = () => {
                                             rejectionReason: rejectReasonText.trim() || 'Mismatch with collection total'
                                           })
                                         }
-                                        className="px-2.5 py-1 bg-rose-700 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                                        className="px-2.5 py-1 bg-rose-700 text-white rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50"
                                       >
-                                        Confirm
+                                        {reviewDenomMutation.isPending ? 'Rejecting...' : 'Confirm'}
                                       </button>
                                     </div>
                                   )}

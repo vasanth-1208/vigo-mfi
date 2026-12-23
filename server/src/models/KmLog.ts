@@ -38,11 +38,11 @@ export interface IKmLog extends Document {
 
 const KmLogSchema = new Schema<IKmLog>(
   {
-    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true, index: true },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     staffId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     staffName: { type: String, required: true, trim: true },
-    date: { type: Date, required: true, index: true },
-    dateKey: { type: String, required: true, trim: true, index: true },
+    date: { type: Date, required: true },
+    dateKey: { type: String, required: true, trim: true },
     tripNumber: { type: Number, default: 1, min: 1 },
     routeNote: { type: String, default: '', trim: true },
     startKm: { type: Number, default: 0, min: 0 },
@@ -51,8 +51,7 @@ const KmLogSchema = new Schema<IKmLog>(
     status: {
       type: String,
       enum: ['PENDING', 'APPROVED', 'REJECTED', 'PAID'],
-      default: 'PENDING',
-      index: true
+      default: 'PENDING'
     },
     ratePerKm: { type: Number, default: 0, min: 0 },
     payoutAmount: { type: Number, default: 0, min: 0 },
@@ -66,7 +65,7 @@ const KmLogSchema = new Schema<IKmLog>(
     paidById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     paidByName: { type: String, default: '' },
     paidAt: { type: Date },
-    deletionRequested: { type: Boolean, default: false, index: true },
+    deletionRequested: { type: Boolean, default: false },
     deletionReason: { type: String, default: '', trim: true },
     deletionRequestedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     deletionRequestedByName: { type: String, default: '' },

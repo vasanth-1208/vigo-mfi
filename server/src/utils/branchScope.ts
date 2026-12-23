@@ -57,8 +57,8 @@ export function isBranchScopeCacheWarm(): boolean {
   return Boolean(activeBranchesCache && activeBranchesCache.expiresAt > Date.now());
 }
 
-export async function getCachedActiveBranches(): Promise<ScopedBranchInfo[]> {
-  const useCache = process.env.NODE_ENV !== 'test';
+export async function getCachedActiveBranches(forceRefresh = false): Promise<ScopedBranchInfo[]> {
+  const useCache = process.env.NODE_ENV !== 'test' && !forceRefresh;
   const now = Date.now();
   if (useCache && activeBranchesCache && activeBranchesCache.expiresAt > now) {
     return activeBranchesCache.data;

@@ -643,7 +643,7 @@ export const Staff: React.FC = () => {
                               }`}
                               title={`Click to switch Collections UI to ${nextMode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Expanded Tables + Batch Pay)'}`}
                             >
-                              <span>{viewMode === 'MODERN' ? 'Modern' : 'Classic'}</span>
+                              <span>{toggleViewModeMutation.isPending ? 'Updating...' : viewMode === 'MODERN' ? 'Modern' : 'Classic'}</span>
                             </button>
                           ) : (
                             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -682,6 +682,8 @@ export const Staff: React.FC = () => {
                             )}
                             {canDeleteUser && (
                               <button
+                                type="button"
+                                disabled={deleteUserMutation.isPending}
                                 onClick={async () => {
                                   const ok = await uiConfirm({
                                     title: 'Delete User Account',
@@ -695,11 +697,11 @@ export const Staff: React.FC = () => {
                                     deleteUserMutation.mutate(u._id);
                                   }
                                 }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold rounded-xl text-xs border border-rose-300 dark:border-rose-800/60 transition cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/60 disabled:opacity-50 text-rose-700 dark:text-rose-300 font-bold rounded-xl text-xs border border-rose-300 dark:border-rose-800/60 transition cursor-pointer"
                                 title="Delete User Account"
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                                <span>Delete</span>
+                                <span>{deleteUserMutation.isPending ? 'Deleting...' : 'Delete'}</span>
                               </button>
                             )}
                           </div>

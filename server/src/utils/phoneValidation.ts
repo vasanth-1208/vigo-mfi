@@ -36,6 +36,55 @@ export function validatePhone10(
   return { ok: false, message: `${label} must be exactly 10 numeric digits.` };
 }
 
+export const AADHAAR_12_REGEX = /^\d{12}$/;
+export const SMART_CARD_12_REGEX = /^[A-Z0-9]{12}$/;
+export const PAN_10_REGEX = /^[A-Z0-9]{10}$/;
+
+export interface KycValidationOptions {
+  fieldLabel?: string;
+  required?: boolean;
+  existingValue?: unknown;
+}
+
+function validateKycPattern(
+  raw: unknown,
+  regex: RegExp,
+  defaultLabel: string,
+  lengthHint: string,
+  opts: KycValidationOptions = {}
+): { ok: true; value: string } | { ok: false; message: string } {
+  const label = opts.fieldLabel || defaultLabel;
+  const normalized = String(raw ?? '').replace(/[\s-]/g, '').trim().toUpperCase();
+  if (!normalized) {
+    if (opts.required) {
+      return { ok: false, message: `${label} is required and must be ${lengthHint}.` };
+    }
+    return { ok: true, value: '' };
+  }
+  if (regex.test(normalized)) {
+    return { ok: true, value: normalized };
+  }
+  if (!opts.required && opts.existingValue !== undefined) {
+    const existingNorm = String(opts.existingValue ?? '').replace(/[\s-]/g, '').trim().toUpperCase();
+    if (normalized === existingNorm) {
+      return { ok: true, value: String(raw ?? '').trim().toUpperCase() };
+    }
+  }
+  return { ok: false, message: `${label} must be ${lengthHint}.` };
+}
+
+export function validateAadhaar12(raw: unknown, opts: KycValidationOptions = {}) {
+  return validateKycPattern(raw, AADHAAR_12_REGEX, 'Aadhaar Number', 'exactly 12 numeric digits', opts);
+}
+
+export function validateSmartCard12(raw: unknown, opts: KycValidationOptions = {}) {
+  return validateKycPattern(raw, SMART_CARD_12_REGEX, 'Smart Card Number', 'exactly 12 characters', opts);
+}
+
+export function validatePan10(raw: unknown, opts: KycValidationOptions = {}) {
+  return validateKycPattern(raw, PAN_10_REGEX, 'PAN Card Number', 'exactly 10 characters', opts);
+}
+
 export type GuardianRelation = 'W/O' | 'D/O' | 'S/O' | 'C/O' | '';
 
 export function normalizeGuardianRelation(raw: unknown): GuardianRelation {

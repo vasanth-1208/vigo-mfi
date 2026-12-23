@@ -9,7 +9,7 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
-import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate, shiftSundayToSaturday } from '../services/loanCalculator';
+import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate, shiftSundayToSaturday, applyLoanTierAndBalanceGuard } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
@@ -17,7 +17,13 @@ import { invalidateDashboardCache } from './dashboardRoutes';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
-import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import {
+  validatePhone10,
+  normalizeGuardianRelation,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { authenticate } from '../middleware/auth';
 import {
@@ -35,7 +41,13 @@ import { Counter } from '../models/Counter';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
-import { buildLoanNumberSearchRegex, formatShortLoanNumber } from '../utils/loanNumberSearch';
+import {
+  buildCustomerIdSearchRegex,
+  buildLoanNumberSearchRegex,
+  formatShortLoanNumber,
+  resolveAndValidateCustomerIdInput,
+  resolveAndValidateLoanNumberInput
+} from '../utils/loanNumberSearch';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 import {
@@ -365,13 +377,14 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
         const sTerm = String(search).trim();
         const sRegex = new RegExp(sTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         const loanSearchRegex = buildLoanNumberSearchRegex(sTerm);
+        const custIdSearchRegex = buildCustomerIdSearchRegex(sTerm);
         const codeDigits = sTerm.replace(/^[#gGrRpP-]+/, '');
         const grpNumeric = /^\d+$/.test(codeDigits) ? Number(codeDigits) : -1;
         const custFilter: any = {
           $or: [
             { name: sRegex },
             { phone: sRegex },
-            { customerId: sRegex },
+            { customerId: custIdSearchRegex },
             { nomineeName: sRegex },
             { nomineePhone: sRegex },
             { spouseName: sRegex },
@@ -582,6 +595,7 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
         .populate('assignedStaffId', 'name username phone')
         .populate('verification.verifiedBy', 'name username phone')
         .populate('approvedBy', 'name username')
+        .lean()
     );
 
     if (!located || !located.doc) {
@@ -592,27 +606,33 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
     const loan: any = located.doc;
     if (!assertBranchActionPermission(req, res, 'loans', 'VIEW', loan.branchId)) return;
 
-    const branchDoc = loan.branchId
-      ? await withTenant('PP', () => Branch.findById(loan.branchId).lean())
-      : null;
+    const gId = (loan.groupId as any)?._id || loan.groupId;
+    const [branchDoc, { installments, rawPayments, groupMemberCount }] = await Promise.all([
+      loan.branchId
+        ? withTenant('PP', () => Branch.findById(loan.branchId).lean())
+        : Promise.resolve(null),
+      withTenant(located.tenant, async () => {
+        const [insts, pays, activeCount] = await Promise.all([
+          Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 }).lean(),
+          Payment.find({ loanId: loan._id, isReversed: false })
+            .populate('collectorId', 'name')
+            .sort({ paymentDate: -1 })
+            .lean(),
+          gId
+            ? Loan.countDocuments({
+                groupId: gId,
+                status: { $in: ['ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'OVERDUE'] }
+              })
+            : Promise.resolve(0)
+        ]);
+        const memberCount =
+          gId && activeCount === 0
+            ? await Loan.countDocuments({ groupId: gId })
+            : activeCount;
 
-    const { installments, rawPayments, groupMemberCount } = await withTenant(located.tenant, async () => {
-      const insts = await Installment.find({ loanId: loan._id }).sort({ installmentNumber: 1 });
-      const pays = await Payment.find({ loanId: loan._id, isReversed: false })
-        .populate('collectorId', 'name')
-        .sort({ paymentDate: -1 });
-      let memberCount = 0;
-      const gId = (loan.groupId as any)?._id || loan.groupId;
-      if (gId) {
-        const activeCount = await Loan.countDocuments({
-          groupId: gId,
-          status: { $in: ['ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'OVERDUE'] }
-        });
-        memberCount = activeCount > 0 ? activeCount : await Loan.countDocuments({ groupId: gId });
-      }
-
-      return { installments: insts, rawPayments: pays, groupMemberCount: memberCount };
-    });
+        return { installments: insts, rawPayments: pays, groupMemberCount: memberCount };
+      })
+    ]);
 
     const sumInstPaid = installments.reduce((acc, inst) => acc + (inst.paidAmount || 0), 0);
     const totalPaid = (loan.status === 'SETTLED' || loan.status === 'CLOSED')
@@ -800,7 +820,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
       return;
     }
 
-    await invalidateDashboardCache(loan.branchId);
+    await invalidateDashboardCache(loan.branchId, undefined, { slices: ['portfolio'] });
     res.status(201).json({ success: true, loan });
   } catch (error: any) {
     res.status(error?.statusCode || 500).json({ success: false, message: error.message });
@@ -857,7 +877,7 @@ router.put('/:id/assign-staff', requirePagePermission('loans', 'EDIT'), async (r
       return updated;
     });
 
-    await invalidateDashboardCache(loan.branchId);
+    await invalidateDashboardCache(loan.branchId, undefined, { slices: ['portfolio', 'todayRoute'] });
     res.json({
       success: true,
       loan: updatedLoan,
@@ -947,7 +967,7 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
       }
     }
 
-    await invalidateDashboardCache(bulkBranch || undefined);
+    await invalidateDashboardCache(bulkBranch || undefined, undefined, { slices: ['portfolio', 'todayRoute'] });
     res.json({
       success: true,
       modifiedCount: totalModified,
@@ -972,14 +992,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
 
     const {
       loanNumber,
-      principal,
-      interestAmount,
-      docCharges,
-      savingsAmount,
-      totalPayable,
-      outstandingTotal,
-      totalPaid,
-      tenureWeeks,
+      productType,
       status,
       collectionDay,
       assignedStaffId,
@@ -1021,41 +1034,59 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       const oldCustomerId = loan.customerId;
       let targetCustomer: any = null;
 
+      let resolvedCanonicalLoanNumber: string | undefined;
       let detectedCustId: string | null = null;
-      if (loanNumber && String(loanNumber).trim()) {
-        const match = String(loanNumber).trim().match(/(?:VIGO|ATH)-[A-Z]+-CUST-\d+/i);
-        if (match) {
-          detectedCustId = match[0].toUpperCase();
-        } else {
-          const shortMatch = String(loanNumber).trim().match(/CUST-\d+/i);
-          if (shortMatch) {
-            detectedCustId = shortMatch[0].toUpperCase();
+      if (loanNumber !== undefined) {
+        const lnRes = resolveAndValidateLoanNumberInput(loanNumber, loan.loanNumber, 'VIGO-PP-');
+        if (!lnRes.ok) {
+          const err: any = new Error(lnRes.errorMessage);
+          err.statusCode = lnRes.errorStatus;
+          throw err;
+        }
+        resolvedCanonicalLoanNumber = lnRes.canonicalLoanNumber;
+        if (resolvedCanonicalLoanNumber !== loan.loanNumber) {
+          const dupLoan = await Loan.exists({
+            loanNumber: resolvedCanonicalLoanNumber,
+            _id: { $ne: loan._id }
+          });
+          if (dupLoan) {
+            const err: any = new Error(
+              `Loan Account ${formatShortLoanNumber(resolvedCanonicalLoanNumber)} already exists in this branch.`
+            );
+            err.statusCode = 400;
+            throw err;
           }
         }
+        detectedCustId = lnRes.detectedCustId;
       }
 
+      const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (req.body.customerId) {
-        const cid = String(req.body.customerId).trim();
+        const cid = String(req.body.customerId).trim().toUpperCase();
         if (mongoose.Types.ObjectId.isValid(cid)) {
           targetCustomer = await Customer.findOne({ _id: cid, branchId: loan.branchId });
         }
         if (!targetCustomer) {
-          targetCustomer = await Customer.findOne({ customerId: cid.toUpperCase(), branchId: loan.branchId });
+          targetCustomer = await Customer.findOne({
+            branchId: loan.branchId,
+            $or: [{ customerId: cid }, { customerId: { $regex: escapeRegex(cid) + '$', $options: 'i' } }]
+          });
         }
       } else if (detectedCustId) {
         targetCustomer = await Customer.findOne({
           branchId: loan.branchId,
           $or: [
             { customerId: detectedCustId },
-            { customerId: { $regex: detectedCustId + '$', $options: 'i' } }
+            { customerId: { $regex: escapeRegex(detectedCustId.replace(/^.*?(CUST-\d+)$/i, '$1')) + '$', $options: 'i' } }
           ]
         });
       }
 
       const isCustomerRemapped = targetCustomer && String(targetCustomer._id) !== String(oldCustomerId);
       const prevCustName = loan.customerName;
+      const oldLoanNumber = loan.loanNumber;
 
-      if (loanNumber) loan.loanNumber = loanNumber;
+      if (resolvedCanonicalLoanNumber) loan.loanNumber = resolvedCanonicalLoanNumber;
       if (isCustomerRemapped) {
         loan.customerId = targetCustomer._id;
         if (!customerName || customerName === prevCustName) {
@@ -1065,14 +1096,6 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
           loan.customerPhone = targetCustomer.phone;
         }
       }
-      if (principal !== undefined) loan.principal = Number(principal);
-      if (interestAmount !== undefined) loan.interestAmount = Number(interestAmount);
-      if (docCharges !== undefined) loan.docCharges = Number(docCharges);
-      if (savingsAmount !== undefined) loan.savingsAmount = Number(savingsAmount);
-      if (totalPayable !== undefined) loan.totalPayable = Number(totalPayable);
-      if (outstandingTotal !== undefined) loan.outstandingTotal = Number(outstandingTotal);
-      if (totalPaid !== undefined) loan.totalPaid = Number(totalPaid);
-      if (tenureWeeks !== undefined) loan.tenureWeeks = Number(tenureWeeks);
       if (status) loan.status = status;
       if (collectionDay) loan.collectionDay = collectionDay;
 
@@ -1118,19 +1141,29 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       if (req.body.monthlyWeekOrdinal !== undefined) loan.monthlyWeekOrdinal = req.body.monthlyWeekOrdinal;
       if (req.body.monthlyWeekday !== undefined) loan.monthlyWeekday = req.body.monthlyWeekday;
 
+      await applyLoanTierAndBalanceGuard(loan, { productType }, Installment);
+
       // Keep closedDate and outstanding balances consistent when transitioning to terminal statuses
       if (status === 'CLOSED' || status === 'SETTLED') {
         loan.closedDate = loan.closedDate || new Date();
-        if (outstandingTotal === undefined) {
-          loan.outstandingPrincipal = 0;
-          loan.outstandingInterest = 0;
-          loan.outstandingTotal = 0;
-        }
+        loan.outstandingPrincipal = 0;
+        loan.outstandingInterest = 0;
+        loan.outstandingTotal = 0;
       } else if (status === 'BAD_DEBT') {
         loan.closedDate = loan.closedDate || new Date();
+      } else if (status === 'ACTIVE' && loan.outstandingTotal > 0) {
+        loan.closedDate = null;
       }
 
       await loan.save();
+
+      if (resolvedCanonicalLoanNumber && resolvedCanonicalLoanNumber !== oldLoanNumber) {
+        const { CollectionDeletionRequest } = await import('../models/CollectionDeletionRequest');
+        await CollectionDeletionRequest.updateMany(
+          { loanId: loan._id },
+          { $set: { loanNumber: resolvedCanonicalLoanNumber } }
+        ).catch(() => {});
+      }
 
       if (isCustomerRemapped && targetCustomer) {
         await Promise.all([
@@ -1192,7 +1225,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       return loan;
     });
 
-    await invalidateLedgerCache(loan.branchId, loan.disbursedDate || loan.createdAt);
+    await invalidateLedgerCache(loan.branchId, loan.disbursedDate || loan.createdAt, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
     res.json({ success: true, loan: updatedLoan, message: 'Loan account updated successfully' });
   } catch (error: any) {
     res.status(error?.statusCode || 500).json({ success: false, message: error.message });
@@ -1330,8 +1363,7 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
         });
       }
 
-      await invalidateLedgerCache(loan.branchId, minAffectedDate);
-      invalidateDashboardCache(loan.branchId);
+      await invalidateLedgerCache(loan.branchId, minAffectedDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
     });
 
     await archiveDeletedRecord({
@@ -1368,6 +1400,21 @@ router.post('/:id/verify', requirePagePermission('loans', 'EDIT'), async (req: R
       });
       return;
     }
+    const scCheck = validateSmartCard12(smartCardNumber, { required: true });
+    if (!scCheck.ok) {
+      res.status(400).json({ success: false, message: scCheck.message });
+      return;
+    }
+    const aadharCheck = validateAadhaar12(aadharNumber, { required: true });
+    if (!aadharCheck.ok) {
+      res.status(400).json({ success: false, message: aadharCheck.message });
+      return;
+    }
+    const panCheck = validatePan10(panNumber, { required: true });
+    if (!panCheck.ok) {
+      res.status(400).json({ success: false, message: panCheck.message });
+      return;
+    }
 
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id));
     if (!located || !located.doc) {
@@ -1397,10 +1444,10 @@ router.post('/:id/verify', requirePagePermission('loans', 'EDIT'), async (req: R
 
     const updatedLoan = await withTenant(located.tenant, async () => {
       loan.verification = {
-        smartCardNumber: String(smartCardNumber).trim(),
-        aadharNumber: String(aadharNumber).trim(),
-        voterIdNumber: String(voterIdNumber).trim(),
-        panNumber: String(panNumber).trim().toUpperCase(),
+        smartCardNumber: scCheck.value,
+        aadharNumber: aadharCheck.value,
+        voterIdNumber: String(voterIdNumber).trim().toUpperCase(),
+        panNumber: panCheck.value,
         remarks: remarks || '',
         verifiedBy: currentUserId as any,
         verifiedByName: req.user?.name || '',
@@ -1412,15 +1459,15 @@ router.post('/:id/verify', requirePagePermission('loans', 'EDIT'), async (req: R
       await loan.save();
 
       await Customer.findByIdAndUpdate(loan.customerId, {
-        smartCardNumber: String(smartCardNumber).trim(),
-        aadharNumber: String(aadharNumber).trim(),
-        voterIdNumber: String(voterIdNumber).trim(),
-        panNumber: String(panNumber).trim().toUpperCase()
+        smartCardNumber: scCheck.value,
+        aadharNumber: aadharCheck.value,
+        voterIdNumber: String(voterIdNumber).trim().toUpperCase(),
+        panNumber: panCheck.value
       });
       return loan;
     });
 
-    await invalidateDashboardCache(loan.branchId);
+    await invalidateDashboardCache(loan.branchId, undefined, { slices: ['portfolio'] });
     res.json({ 
       success: true, 
       loan: updatedLoan, 
@@ -1463,7 +1510,7 @@ router.post('/:id/approve', requirePagePermission('loans', 'EDIT'), async (req: 
       await loan.save();
       return loan;
     });
-    await invalidateDashboardCache(loan.branchId);
+    await invalidateDashboardCache(loan.branchId, undefined, { slices: ['portfolio'] });
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan successfully approved' });
   } catch (error: any) {
@@ -1497,7 +1544,7 @@ router.post('/:id/reject', requirePagePermission('loans', 'EDIT'), async (req: R
       await loan.save();
       return loan;
     });
-    await invalidateDashboardCache(loan.branchId);
+    await invalidateDashboardCache(loan.branchId, undefined, { slices: ['portfolio'] });
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan rejected' });
   } catch (error: any) {
@@ -1622,7 +1669,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req:
       return loan;
     });
 
-    await invalidateLedgerCache(loan.branchId, loan.disbursedDate || disbursementDate);
+    await invalidateLedgerCache(loan.branchId, loan.disbursedDate || disbursementDate, ['portfolio', 'todayRoute', 'cashbook']);
 
     res.json({ success: true, loan: updatedLoan, message: 'Loan successfully disbursed with installment schedule created' });
   } catch (error: any) {
@@ -1939,8 +1986,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
         });
       }
 
-      await invalidateLedgerCache(loan!.branchId, paymentDate);
-      invalidateDashboardCache(loan!.branchId);
+      await invalidateLedgerCache(loan!.branchId, paymentDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
       return { payment: createdPayment, discountExpense: createdDiscountExpense };
     });
 
@@ -2056,8 +2102,7 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
         details: `Returned ₹${refundAmt} savings for loan ${formatShortLoanNumber(loan.loanNumber)} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`
       }).catch(() => {});
 
-      await invalidateLedgerCache(loan.branchId, txDate);
-      invalidateDashboardCache(loan.branchId);
+      await invalidateLedgerCache(loan.branchId, txDate, ['portfolio', 'cashbook']);
       return refundAmt;
     });
 
@@ -2151,6 +2196,12 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       return;
     }
 
+    const createAadharCheck = validateAadhaar12(aadharNumber, { required: true });
+    if (!createAadharCheck.ok) {
+      res.status(400).json({ success: false, message: createAadharCheck.message });
+      return;
+    }
+
     const reqTarget = getRequestTargetBranchId(req);
     const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
     if (!branchId) {
@@ -2162,6 +2213,16 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
     const branchDoc = await withTenant('PP', () => Branch.findById(branchId).lean());
     const bCode = (branchDoc?.code || 'PP').trim().toUpperCase();
 
+    let resolvedCustomCustId = '';
+    if (customCustomerId && String(customCustomerId).trim()) {
+      const cidRes = resolveAndValidateCustomerIdInput(customCustomerId, `VIGO-${bCode}-`);
+      if (!cidRes.ok) {
+        res.status(cidRes.errorStatus).json({ success: false, message: cidRes.errorMessage });
+        return;
+      }
+      resolvedCustomCustId = cidRes.canonicalCustomerId;
+    }
+
     const createResult = await withTenant(branchId, async () => {
       // 1. Resolve or Create Customer
       let customer: any = null;
@@ -2170,8 +2231,14 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       }
 
       if (!customer) {
-        if (customCustomerId) {
-          customer = await Customer.findOne({ customerId: customCustomerId, branchId });
+        if (resolvedCustomCustId) {
+          customer = await Customer.findOne({
+            $or: [
+              { customerId: resolvedCustomCustId },
+              { customerId: String(customCustomerId).trim().toUpperCase() }
+            ],
+            branchId
+          });
         }
         const normCustPhoneDigits = String(customerPhone || '').replace(/\D/g, '');
         if (!customer && normCustPhoneDigits.length >= 10) {
@@ -2189,6 +2256,23 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         if (!customer && normSmart.length >= 3) {
           const flexSmartRx = new RegExp('^' + normSmart.split('').map(c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s-]*') + '$', 'i');
           customer = await Customer.findOne({ smartCardNumber: flexSmartRx, branchId });
+        }
+      }
+
+      if (smartCardNumber !== undefined && String(smartCardNumber).trim()) {
+        const scCheck = validateSmartCard12(smartCardNumber, { existingValue: customer?.smartCardNumber });
+        if (!scCheck.ok) {
+          const err: any = new Error(scCheck.message);
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+      if (panNumber !== undefined && String(panNumber).trim()) {
+        const panCheck = validatePan10(panNumber, { existingValue: customer?.panNumber });
+        if (!panCheck.ok) {
+          const err: any = new Error(panCheck.message);
+          err.statusCode = 400;
+          throw err;
         }
       }
 
@@ -2212,7 +2296,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         }
         await customer.save();
       } else {
-        const newCustId = customCustomerId || await getNextCustomerId(bCode);
+        const newCustId = resolvedCustomCustId || await getNextCustomerId(bCode);
         customer = await Customer.create({
           customerId: newCustId,
           name: customerName.trim(),
@@ -2582,9 +2666,9 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
     });
 
     if (createResult.newLoan.status === 'ACTIVE') {
-      await invalidateLedgerCache(branchId, createResult.newLoan.disbursedDate || loanDate);
+      await invalidateLedgerCache(branchId, createResult.newLoan.disbursedDate || loanDate, ['portfolio', 'todayRoute', 'cashbook']);
     } else {
-      await invalidateDashboardCache(branchId);
+      await invalidateDashboardCache(branchId, undefined, { slices: ['portfolio'] });
     }
 
     res.status(201).json({

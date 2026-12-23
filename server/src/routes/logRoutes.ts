@@ -10,7 +10,7 @@ import { DeletedRecord } from '../models/DeletedRecord';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { withTenant } from '../config/tenantContext';
 import { findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
-import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { buildCustomerIdSearchRegex, buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
@@ -51,16 +51,18 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
       if (search) {
         const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
         const loanSearchRegex = buildLoanNumberSearchRegex(search);
+        const custIdSearchRegex = buildCustomerIdSearchRegex(search);
         andConditions.push({
           $or: [
             { receiptNumber: regex },
             { loanNumber: loanSearchRegex },
             { entityLabel: regex },
+            { entityLabel: custIdSearchRegex },
             { entityType: regex },
             { actionType: regex },
             { changesSummary: regex },
             { customerName: regex },
-            { customerCode: regex },
+            { customerCode: custIdSearchRegex },
             { customerPhone: regex },
             { collectorName: regex },
             { requestedByName: regex },

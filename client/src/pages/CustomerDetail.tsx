@@ -25,10 +25,21 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan, formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
-import { formatShortLoanNumber, formatProductTierName } from '../utils/loanNumber';
+import { formatShortCustomerId, formatShortLoanNumber, formatProductTierName, validateShortOrCanonicalCustomerId } from '../utils/loanNumber';
 import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
-import { sanitizePhoneInput, validateOptionalPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
+import {
+  sanitizePhoneInput,
+  validateOptionalPhone10,
+  formatGuardianDisplay,
+  sanitizeAadhaarInput,
+  sanitizeSmartCardInput,
+  sanitizePanInput,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
+import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 
 export const CustomerDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -40,6 +51,7 @@ export const CustomerDetail: React.FC = () => {
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState({
+    customerId: '',
     name: '',
     phone: '',
     guardianRelation: '',
@@ -83,6 +95,8 @@ export const CustomerDetail: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: ['customersList'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['loanDetails'] });
+      queryClient.invalidateQueries({ queryKey: ['collections'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setIsEditModalOpen(false);
@@ -96,6 +110,7 @@ export const CustomerDetail: React.FC = () => {
   const handleOpenEdit = () => {
     if (!customer) return;
     setEditFormData({
+      customerId: formatShortCustomerId(customer.customerId || ''),
       name: customer.name || '',
       phone: customer.phone || '',
       guardianRelation: customer.guardianRelation || '',
@@ -119,6 +134,11 @@ export const CustomerDetail: React.FC = () => {
 
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const cidCheck = validateShortOrCanonicalCustomerId(editFormData.customerId);
+    if (!cidCheck.ok) {
+      setEditFormError(cidCheck.message);
+      return;
+    }
     if (!editFormData.name) {
       setEditFormError('Customer name is required');
       return;
@@ -131,6 +151,21 @@ export const CustomerDetail: React.FC = () => {
     const nomErr = validateOptionalPhone10(editFormData.nomineePhone, 'Nominee Phone', customer?.nomineePhone || '');
     if (nomErr) {
       setEditFormError(nomErr);
+      return;
+    }
+    const aadharErr = validateAadhaar12(editFormData.aadharNumber, { untouchedLegacyValue: customer?.aadharNumber || '' });
+    if (aadharErr) {
+      setEditFormError(aadharErr);
+      return;
+    }
+    const scErr = validateSmartCard12(editFormData.smartCardNumber, { untouchedLegacyValue: customer?.smartCardNumber || '' });
+    if (scErr) {
+      setEditFormError(scErr);
+      return;
+    }
+    const panErr = validatePan10(editFormData.panNumber, { untouchedLegacyValue: customer?.panNumber || '' });
+    if (panErr) {
+      setEditFormError(panErr);
       return;
     }
     const parsedLoc = editFormData.locationText.trim()
@@ -345,8 +380,8 @@ export const CustomerDetail: React.FC = () => {
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <h2 className="text-xl font-black text-stone-900">{customer.name}</h2>
-              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs">
-                {customer.customerId}
+              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs" title={customer.customerId}>
+                {formatShortCustomerId(customer.customerId)}
               </span>
               <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${customer.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300'}`}>
                 {customer.status}
@@ -371,8 +406,10 @@ export const CustomerDetail: React.FC = () => {
                   );
                 })
               )}
-              {customer.nomineePhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(customer.nomineePhone) && (
-                customer.nomineePhone.split(/[/,]/).map((rawNom: string, nIdx: number) => {
+              {customer.nomineePhone && !/^[-—\s]*$|^(no phone|n\/a|none)$/i.test(customer.nomineePhone) && (() => {
+                const nomName = String(customer.nomineeName || '').trim();
+                const nomLabel = nomName && nomName !== '-' ? nomName : 'Nominee';
+                return customer.nomineePhone.split(/[/,]/).map((rawNom: string, nIdx: number) => {
                   const trimmedNom = rawNom.trim();
                   const telDigits = trimmedNom.replace(/[^0-9+]/g, '');
                   if (!telDigits) return null;
@@ -381,14 +418,14 @@ export const CustomerDetail: React.FC = () => {
                       key={`nom-${nIdx}`}
                       href={`tel:${telDigits}`}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#f5faf6] hover:bg-emerald-50 text-stone-700 hover:text-emerald-800 font-medium rounded-lg border border-[#cde0d3] hover:border-emerald-300 transition cursor-pointer"
-                      title={`Click to call Nominee (${trimmedNom})`}
+                      title={`Click to call ${nomLabel} (${trimmedNom})`}
                     >
                       <Phone className="w-3 h-3 text-stone-500" />
-                      <span>Nominee: {trimmedNom}</span>
+                      <span>{nomLabel}: {trimmedNom}</span>
                     </a>
                   );
-                })
-              )}
+                });
+              })()}
               <div className="flex items-center gap-1 text-stone-600">
                 <MapPin className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
                 <span>{customer.area || 'Unknown Area'}</span>
@@ -444,14 +481,17 @@ export const CustomerDetail: React.FC = () => {
               <p className="text-[11px] text-stone-500 font-medium">Permanent identification credentials and family nominee records</p>
             </div>
           </div>
-          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
-            customer.aadharNumber || customer.smartCardNumber
-              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-              : 'bg-amber-100 text-amber-900 border border-amber-300'
-          }`}>
-            <CheckCircle2 className="w-3 h-3 text-emerald-700" />
-            <span>{customer.aadharNumber || customer.smartCardNumber ? 'KYC Documented' : 'KYC Pending'}</span>
-          </span>
+          <div className="flex items-center gap-2">
+            <AadhaarUidaiLinkButton aadhaar={customer.aadharNumber} phone={customer.phone} />
+            <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold ${
+              customer.aadharNumber || customer.smartCardNumber
+                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                : 'bg-amber-100 text-amber-900 border border-amber-300'
+            }`}>
+              <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+              <span>{customer.aadharNumber || customer.smartCardNumber ? 'KYC Documented' : 'KYC Pending'}</span>
+            </span>
+          </div>
         </div>
 
         {/* 4 Identity Document Cards */}
@@ -955,6 +995,19 @@ export const CustomerDetail: React.FC = () => {
                   1. Customer Basic Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-stone-800 mb-1">
+                      Customer ID / Number * <span className="text-[10px] font-medium text-amber-800">(Auto-updates linked Loan numbers)</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editFormData.customerId}
+                      onChange={(e) => setEditFormData({ ...editFormData, customerId: e.target.value.toUpperCase() })}
+                      placeholder="e.g. CUST-0045"
+                      className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-amber-600"
+                    />
+                  </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Customer Full Name *</label>
                     <input
@@ -1086,28 +1139,33 @@ export const CustomerDetail: React.FC = () => {
 
               {/* Section 3: KYC & Identity Documents */}
               <div className="space-y-3">
-                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
-                  <span>3. KYC & Government Identification Credentials</span>
-                </h4>
+                <div className="flex items-center justify-between gap-2 border-b border-[#dcebe0] pb-1">
+                  <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                    <span>3. KYC & Government Identification Credentials</span>
+                  </h4>
+                  <AadhaarUidaiLinkButton aadhaar={editFormData.aadharNumber} phone={editFormData.phone || customer?.phone} />
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Smart Card (Ration Card) #</label>
+                    <label className="block font-bold text-stone-800 mb-1">Smart Card (Ration Card) # (12 Chars)</label>
                     <input
                       type="text"
+                      maxLength={12}
                       value={editFormData.smartCardNumber}
-                      onChange={(e) => setEditFormData({ ...editFormData, smartCardNumber: e.target.value.toUpperCase() })}
-                      placeholder="e.g. 33/G/0294821"
+                      onChange={(e) => setEditFormData({ ...editFormData, smartCardNumber: sanitizeSmartCardInput(e.target.value) })}
+                      placeholder="12-character Smart Card"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono uppercase text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Aadhaar Card #</label>
+                    <label className="block font-bold text-stone-800 mb-1">Aadhaar Card # (12 Digits)</label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       value={editFormData.aadharNumber}
-                      onChange={(e) => setEditFormData({ ...editFormData, aadharNumber: e.target.value })}
-                      placeholder="e.g. 9845 2841 0294"
+                      onChange={(e) => setEditFormData({ ...editFormData, aadharNumber: sanitizeAadhaarInput(e.target.value) })}
+                      placeholder="12-digit Aadhaar"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -1122,12 +1180,13 @@ export const CustomerDetail: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">PAN Card #</label>
+                    <label className="block font-bold text-stone-800 mb-1">PAN Card # (10 Chars)</label>
                     <input
                       type="text"
+                      maxLength={10}
                       value={editFormData.panNumber}
-                      onChange={(e) => setEditFormData({ ...editFormData, panNumber: e.target.value.toUpperCase() })}
-                      placeholder="e.g. ABCDE1234F"
+                      onChange={(e) => setEditFormData({ ...editFormData, panNumber: sanitizePanInput(e.target.value) })}
+                      placeholder="10-char PAN (e.g. ABCDE1234F)"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono uppercase text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>

@@ -7,7 +7,7 @@ import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { Payment } from '../models/Payment';
 import { FollowUp } from '../models/FollowUp';
-import { getNextCustomerId } from '../services/customerService';
+import { getNextCustomerId, updateCustomerIdAndSyncLoans } from '../services/customerService';
 import { authenticate } from '../middleware/auth';
 import {
   assertBranchActionPermission,
@@ -19,14 +19,24 @@ import {
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
-import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import {
+  validatePhone10,
+  normalizeGuardianRelation,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
 import { executeCustomerMerge } from '../services/customerMergeService';
 import ExcelJS from 'exceljs';
-import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import {
+  buildCustomerIdSearchRegex,
+  formatShortCustomerId,
+  formatShortLoanNumber
+} from '../utils/loanNumberSearch';
 import { formatIstDateTime, formatIstDmy, getIstTodayDateKey } from '../utils/dateUtils';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 
@@ -212,10 +222,11 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
     const trimmedSearch = String(search).trim();
     const escapedSearch = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const searchRegex = new RegExp(escapedSearch, 'i');
+    const custIdSearchRegex = buildCustomerIdSearchRegex(trimmedSearch);
     const orClauses: any[] = [
       { name: searchRegex },
       { phone: searchRegex },
-      { customerId: searchRegex },
+      { customerId: custIdSearchRegex },
       { area: searchRegex },
       { spouseName: searchRegex },
       { nomineeName: searchRegex },
@@ -284,7 +295,11 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
     const now = Date.now();
     if (now - (customerOverdueSyncMap.get(syncKey) || 0) >= CUSTOMER_OD_SYNC_COOLDOWN_MS) {
       customerOverdueSyncMap.set(syncKey, now);
-      await syncTenantOverdueLoanStatuses(branch._id).catch(() => {});
+      if (process.env.NODE_ENV === 'test') {
+        await syncTenantOverdueLoanStatuses(branch._id).catch(() => {});
+      } else {
+        void syncTenantOverdueLoanStatuses(branch._id).catch(() => {});
+      }
     }
 
     const query: any = { ...baseQuery };
@@ -698,7 +713,7 @@ router.get('/export', requirePagePermission('customers', 'EDIT'), async (req: Re
 
       const added = sheet.addRow({
         sno: idx + 1,
-        customerId: c.customerId || '',
+        customerId: formatShortCustomerId(c.customerId) || '',
         name: c.name || '',
         phone: c.phone || 'No phone',
         guardian: guardian || '',
@@ -864,7 +879,7 @@ router.get('/check-duplicate', requireDuplicateCheckView, async (req: Request, r
 router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Request, res: Response) => {
   try {
     const located = await findTenantForId<any>(() =>
-      Customer.findById(req.params.id).populate('activeGroupId')
+      Customer.findById(req.params.id).populate('activeGroupId').lean()
     );
 
     if (!located || !located.doc) {
@@ -879,31 +894,38 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
     if (!assertBranchActionPermission(req, res, 'customers', 'VIEW', rawBranchId)) return;
 
     const custBranchCode = located.tenant;
-    const branchObj = rawBranchId
-      ? await withTenant('PP', () => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
-      : null;
+    const [branchObj, { loans, activeLoan, installments, payments, followUps }] = await Promise.all([
+      rawBranchId
+        ? withTenant('PP', () => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
+        : Promise.resolve(null),
+      withTenant(custBranchCode, async () => {
+        const [lList, fUps] = await Promise.all([
+          Loan.find({ customerId: customer!._id })
+            .populate('groupId', 'name collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
+            .sort({ createdAt: -1 })
+            .lean(),
+          FollowUp.find({ customerId: customer!._id }).sort({ createdAt: -1 }).lean()
+        ]);
 
-    // Fetch related loan history in customer's branch
-    const { loans, activeLoan, installments, payments, followUps } = await withTenant(custBranchCode, async () => {
-      const lList = await Loan.find({ customerId: customer!._id })
-        .populate('groupId', 'name collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-        .sort({ createdAt: -1 });
+        const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[0];
+        let insts: any[] = [];
+        let pymts: any[] = [];
 
-      const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[0];
-      let insts: any[] = [];
-      let pymts: any[] = [];
+        if (aLoan) {
+          const [fetchedInsts, rawPymts] = await Promise.all([
+            Installment.find({ loanId: aLoan._id }).sort({ installmentNumber: 1 }).lean(),
+            Payment.find({ loanId: aLoan._id, isReversed: false })
+              .populate('collectorId', 'name')
+              .sort({ paymentDate: -1 })
+              .lean()
+          ]);
+          insts = fetchedInsts;
+          pymts = mergeLedgerReceipts(aLoan, insts, rawPymts);
+        }
 
-      if (aLoan) {
-        insts = await Installment.find({ loanId: aLoan._id }).sort({ installmentNumber: 1 });
-        const rawPymts = await Payment.find({ loanId: aLoan._id, isReversed: false })
-          .populate('collectorId', 'name')
-          .sort({ paymentDate: -1 });
-        pymts = mergeLedgerReceipts(aLoan, insts, rawPymts);
-      }
-
-      const fUps = await FollowUp.find({ customerId: customer!._id }).sort({ createdAt: -1 });
-      return { loans: lList, activeLoan: aLoan, installments: insts, payments: pymts, followUps: fUps };
-    });
+        return { loans: lList, activeLoan: aLoan, installments: insts, payments: pymts, followUps: fUps };
+      })
+    ]);
 
     const customerResponse: any = customer.toObject ? customer.toObject() : { ...customer };
     if (branchObj) customerResponse.branchId = branchObj;
@@ -964,6 +986,21 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       res.status(400).json({ success: false, message: nomineePhoneCheck.message });
       return;
     }
+    const aadharCheck = validateAadhaar12(aadharNumber);
+    if (!aadharCheck.ok) {
+      res.status(400).json({ success: false, message: aadharCheck.message });
+      return;
+    }
+    const smartCardCheck = validateSmartCard12(smartCardNumber);
+    if (!smartCardCheck.ok) {
+      res.status(400).json({ success: false, message: smartCardCheck.message });
+      return;
+    }
+    const panCheck = validatePan10(panNumber);
+    if (!panCheck.ok) {
+      res.status(400).json({ success: false, message: panCheck.message });
+      return;
+    }
     const cleanPhoneRaw = phoneCheck.value;
 
     // Duplicate check on KYC (Aadhaar / Smart Card) & Phone
@@ -1007,10 +1044,10 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       branchId,
       activeGroupId: activeGroupId || null,
       notes: notes || '',
-      smartCardNumber: smartCardNumber ? String(smartCardNumber).trim().toUpperCase() : '',
-      aadharNumber: normAadhar,
+      smartCardNumber: smartCardCheck.value,
+      aadharNumber: aadharCheck.value || normAadhar,
       voterIdNumber: voterIdNumber ? String(voterIdNumber).trim().toUpperCase() : '',
-      panNumber: panNumber ? String(panNumber).trim().toUpperCase() : '',
+      panNumber: panCheck.value,
       guardianRelation: normalizeGuardianRelation(guardianRelation),
       spouseName: spouseName ? String(spouseName).trim() : '',
       nomineeName: nomineeName ? String(nomineeName).trim() : '',
@@ -1018,7 +1055,7 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       status: 'ACTIVE'
     });
 
-    invalidateDashboardCache(customer.branchId);
+    invalidateDashboardCache(customer.branchId, undefined, { slices: ['portfolio'] });
     res.status(201).json({ success: true, customer });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -1080,6 +1117,24 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
         if (!nomCheck.ok) return { errorStatus: 400, errorMessage: nomCheck.message };
         nextNomineePhone = nomCheck.value;
       }
+      let nextAadhaar = customer.aadharNumber;
+      if (aadharNumber !== undefined) {
+        const aadharCheck = validateAadhaar12(aadharNumber, { existingValue: customer.aadharNumber });
+        if (!aadharCheck.ok) return { errorStatus: 400, errorMessage: aadharCheck.message };
+        nextAadhaar = aadharCheck.value;
+      }
+      let nextSmartCard = customer.smartCardNumber;
+      if (smartCardNumber !== undefined) {
+        const scCheck = validateSmartCard12(smartCardNumber, { existingValue: customer.smartCardNumber });
+        if (!scCheck.ok) return { errorStatus: 400, errorMessage: scCheck.message };
+        nextSmartCard = scCheck.value;
+      }
+      let nextPan = customer.panNumber;
+      if (panNumber !== undefined) {
+        const panCheck = validatePan10(panNumber, { existingValue: customer.panNumber });
+        if (!panCheck.ok) return { errorStatus: 400, errorMessage: panCheck.message };
+        nextPan = panCheck.value;
+      }
 
       // Duplicate check on KYC (Aadhaar / Smart Card) & Phone excluding current customer
       const { query: dupQuery, normAadhar, detectMatch } = buildCustomerDuplicateSpec({
@@ -1101,6 +1156,14 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       }
 
       const oldGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
+      let customerIdChanged = false;
+      if (req.body?.customerId !== undefined) {
+        const cidRes = await updateCustomerIdAndSyncLoans(customer, req.body.customerId);
+        if (cidRes.errorStatus) {
+          return { errorStatus: cidRes.errorStatus, errorMessage: cidRes.errorMessage };
+        }
+        customerIdChanged = cidRes.changed;
+      }
       if (name !== undefined) customer.name = String(name).trim();
       if (phone !== undefined) customer.phone = nextPhone;
       if (guardianRelation !== undefined) customer.guardianRelation = normalizeGuardianRelation(guardianRelation);
@@ -1115,10 +1178,10 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
           ? { lat: parsedLocation.lat, lng: parsedLocation.lng, updatedAt: new Date() }
           : null;
       }
-      if (smartCardNumber !== undefined) customer.smartCardNumber = String(smartCardNumber).trim().toUpperCase();
-      if (aadharNumber !== undefined) customer.aadharNumber = normAadhar;
+      if (smartCardNumber !== undefined) customer.smartCardNumber = nextSmartCard;
+      if (aadharNumber !== undefined) customer.aadharNumber = nextAadhaar || normAadhar;
       if (voterIdNumber !== undefined) customer.voterIdNumber = String(voterIdNumber).trim().toUpperCase();
-      if (panNumber !== undefined) customer.panNumber = String(panNumber).trim().toUpperCase();
+      if (panNumber !== undefined) customer.panNumber = nextPan;
       if (activeGroupId !== undefined) customer.activeGroupId = activeGroupId || null;
       if (status) customer.status = status;
       if (notes !== undefined) customer.notes = notes;
@@ -1155,7 +1218,9 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
         }
       }
 
-      invalidateDashboardCache(customer.branchId);
+      invalidateDashboardCache(customer.branchId, undefined, {
+        slices: customerIdChanged ? ['portfolio', 'todayRoute'] : ['portfolio']
+      });
       return { customer };
     });
 
@@ -1198,7 +1263,7 @@ router.delete('/:id', requirePagePermission('customers', 'DELETE'), async (req: 
         const cnt = await Customer.countDocuments({ activeGroupId: prevGroupId });
         await Group.findByIdAndUpdate(prevGroupId, { totalMembers: cnt });
       }
-      invalidateDashboardCache(customer.branchId);
+      invalidateDashboardCache(customer.branchId, undefined, { slices: ['portfolio'] });
       return { blocked: false };
     });
 

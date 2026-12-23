@@ -29,10 +29,14 @@ export const Layout: React.FC = () => {
           branchId: selectedBranchId || String(user.branchId || '')
         });
       }
-      void refreshUser();
-      refreshBranches();
       // Invalidate all queries while bypassing short server TTL caches so active screens reload live data
-      await withForceRefresh(() => queryClient.invalidateQueries());
+      await withForceRefresh(async () => {
+        await Promise.all([
+          Promise.resolve(refreshUser()),
+          Promise.resolve(refreshBranches()),
+          queryClient.invalidateQueries()
+        ]);
+      });
 
       // Check for PWA service worker updates
       if ('serviceWorker' in navigator) {

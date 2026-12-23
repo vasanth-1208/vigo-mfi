@@ -342,7 +342,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
               title={`Export filtered & sorted ${meta.title} rows to Excel`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'Exporting...' : 'Export Excel'}</span>
+              <span>{isExporting ? 'Exporting...' : `Export ${meta.title} (.xlsx)`}</span>
             </button>
           )}
           <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
@@ -585,7 +585,14 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
               ) : renderedFollowUps.length > 0 ? (
                 renderedFollowUps.map((f: any) => (
                   <tr key={f._id} className="hover:bg-slate-50/80 transition">
-                    <td className="pl-3 pr-2 py-2.5 font-semibold text-slate-900">{f.customerName}</td>
+                    <td className="pl-3 pr-2 py-2.5 font-semibold text-slate-900">
+                      <div>{f.customerName}</div>
+                      {f.loanNumber && (
+                        <div className="text-[10px] font-mono font-bold text-slate-500 mt-0.5" title={f.loanNumber}>
+                          {formatShortLoanNumber(f.loanNumber)}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-2 py-2.5 text-slate-700 font-medium">
                       <span className="block leading-tight">{f.groupName}</span>
                       <span className="block text-[10px] text-slate-400 uppercase font-bold">{f.collectionDay}</span>

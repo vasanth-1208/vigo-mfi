@@ -71,10 +71,14 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
   const lastSync = lastOverdueSyncMap.get(tenantKey) || 0;
   if (nowMs - lastSync > SYNC_INTERVAL_MS) {
     lastOverdueSyncMap.set(tenantKey, nowMs);
-    try {
-      await syncTenantOverdueLoanStatuses(baseBranchFilter.branchId);
-    } catch (e) {
-      // Non-blocking write failure fallback
+    if (process.env.NODE_ENV === 'test') {
+      try {
+        await syncTenantOverdueLoanStatuses(baseBranchFilter.branchId);
+      } catch (e) {
+        // Non-blocking write failure fallback
+      }
+    } else {
+      void syncTenantOverdueLoanStatuses(baseBranchFilter.branchId).catch(() => {});
     }
   }
 

@@ -668,7 +668,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
           }
         }
       }
-      await invalidateLedgerCache(loan.branchId, paymentDate);
+      await invalidateLedgerCache(loan.branchId, paymentDate, ['portfolio', 'todayRoute', 'cashbook', 'overdue', 'interest']);
 
       // Reduce follow-up actualPending
       if (followUp.actualPending !== undefined && followUp.actualPending !== null) {
@@ -732,7 +732,9 @@ router.post('/follow-up', async (req: Request, res: Response) => {
 
     await followUp.save();
     const targetBranchId = loan?.branchId || (followUp as any)?.branchId;
-    invalidateDashboardCache(targetBranchId);
+    if (payAmt <= 0) {
+      invalidateDashboardCache(targetBranchId, undefined, { slices: ['overdue'] });
+    }
 
     if (rawNextDate) {
       let actionDateDisplay = rawNextDate;

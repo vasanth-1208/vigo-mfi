@@ -776,9 +776,9 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                                 type="button"
                                 disabled={reviewMutation.isPending}
                                 onClick={() => reviewMutation.mutate({ id: lid, action: 'APPROVE' })}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold cursor-pointer"
                               >
-                                <CheckCircle2 className="w-3 h-3" /> Approve
+                                <CheckCircle2 className="w-3 h-3" /> {reviewMutation.isPending ? 'Approving...' : 'Approve'}
                               </button>
                               <button
                                 type="button"
@@ -810,25 +810,26 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                                     reviewDeleteMutation.mutate({ id: lid, action: 'APPROVE' });
                                   }
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-700 hover:bg-rose-800 text-white rounded-lg text-[10px] font-black cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white rounded-lg text-[10px] font-black cursor-pointer"
                                 title={l.deletionReason || 'Approve staff deletion request'}
                               >
-                                <Trash2 className="w-3 h-3" /> Approve Del
+                                <Trash2 className="w-3 h-3" /> {reviewDeleteMutation.isPending ? 'Deleting...' : 'Approve Del'}
                               </button>
                               <button
                                 type="button"
                                 disabled={reviewDeleteMutation.isPending}
                                 onClick={() => reviewDeleteMutation.mutate({ id: lid, action: 'REJECT' })}
-                                className="inline-flex items-center gap-1 px-2 py-1 bg-stone-200 hover:bg-stone-300 text-stone-800 rounded-lg text-[10px] font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-stone-200 hover:bg-stone-300 disabled:opacity-50 text-stone-800 rounded-lg text-[10px] font-bold cursor-pointer"
                                 title="Reject deletion request and keep trip pending"
                               >
-                                Keep
+                                {reviewDeleteMutation.isPending ? 'Updating...' : 'Keep'}
                               </button>
                             </>
                           )}
                           {isManagerOrAdmin && l.status !== 'PAID' && canDeleteKm && !isReadOnlyBranch && (
                             <button
                               type="button"
+                              disabled={deleteMutation.isPending}
                               onClick={async () => {
                                 const ok = await uiConfirm({
                                   title: 'Delete KM Trip',
@@ -841,10 +842,11 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                                   deleteMutation.mutate(lid);
                                 }
                               }}
-                              className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
+                              className="inline-flex items-center gap-1 p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50 rounded-lg cursor-pointer text-[10px] font-bold"
                               title="Delete Trip"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                              {deleteMutation.isPending && <span>Deleting...</span>}
                             </button>
                           )}
                           {!isManagerOrAdmin && canEditKm && !isReadOnlyBranch && l.status === 'PENDING' && !l.deletionRequested && (
@@ -865,7 +867,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                                 if (reason === null) return;
                                 requestDeleteMutation.mutate({ id: lid, reason: reason.trim() });
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg text-[10px] font-bold cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800/60 rounded-lg text-[10px] font-bold cursor-pointer"
                               title="Request manager approval to delete this pending trip"
                             >
                               <Trash2 className="w-3 h-3" /> Request Delete
@@ -894,6 +896,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                             />
                             <button
                               type="button"
+                              disabled={reviewMutation.isPending}
                               onClick={() =>
                                 reviewMutation.mutate({
                                   id: lid,
@@ -901,9 +904,9 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                                   rejectionReason: rejectReason.trim() || 'Rejected by manager'
                                 })
                               }
-                              className="px-2 py-1 bg-rose-700 text-white rounded-lg text-[10px] font-black cursor-pointer"
+                              className="px-2 py-1 bg-rose-700 disabled:opacity-50 text-white rounded-lg text-[10px] font-black cursor-pointer"
                             >
-                              OK
+                              {reviewMutation.isPending ? 'Saving...' : 'OK'}
                             </button>
                           </div>
                         )}

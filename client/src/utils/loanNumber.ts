@@ -6,10 +6,87 @@ const EMBEDDED_CANONICAL_LOAN_RE =
 
 const PREFIX_STRIP_LOAN_RE = /^(?:ATH|VIGO)-[A-Z0-9]+-(LN-\d+(?:-[A-Z0-9]+)*)$/i;
 
+const SHORT_LOAN_NUMBER_INPUT_RE = /^LN-\d+-C\d+(?:-[A-Z0-9]+)*$/i;
+const CANONICAL_CUSTOMER_ID_RE = /^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?CUST-(\d+)$/i;
+
 export function isCanonicalLoanNumber(loanNumber?: string | null): boolean {
   const raw = String(loanNumber || '').trim();
   if (!raw) return false;
   return CANONICAL_LOAN_NUMBER_RE.test(raw) || PREFIX_STRIP_LOAN_RE.test(raw);
+}
+
+/**
+ * Formats canonical customer IDs (e.g. "VIGO-PP-CUST-0045" or "ATH-PL-CUST-0221")
+ * into compact display/edit format ("CUST-0045").
+ */
+export function formatShortCustomerId(customerId?: string | null): string {
+  const raw = String(customerId || '').trim();
+  if (!raw) return '';
+  const match = raw.match(CANONICAL_CUSTOMER_ID_RE);
+  if (match) {
+    return `CUST-${match[1]}`;
+  }
+  return raw.toUpperCase();
+}
+
+export function isCanonicalCustomerId(customerId?: string | null): boolean {
+  const raw = String(customerId || '').trim();
+  return Boolean(raw && CANONICAL_CUSTOMER_ID_RE.test(raw));
+}
+
+/** Formats canonical customer IDs if matched, leaving other labels/vouchers untouched. */
+export function formatCustomerIdIfCanonical(value?: string | null): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  return CANONICAL_CUSTOMER_ID_RE.test(raw) ? formatShortCustomerId(raw) : raw;
+}
+
+/**
+ * Dual-search matcher for Customer IDs: matches full canonical IDs ("VIGO-PP-CUST-0045"),
+ * short IDs ("CUST-0045", "CUST-45"), and C-shorthand ("C0045", "C45").
+ */
+export function matchesCustomerIdSearch(customerId: string | undefined | null, query: string): boolean {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  const raw = String(customerId || '').toLowerCase();
+  if (!raw) return false;
+  if (raw.includes(q)) return true;
+  const short = formatShortCustomerId(customerId).toLowerCase();
+  if (short.includes(q)) return true;
+
+  const custMatch = q.match(/^(?:cust-|c)(\d+)$/i);
+  if (custMatch) {
+    const unpadded = custMatch[1].replace(/^0+/, '') || '0';
+    const normShort = short.replace(/^cust-0+(\d+)$/i, 'cust-$1');
+    return normShort === `cust-${unpadded}`;
+  }
+  return false;
+}
+
+export function validateShortOrCanonicalCustomerId(
+  value?: string | null
+): { ok: true; normalized: string } | { ok: false; message: string } {
+  const clean = String(value || '').trim().toUpperCase();
+  if (!clean || !CANONICAL_CUSTOMER_ID_RE.test(clean)) {
+    return {
+      ok: false,
+      message: 'Invalid Customer ID format. Use short format CUST-0045 (CUST- followed by numbers).'
+    };
+  }
+  return { ok: true, normalized: clean };
+}
+
+export function validateShortOrCanonicalLoanNumber(
+  value?: string | null
+): { ok: true; normalized: string } | { ok: false; message: string } {
+  const clean = String(value || '').trim().toUpperCase();
+  if (!clean || (!SHORT_LOAN_NUMBER_INPUT_RE.test(clean) && !isCanonicalLoanNumber(clean))) {
+    return {
+      ok: false,
+      message: 'Invalid Loan Account format. Use short format LN-26-C0042 (or LN-26-C0042-2).'
+    };
+  }
+  return { ok: true, normalized: clean };
 }
 
 /**

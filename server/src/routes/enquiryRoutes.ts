@@ -9,7 +9,13 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
-import { validatePhone10, normalizeGuardianRelation } from '../utils/phoneValidation';
+import {
+  validatePhone10,
+  normalizeGuardianRelation,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { withTenant } from '../config/tenantContext';
 import { archiveDeletedRecord } from '../utils/auditLogger';
@@ -316,20 +322,23 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       res.status(400).json({ success: false, message: 'Nominee Full Name is required.' });
       return;
     }
-    if (!smartCardNumber || !String(smartCardNumber).trim()) {
-      res.status(400).json({ success: false, message: 'Smart Card Number is required.' });
+    const scCheck = validateSmartCard12(smartCardNumber, { required: true });
+    if (!scCheck.ok) {
+      res.status(400).json({ success: false, message: scCheck.message });
       return;
     }
-    if (!aadharNumber || !String(aadharNumber).trim()) {
-      res.status(400).json({ success: false, message: 'Aadhaar Number is required.' });
+    const aadharCheck = validateAadhaar12(aadharNumber, { required: true });
+    if (!aadharCheck.ok) {
+      res.status(400).json({ success: false, message: aadharCheck.message });
       return;
     }
     if (!voterIdNumber || !String(voterIdNumber).trim()) {
       res.status(400).json({ success: false, message: 'Voter ID Number is required.' });
       return;
     }
-    if (!panNumber || !String(panNumber).trim()) {
-      res.status(400).json({ success: false, message: 'PAN Card Number is required.' });
+    const panCheck = validatePan10(panNumber, { required: true });
+    if (!panCheck.ok) {
+      res.status(400).json({ success: false, message: panCheck.message });
       return;
     }
 
@@ -349,10 +358,10 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       nomineeRelationship: nomineeRelationship ? String(nomineeRelationship).trim() : 'Spouse',
       phone: memberPhoneCheck.value,
       ...(parsedMemberLoc ? { location: { lat: parsedMemberLoc.lat, lng: parsedMemberLoc.lng, updatedAt: new Date() } } : {}),
-      smartCardNumber: String(smartCardNumber).trim(),
-      aadharNumber: String(aadharNumber).trim(),
-      voterIdNumber: String(voterIdNumber).trim(),
-      panNumber: String(panNumber).trim().toUpperCase()
+      smartCardNumber: scCheck.value,
+      aadharNumber: aadharCheck.value,
+      voterIdNumber: String(voterIdNumber).trim().toUpperCase(),
+      panNumber: panCheck.value
     };
 
     if (!enquiry.kyc) {
@@ -587,6 +596,21 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
           });
           return;
         }
+        const mScCheck = validateSmartCard12(m.smartCardNumber, { required: true, fieldLabel: `Member #${i + 1} Smart Card Number` });
+        if (!mScCheck.ok) {
+          res.status(400).json({ success: false, message: mScCheck.message });
+          return;
+        }
+        const mAadharCheck = validateAadhaar12(m.aadharNumber, { required: true, fieldLabel: `Member #${i + 1} Aadhaar Number` });
+        if (!mAadharCheck.ok) {
+          res.status(400).json({ success: false, message: mAadharCheck.message });
+          return;
+        }
+        const mPanCheck = validatePan10(m.panNumber, { required: true, fieldLabel: `Member #${i + 1} PAN Card Number` });
+        if (!mPanCheck.ok) {
+          res.status(400).json({ success: false, message: mPanCheck.message });
+          return;
+        }
 
         const mPhoneCheck = validatePhone10(m.phone, { fieldLabel: `Member #${i + 1} Phone Number` });
         if (!mPhoneCheck.ok) {
@@ -612,10 +636,10 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
           nomineeRelationship: m.nomineeRelationship ? String(m.nomineeRelationship).trim() : 'Spouse',
           phone: mPhoneCheck.value,
           ...(mLoc ? { location: { lat: mLoc.lat, lng: mLoc.lng, updatedAt: new Date() } } : {}),
-          smartCardNumber: String(m.smartCardNumber).trim(),
-          aadharNumber: String(m.aadharNumber).trim(),
-          voterIdNumber: String(m.voterIdNumber).trim(),
-          panNumber: String(m.panNumber).trim().toUpperCase()
+          smartCardNumber: mScCheck.value,
+          aadharNumber: mAadharCheck.value,
+          voterIdNumber: String(m.voterIdNumber).trim().toUpperCase(),
+          panNumber: mPanCheck.value
         });
       }
     } else {
@@ -627,6 +651,12 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
         });
         return;
       }
+      const fSc = validateSmartCard12(smartCardNumber, { required: true });
+      if (!fSc.ok) { res.status(400).json({ success: false, message: fSc.message }); return; }
+      const fAa = validateAadhaar12(aadharNumber, { required: true });
+      if (!fAa.ok) { res.status(400).json({ success: false, message: fAa.message }); return; }
+      const fPn = validatePan10(panNumber, { required: true });
+      if (!fPn.ok) { res.status(400).json({ success: false, message: fPn.message }); return; }
       parsedMembers.push({
         memberIndex: 1,
         memberName: enquiry.name,
@@ -634,10 +664,10 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
         nomineeName: '',
         nomineeRelationship: 'Spouse',
         phone: enquiry.phone || '',
-        smartCardNumber: String(smartCardNumber).trim(),
-        aadharNumber: String(aadharNumber).trim(),
-        voterIdNumber: String(voterIdNumber).trim(),
-        panNumber: String(panNumber).trim().toUpperCase()
+        smartCardNumber: fSc.value,
+        aadharNumber: fAa.value,
+        voterIdNumber: String(voterIdNumber).trim().toUpperCase(),
+        panNumber: fPn.value
       });
     }
 

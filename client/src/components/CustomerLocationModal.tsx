@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MapPin, X, Crosshair, ExternalLink, Loader2, Save } from 'lucide-react';
 import { api } from '../services/api';
+import { formatShortCustomerId } from '../utils/loanNumber';
 import {
   buildGoogleMapsUrl,
   captureFastGps,
@@ -208,7 +209,7 @@ export const CustomerLocationModal: React.FC<CustomerLocationModalProps> = ({ cu
             <div>
               <h3 className="text-sm font-black text-stone-900 dark:text-white">Edit Customer Location</h3>
               <p className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
-                {customer.name || 'Customer'}{customer.customerId ? ` (${customer.customerId})` : ''}
+                {customer.name || 'Customer'}{customer.customerId ? ` (${formatShortCustomerId(customer.customerId)})` : ''}
               </p>
             </div>
           </div>

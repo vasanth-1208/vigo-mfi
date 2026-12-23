@@ -6,7 +6,7 @@ interface StatCardProps {
   subtitle?: React.ReactNode;
   icon: React.ReactNode;
   trend?: string;
-  color?: 'brand' | 'blue' | 'amber' | 'emerald' | 'rose' | 'slate';
+  color?: 'brand' | 'blue' | 'amber' | 'emerald' | 'rose' | 'slate' | 'gold';
 }
 
 export const StatCard: React.FC<StatCardProps> = ({
@@ -19,6 +19,7 @@ export const StatCard: React.FC<StatCardProps> = ({
 }) => {
   const colorStyles = {
     brand: 'bg-[#edf5ef] text-[#1f6337] border-[#cde0d3] dark:bg-emerald-950/50 dark:text-[#ecc26a] dark:border-emerald-800/60 shadow-xs shadow-emerald-900/10',
+    gold: 'bg-[#fcf5dc] text-[#8c6118] border-[#f1d483] dark:bg-amber-950/40 dark:text-[#ecc26a] dark:border-amber-800/60 shadow-xs shadow-amber-600/10',
     blue: 'bg-sky-50 text-sky-800 border-sky-200/80 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60',
     amber: 'bg-[#fcf5dc] text-[#8c6118] border-[#f1d483] dark:bg-amber-950/40 dark:text-[#ecc26a] dark:border-amber-800/60',
     emerald: 'bg-emerald-50 text-emerald-800 border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',

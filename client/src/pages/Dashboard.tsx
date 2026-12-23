@@ -399,7 +399,7 @@ export const Dashboard: React.FC = () => {
                   </span>
                 }
                 icon={<Users className="w-5 h-5" />}
-                color="slate"
+                color="gold"
               />
             </>
           )}

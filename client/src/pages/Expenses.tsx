@@ -662,9 +662,9 @@ export const Expenses: React.FC = () => {
                               <button
                                 onClick={() => approveMutation.mutate(e._id)}
                                 disabled={approveMutation.isPending}
-                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold transition cursor-pointer"
                               >
-                                Approve
+                                {approveMutation.isPending ? 'Approving...' : 'Approve'}
                               </button>
                             )}
 
@@ -681,12 +681,14 @@ export const Expenses: React.FC = () => {
 
                             {rowCaps.canDelete && (
                               <button
+                                type="button"
+                                disabled={deleteExpenseMutation.isPending}
                                 onClick={() => handleDeleteExpense(e)}
-                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded text-[11px] border border-rose-300 transition cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 font-bold rounded text-[11px] border border-rose-300 transition cursor-pointer"
                                 title="Delete Expense"
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                                <span>Delete</span>
+                                <span>{deleteExpenseMutation.isPending ? 'Deleting...' : 'Delete'}</span>
                               </button>
                             )}
                           </div>
@@ -1058,7 +1060,7 @@ export const Expenses: React.FC = () => {
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60 rounded-lg font-bold text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove</span>
+                      <span>{deleteCategoryMutation.isPending ? 'Removing...' : 'Remove'}</span>
                     </button>
                   </div>
                 );

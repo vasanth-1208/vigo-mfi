@@ -52,6 +52,21 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
       ];
     }
 
+    const staffUsersAll = await withTenant('PP', () =>
+      User.find({ role: 'COLLECTION_STAFF' }).select('_id name branchId').lean()
+    ).catch(() => []);
+    const staffById = new Map<string, any>(
+      (staffUsersAll as any[]).map((u: any) => [String(u._id), u])
+    );
+    const staffByBranchAndName = new Map<string, any>();
+    const staffByNameGlobal = new Map<string, any>();
+    for (const u of staffUsersAll as any[]) {
+      const nameKey = String(u.name || '').trim().toLowerCase();
+      if (!nameKey) continue;
+      if (u.branchId) staffByBranchAndName.set(`${String(u.branchId)}::${nameKey}`, u);
+      if (!staffByNameGlobal.has(nameKey)) staffByNameGlobal.set(nameKey, u);
+    }
+
     const perBranchGroups = await mapAcrossUserBranches(req, branchId, 'groups', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
@@ -108,9 +123,9 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
 
       const allGroups = await Group.find(query)
         .populate('branchId', 'name code')
-        .populate('staffId', 'name')
         .populate('headCustomerId', 'name phone')
-        .sort({ groupCode: 1 });
+        .sort({ groupCode: 1 })
+        .lean();
 
       const allGroupIds = allGroups.map(g => g._id);
       const OPEN_GROUP_LOAN_STATUSES = new Set(['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT']);
@@ -175,6 +190,16 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
 
       const mapped = allGroups.map(g => {
         const gObj: any = attachBranchRef(g, branch);
+        const rawStaffId = gObj.staffId?._id ? String(gObj.staffId._id) : (gObj.staffId ? String(gObj.staffId) : '');
+        const branchKey = String((branch as any)?._id || g.branchId?._id || g.branchId || '');
+        const nameKey = String(gObj.staffName || '').trim().toLowerCase();
+        const matchedStaff =
+          (rawStaffId ? staffById.get(rawStaffId) : undefined) ||
+          (nameKey ? (staffByBranchAndName.get(`${branchKey}::${nameKey}`) || staffByNameGlobal.get(nameKey)) : undefined);
+        if (matchedStaff) {
+          gObj.staffId = { _id: matchedStaff._id, name: matchedStaff.name };
+          if (!gObj.staffName) gObj.staffName = matchedStaff.name;
+        }
         const gIdStr = String(g._id);
         const stats = loanStatsByGroupId.get(gIdStr) || { total: 0, live: 0, overdue: 0, closed: 0 };
 
@@ -243,7 +268,6 @@ router.get('/:id', requirePagePermission('groups', 'VIEW'), async (req: Request,
   try {
     const found = await findTenantForId<any>(() =>
       Group.findById(req.params.id)
-        .populate('staffId', 'name')
         .populate('headCustomerId')
     );
 
@@ -256,8 +280,12 @@ router.get('/:id', requirePagePermission('groups', 'VIEW'), async (req: Request,
     const rawBranchId = (group.branchId as any)?._id || group.branchId;
     if (!assertBranchActionPermission(req, res, 'groups', 'VIEW', rawBranchId)) return;
 
-    const [branchObj, tenantData] = await Promise.all([
+    const rawGroupStaffId = group.staffId?._id ? String(group.staffId._id) : (group.staffId ? String(group.staffId) : '');
+    const [branchObj, resolvedStaffObj, tenantData] = await Promise.all([
       rawBranchId ? withTenant('PP', () => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null) : Promise.resolve(null),
+      rawGroupStaffId
+        ? withTenant('PP', () => User.findById(rawGroupStaffId).select('_id name').lean()).catch(() => null)
+        : (group.staffName ? resolveStaffByNameInBranch(rawBranchId, group.staffName).catch(() => null) : Promise.resolve(null)),
       withTenant(found.tenant, async () => {
         const lList = await Loan.find({ groupId: group._id })
           .populate('customerId')
@@ -371,6 +399,10 @@ router.get('/:id', requirePagePermission('groups', 'VIEW'), async (req: Request,
 
     const groupResponse: any = group.toObject ? group.toObject() : { ...group };
     if (branchObj) groupResponse.branchId = branchObj;
+    if (resolvedStaffObj) {
+      groupResponse.staffId = { _id: (resolvedStaffObj as any)._id, name: (resolvedStaffObj as any).name };
+      if (!groupResponse.staffName) groupResponse.staffName = (resolvedStaffObj as any).name;
+    }
     groupResponse.computedStatus = effectiveStatus === 'CLOSED' ? 'CLOSED' : (overdueLoanCount > 0 ? 'OVERDUE' : 'LIVE');
     groupResponse.overdueLoanCount = overdueLoanCount;
     groupResponse.liveLoanCount = liveLoanCount;
@@ -470,7 +502,7 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       status: 'LIVE'
     });
 
-    invalidateDashboardCache(group.branchId);
+    invalidateDashboardCache(group.branchId, undefined, { slices: ['portfolio', 'todayRoute'] });
     res.status(201).json({ success: true, group });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -503,7 +535,7 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
       if (staffId !== undefined) group.staffId = staffId || null;
       if (staffName !== undefined) {
         group.staffName = staffName;
-        if (staffId === undefined && String(staffName).trim()) {
+        if (!group.staffId && String(staffName).trim()) {
           const matchedStaff = await resolveStaffByNameInBranch(group.branchId, staffName);
           if (matchedStaff) {
             group.staffId = matchedStaff._id;
@@ -565,7 +597,7 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
         }
       }
 
-      invalidateDashboardCache(group.branchId);
+      invalidateDashboardCache(group.branchId, undefined, { slices: ['portfolio', 'todayRoute'] });
       return { group };
     });
 
@@ -598,7 +630,7 @@ router.delete('/:id', requirePagePermission('groups', 'DELETE'), async (req: Req
       }
       await Customer.updateMany({ activeGroupId: group._id }, { $set: { activeGroupId: null } });
       await Group.findByIdAndDelete(group._id);
-      invalidateDashboardCache(group.branchId);
+      invalidateDashboardCache(group.branchId, undefined, { slices: ['portfolio', 'todayRoute'] });
       return { blocked: false };
     });
 

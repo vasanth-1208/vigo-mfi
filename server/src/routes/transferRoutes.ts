@@ -138,7 +138,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
     await withTenant(srcId, () =>
       CashTransaction.deleteMany({ relatedEntityType: 'BRANCH_TRANSFER', relatedEntityId: { $in: senderEntityIds } })
     );
-    await invalidateLedgerCache(srcId, srcDate);
+    await invalidateLedgerCache(srcId, srcDate, ['transfers', 'cashbook']);
   }
 
   if (receiverWasCredited && dstId) {
@@ -149,7 +149,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
     await withTenant(dstId, () =>
       CashTransaction.deleteMany({ relatedEntityType: 'BRANCH_TRANSFER', relatedEntityId: { $in: recvEntityIds } })
     );
-    await invalidateLedgerCache(dstId, dstDate);
+    await invalidateLedgerCache(dstId, dstDate, ['transfers', 'cashbook']);
   }
 }
 
@@ -345,8 +345,8 @@ router.post('/', requirePagePermission('transfers', 'EDIT'), async (req: Request
       }
       throw initErr;
     }
-    await invalidateLedgerCache(sourceBranchId, sendDate);
-    invalidateDashboardCache();
+    await invalidateLedgerCache(sourceBranchId, sendDate, ['transfers', 'cashbook']);
+    invalidateDashboardCache(destinationBranchId, sendDate, { slices: ['transfers'] });
 
     await createNotification({
       recipientRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'],
@@ -446,8 +446,8 @@ router.post('/:id/receive', requirePagePermission('transfers', 'EDIT'), async (r
       });
     }
 
-    await invalidateLedgerCache(incomingEntry.doc.destinationBranchId, acceptDate);
-    invalidateDashboardCache();
+    await invalidateLedgerCache(incomingEntry.doc.destinationBranchId, acceptDate, ['transfers', 'cashbook']);
+    invalidateDashboardCache(incomingEntry.doc.sourceBranchId, acceptDate, { slices: ['transfers'] });
 
     await createNotification({
       recipientRoles: ['MAIN_ADMIN', 'BRANCH_ADMIN', 'BRANCH_MANAGER'],
@@ -623,7 +623,7 @@ router.put('/:id', requirePagePermission('transfers', 'EDIT'), async (req: Reque
         transactionDate: newSendDate,
         transferNumber: outgoingEntry.doc.transferNumber
       });
-      await invalidateLedgerCache(newSourceId, newSendDate);
+      await invalidateLedgerCache(newSourceId, newSendDate, ['transfers', 'cashbook']);
     }
 
     // 3. Re-apply Receiver CREDIT only if status is COMPLETED
@@ -641,10 +641,10 @@ router.put('/:id', requirePagePermission('transfers', 'EDIT'), async (req: Reque
         transactionDate: newRecvDate,
         transferNumber: creditTarget.doc.transferNumber
       });
-      await invalidateLedgerCache(newDestId, newRecvDate);
+      await invalidateLedgerCache(newDestId, newRecvDate, ['transfers', 'cashbook']);
     }
 
-    invalidateDashboardCache();
+    invalidateDashboardCache(undefined, undefined, { slices: ['transfers', 'cashbook'] });
 
     const targetRefreshId = branchesChanged && outgoingEntry ? outgoingEntry.doc._id : transfer._id;
     const refreshed = await withTenant(pair.primary.tenant, () =>
@@ -685,7 +685,10 @@ router.delete('/:id', requirePagePermission('transfers', 'DELETE'), async (req: 
       await withTenant(pair.counterpart.tenant, () => BranchTransfer.findByIdAndDelete(pair.counterpart!.doc._id));
     }
 
-    invalidateDashboardCache();
+    invalidateDashboardCache(transfer.sourceBranchId, transfer.sentDate, { slices: ['transfers', 'cashbook'] });
+    if (transfer.destinationBranchId && String(transfer.destinationBranchId) !== String(transfer.sourceBranchId)) {
+      invalidateDashboardCache(transfer.destinationBranchId, transfer.sentDate, { slices: ['transfers', 'cashbook'] });
+    }
 
     await archiveDeletedRecord({
       tenant: pair.primary.tenant,

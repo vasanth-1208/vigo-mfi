@@ -999,9 +999,9 @@ const setCachedDailyClosing = (key: string, value: number) => {
   dailyClosingCache.set(key, { value, expiresAt: Date.now() + DAILY_CLOSING_CACHE_TTL_MS });
 };
 
-const ledgerInvalidationListeners = new Set<(branchId?: any, cutoffKey?: string) => void>();
+const ledgerInvalidationListeners = new Set<(branchId?: any, cutoffKey?: string, slices?: any[]) => void>();
 
-export const onLedgerCacheInvalidate = (listener: (branchId?: any, cutoffKey?: string) => void) => {
+export const onLedgerCacheInvalidate = (listener: (branchId?: any, cutoffKey?: string, slices?: any[]) => void) => {
   ledgerInvalidationListeners.add(listener);
 };
 
@@ -1018,7 +1018,11 @@ const resolveMinCutoffDateKey = (fromDate?: Date | string | null): string | unde
 const ledgerVersionByBranch = new Map<string, number>();
 let globalLedgerVersion = 0;
 
-export const invalidateLedgerCache = async (branchId?: any, fromDate?: Date | string | null): Promise<void> => {
+export const invalidateLedgerCache = async (
+  branchId?: any,
+  fromDate?: Date | string | null,
+  slices?: any[]
+): Promise<void> => {
   const cutoffKey = resolveMinCutoffDateKey(fromDate);
   let pendingDelete: Promise<any> = Promise.resolve();
 
@@ -1061,7 +1065,7 @@ export const invalidateLedgerCache = async (branchId?: any, fromDate?: Date | st
 
   for (const listener of ledgerInvalidationListeners) {
     try {
-      listener(branchId, cutoffKey);
+      listener(branchId, cutoffKey, slices);
     } catch {
       // ignore listener errors
     }
@@ -1567,6 +1571,9 @@ const getScopedDailyLedgerAndTransfers = async (targetBranchId: string | undefin
 // Daily double-entry cashbook ledger view (Opening balance, Inflows, Outflows, Closing balance)
 router.get('/daily-ledger', requirePagePermission('cashbook', 'VIEW'), async (req: Request, res: Response) => {
   try {
+    if (req.headers['x-force-refresh'] === '1') {
+      dailyClosingCache.clear();
+    }
     const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'cashbook');
     const dateStr = req.query.date as string;
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
@@ -1642,7 +1649,7 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
           .lean(),
         branch._id ? computeStaffAndDayBreakdown(branch._id, startOfDay, endOfDay) : Promise.resolve(null),
         branch._id
-          ? withTenant('PL', () =>
+          ? withTenant('PP', () =>
               Branch.findById(branch._id)
                 .select('bankBalance currentAccounts caUpdatedAt manualCaUpdatedAt')
                 .lean()
@@ -2583,6 +2590,9 @@ async function computeStaffCollectedTotalsForDate(
 // Denominations endpoints (Accessible via either 'cashbook' or 'collections')
 router.get('/denominations', async (req: Request, res: Response) => {
   try {
+    if (req.headers['x-force-refresh'] === '1') {
+      dailyClosingCache.clear();
+    }
     const targetBranchId = resolveScopedBranchId(req, req.query.branchId);
     const branchKey = targetBranchId || getRequestTargetBranchId(req) || req.user?.branchId || 'ALL';
     if (req.user?.role !== 'MAIN_ADMIN') {
@@ -3282,7 +3292,7 @@ router.post('/denominations', async (req: Request, res: Response) => {
       );
     });
 
-    await invalidateLedgerCache(branchId, startOfDay);
+    await invalidateLedgerCache(branchId, startOfDay, ['cashbook']);
 
     res.json({ success: true, denomination: updated });
   } catch (error: any) {
@@ -3464,7 +3474,7 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       return doc;
     });
 
-    await invalidateLedgerCache(branchId, earliestInvalidateDate);
+    await invalidateLedgerCache(branchId, earliestInvalidateDate, ['cashbook']);
 
     let finalDenom: any = updated;
     if (updated && (Number((updated as any).totalCounted || 0) > 0 || (updated as any).vaultClosedAt || (updated as any).notes)) {
@@ -3984,7 +3994,7 @@ router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Req
       createdById: req.user?.id
     });
 
-    await invalidateLedgerCache(branchId, tx.transactionDate);
+    await invalidateLedgerCache(branchId, tx.transactionDate, ['cashbook']);
 
     res.status(201).json({ success: true, transaction: tx });
   } catch (error: any) {

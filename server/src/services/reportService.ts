@@ -25,7 +25,7 @@ import {
   isActivePortfolioStatus,
   isOverdueLoanStatus
 } from '../utils/loanStatus';
-import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { formatShortCustomerId, formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const DISBURSED_LOAN_STATUSES = [...CANONICAL_DISBURSED_STATUSES];
 const NON_DIGITAL_PAYMENT_METHODS = new Set(['CASH', 'DISCOUNT', 'SETTLEMENT', 'WAIVED']);
@@ -4878,6 +4878,7 @@ export class ReportService {
               l.loanNumber,
               formatShortLoanNumber(l.loanNumber || ''),
               l.customerId?.customerId,
+              formatShortCustomerId(l.customerId?.customerId || ''),
               l.customerId?.name,
               l.customerId?.phone,
               l.groupId?.name
@@ -4898,7 +4899,7 @@ export class ReportService {
       return {
         'S.No': idx + 1,
         'Loan Account': formatShortLoanNumber(l.loanNumber),
-        'Customer ID': l.customerId?.customerId || '',
+        'Customer ID': formatShortCustomerId(l.customerId?.customerId) || '',
         'Customer': l.customerId?.name || '',
         'Phone': l.customerId?.phone || '-',
         'Area': l.customerId?.area || '',

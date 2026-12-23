@@ -34,7 +34,7 @@ import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
-import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesCustomerIdSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 
@@ -1191,7 +1191,6 @@ export const Cashbook: React.FC = () => {
                 statusOptions={[
                   { value: 'ALL', label: 'All Statuses / Modes' },
                   { value: 'CASH', label: 'Mode: CASH' },
-                  { value: 'UPI', label: 'Mode: UPI / DIGITAL' },
                   { value: 'BANK', label: 'Mode: BANK' },
                   { value: 'DIRECT_CA', label: 'Mode: Direct Office CA' },
                   { value: 'ACTIVE', label: 'Loan: ACTIVE' },
@@ -1242,7 +1241,6 @@ export const Cashbook: React.FC = () => {
                 const rNo = (p.receiptNumber || '').toLowerCase();
                 const bName = (p.customerId?.name || '').toLowerCase();
                 const bPhone = (p.customerId?.phone || '').toLowerCase();
-                const bCid = (p.customerId?.customerId || '').toLowerCase();
                 const gName = (p.groupId?.name || '').toLowerCase();
                 const gCode = String(p.groupId?.groupCode || '').toLowerCase();
                 const staff = (p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || '').toLowerCase();
@@ -1253,7 +1251,7 @@ export const Cashbook: React.FC = () => {
                   rNo.includes(q) ||
                   bName.includes(q) ||
                   bPhone.includes(q) ||
-                  bCid.includes(q) ||
+                  matchesCustomerIdSearch(p.customerId?.customerId, q) ||
                   gName.includes(q) ||
                   gCode.includes(q) ||
                   staff.includes(q) ||
@@ -1469,11 +1467,10 @@ export const Cashbook: React.FC = () => {
                 if (!q) return true;
                 const bName = (d.customerId?.name || '').toLowerCase();
                 const bPhone = (d.customerId?.phone || '').toLowerCase();
-                const bCid = (d.customerId?.customerId || '').toLowerCase();
                 const gName = (d.groupId?.name || '').toLowerCase();
                 const gCode = String(d.groupId?.groupCode || '').toLowerCase();
                 const amtStr = String(d.principal ?? '');
-                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || bCid.includes(q) || gName.includes(q) || gCode.includes(q) || amtStr.includes(q);
+                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || matchesCustomerIdSearch(d.customerId?.customerId, q) || gName.includes(q) || gCode.includes(q) || amtStr.includes(q);
               });
               const disbSort = ledgerSorts.disbursements || null;
               const sortedDisbursements = sortRowsByKey(disbursements, disbSort, {
@@ -2534,7 +2531,7 @@ export const Cashbook: React.FC = () => {
                                 }
                                 className="flex-1 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
                               >
-                                Approve S{sessNum}
+                                {reviewDenomMutation.isPending ? 'Approving...' : `Approve S${sessNum}`}
                               </button>
                               <button
                                 type="button"
@@ -2551,7 +2548,7 @@ export const Cashbook: React.FC = () => {
                                 }
                                 className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
                               >
-                                Reject
+                                {reviewDenomMutation.isPending ? 'Rejecting...' : 'Reject'}
                               </button>
                             </div>
                           )}
@@ -2701,21 +2698,37 @@ export const Cashbook: React.FC = () => {
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[380px] overflow-y-auto rounded-xl border border-[#cde0d3] dark:border-[#244733]">
+                    {(() => {
+                      const regSort = ledgerSorts.collectedMoneyReg || null;
+                      const onSortReg = (k: string, d?: SortDirection) => toggleLedgerSort('collectedMoneyReg', k, d);
+                      const sortedRegPays = regSort
+                        ? sortRowsByKey(filteredPays, regSort, {
+                            recordedAt: (p: any) => (p.recordedAt ? new Date(p.recordedAt).getTime() : 0),
+                            receiptNumber: (p: any) => p.receiptNumber || '',
+                            customerName: (p: any) => p.customerName || '',
+                            groupName: (p: any) => p.groupName || '',
+                            staffName: (p: any) => p.staffName || '',
+                            paymentMethod: (p: any) => `${p.paymentMethod || ''} ${p.directToOfficeCa ? 'Office CA' : ''}`,
+                            denomStatus: (p: any) => `${p.sessionTag || ''} ${p.afterVaultClose ? '1' : '0'}`,
+                            amount: (p: any) => Number(p.amount || 0)
+                          })
+                        : filteredPays;
+                      return (
                     <table className="w-full text-left text-xs border-collapse">
                       <thead className="sticky top-0 bg-emerald-50/90 dark:bg-[#0d2219] text-stone-800 dark:text-stone-200 uppercase text-[10px] font-black tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
                         <tr>
-                          <th className="py-2.5 px-3">Time</th>
-                          <th className="py-2.5 px-3">Receipt #</th>
-                          <th className="py-2.5 px-3">Customer</th>
-                          <th className="py-2.5 px-3">Group</th>
-                          <th className="py-2.5 px-3">Collector</th>
-                          <th className="py-2.5 px-3">Mode</th>
-                          <th className="py-2.5 px-3">Denomination Status</th>
-                          <th className="py-2.5 px-3 text-right">Amount (₹)</th>
+                          <SortableTh label="Time" sortKey="recordedAt" sortState={regSort} onSort={onSortReg} defaultDir="desc" className="!py-2.5 !px-3" />
+                          <SortableTh label="Receipt #" sortKey="receiptNumber" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Customer" sortKey="customerName" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Group" sortKey="groupName" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Collector" sortKey="staffName" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Mode" sortKey="paymentMethod" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Denomination Status" sortKey="denomStatus" sortState={regSort} onSort={onSortReg} className="!py-2.5 !px-3" />
+                          <SortableTh label="Amount (₹)" sortKey="amount" sortState={regSort} onSort={onSortReg} align="right" defaultDir="desc" className="!py-2.5 !px-3" />
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#e4efe8] dark:divide-[#1f3b2c] bg-white dark:bg-[#15281e]">
-                        {filteredPays.map((p: any) => (
+                        {sortedRegPays.map((p: any) => (
                           <tr key={p.id} className={p.isAfterAnyClose ? 'bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50/80 transition' : 'hover:bg-[#f5faf6] dark:hover:bg-[#1a3326] transition'}>
                             <td className="py-2 px-3 font-mono text-stone-600 dark:text-stone-300 whitespace-nowrap">
                               {p.recordedAt ? new Date(p.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'}
@@ -2795,6 +2808,8 @@ export const Cashbook: React.FC = () => {
                         ))}
                       </tbody>
                     </table>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

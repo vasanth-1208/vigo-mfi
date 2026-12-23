@@ -33,7 +33,7 @@ import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { ShowFilterBar } from '../components/ShowFilterBar';
-import { formatShortLoanNumber } from '../utils/loanNumber';
+import { formatShortCustomerId, formatShortLoanNumber } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
@@ -796,7 +796,7 @@ export const ReloanEligible: React.FC = () => {
                             {cust.name || '-'}
                           </button>
                           <div className="text-[10px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
-                            <span>{cust.customerId || '-'}</span>
+                            <span title={cust.customerId}>{formatShortCustomerId(cust.customerId) || '-'}</span>
                             {cust.area && <span className="text-slate-400">&bull; {cust.area}</span>}
                           </div>
                         </td>
@@ -1047,8 +1047,8 @@ export const ReloanEligible: React.FC = () => {
             <form onSubmit={handleConfirmToggle} className="p-5 space-y-4">
               <div className="p-3 rounded-xl bg-[#edf5ef] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] text-xs">
                 <div className="font-bold text-slate-900 dark:text-amber-100">{targetRow.customer?.name}</div>
-                <div className="text-slate-600 dark:text-stone-400 font-mono text-[11px] mt-0.5">
-                  {targetRow.customer?.customerId} &bull; {targetRow.group?.name || 'No Group'}
+                <div className="text-slate-600 dark:text-stone-400 font-mono text-[11px] mt-0.5" title={targetRow.customer?.customerId}>
+                  {formatShortCustomerId(targetRow.customer?.customerId)} &bull; {targetRow.group?.name || 'No Group'}
                 </div>
               </div>
 

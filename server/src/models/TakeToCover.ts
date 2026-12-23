@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import { createTenantModel } from '../config/tenantContext';
 
 export interface ITakeToCover extends Document {
   branchId: mongoose.Types.ObjectId;
@@ -46,4 +47,7 @@ const TakeToCoverSchema: Schema = new Schema(
 
 TakeToCoverSchema.index({ branchId: 1, dateKey: -1, createdAt: -1 });
 
-export const TakeToCover = mongoose.model<ITakeToCover>('TakeToCover', TakeToCoverSchema);
+export const TakeToCover = createTenantModel(
+  'TakeToCover',
+  mongoose.models.TakeToCover || mongoose.model<ITakeToCover>('TakeToCover', TakeToCoverSchema)
+);

@@ -38,11 +38,29 @@ import { getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
-import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import {
+  formatShortCustomerId,
+  formatShortLoanNumber,
+  matchesCustomerIdSearch,
+  matchesLoanNumberSearch,
+  validateShortOrCanonicalCustomerId,
+  validateShortOrCanonicalLoanNumber
+} from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { numInputValue, parseNumInput } from '../utils/numberInput';
+import {
+  sanitizePhoneInput,
+  validateOptionalPhone10,
+  sanitizeAadhaarInput,
+  sanitizeSmartCardInput,
+  sanitizePanInput,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
+import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 
 type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
 
@@ -160,14 +178,24 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
           <textarea
             ref={inputRef as any}
             value={currentVal}
-            onChange={(e) => setCurrentVal(e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (type === 'number') {
+                const cleaned = raw.replace(/^0+(?=\d)/, '');
+                if (cleaned !== raw) e.target.value = cleaned;
+                setCurrentVal(cleaned);
+              } else {
+                setCurrentVal(raw);
+              }
+            }}
+            placeholder={type === 'number' ? '0' : placeholder}
             onBlur={handleCommit}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleCommit();
               } else if (e.key === 'Escape') {
-                setCurrentVal(String(value ?? ''));
+                setCurrentVal(type === 'number' && (value === 0 || value === '0') ? '' : String(value ?? ''));
                 setIsEditing(false);
               }
             }}
@@ -180,7 +208,17 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
             ref={inputRef as any}
             type={type}
             value={currentVal}
-            onChange={(e) => setCurrentVal(e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (type === 'number') {
+                const cleaned = raw.replace(/^0+(?=\d)/, '');
+                if (cleaned !== raw) e.target.value = cleaned;
+                setCurrentVal(cleaned);
+              } else {
+                setCurrentVal(raw);
+              }
+            }}
+            placeholder={type === 'number' ? '0' : placeholder}
             onBlur={handleCommit}
             onKeyDown={handleKeyDown}
             disabled={isSaving}
@@ -196,7 +234,7 @@ const InlineTextCell: React.FC<InlineTextCellProps> = ({
     <div
       onClick={(e) => {
         e.stopPropagation();
-        setCurrentVal(String(value ?? ''));
+        setCurrentVal(type === 'number' && (value === 0 || value === '0') ? '' : String(value ?? ''));
         setIsEditing(true);
       }}
       title={title}
@@ -510,6 +548,11 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
       queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['loan'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['collections'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
@@ -533,6 +576,14 @@ export const MasterData: React.FC = () => {
     queryFn: () => api.getUsers({ role: 'COLLECTION_STAFF', branchId: selectedBranchId }),
     staleTime: 5 * 60 * 1000
   });
+  const staffUsers = (staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE');
+
+  const { data: presetsData } = useQuery({
+    queryKey: ['loanPresets'],
+    queryFn: () => api.getLoanPresets(),
+    staleTime: 10 * 60 * 1000
+  });
+  const loanPresets: any[] = presetsData?.presets || [];
 
   const [masterSorts, setMasterSorts] = useState<Record<string, SortState | null>>({});
   const toggleMasterSort = (tableKey: string, colKey: string, defaultDir: SortDirection = 'asc') => {
@@ -646,7 +697,7 @@ export const MasterData: React.FC = () => {
     if (linkedLoansCount > 0) {
       const ok = await uiConfirm({
         title: 'Cascade Delete Customer & Loans',
-        subtitle: `${customer.name}${customer.customerId ? ` (${customer.customerId})` : ''}`,
+        subtitle: `${customer.name}${customer.customerId ? ` (${formatShortCustomerId(customer.customerId)})` : ''}`,
         message: `Are you sure you want to permanently delete "${customer.name}" and all ${linkedLoansCount} linked loan(s)?`,
         details: `Customer has ${linkedLoansCount} linked loan(s) (${activeLoansCount} active/overdue). This permanently deletes the customer, linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverses affected branch vault balances.`,
         tone: 'danger',
@@ -659,8 +710,8 @@ export const MasterData: React.FC = () => {
 
     const ok = await uiConfirm({
       title: 'Delete Customer',
-      subtitle: `${customer.name}${customer.customerId ? ` (${customer.customerId})` : ''}`,
-      message: `Are you sure you want to permanently delete customer "${customer.name}" (${customer.customerId || ''})?`,
+      subtitle: `${customer.name}${customer.customerId ? ` (${formatShortCustomerId(customer.customerId)})` : ''}`,
+      message: `Are you sure you want to permanently delete customer "${customer.name}" (${customer.customerId ? formatShortCustomerId(customer.customerId) : ''})?`,
       tone: 'danger',
       confirmLabel: 'Yes, Delete Customer'
     });
@@ -691,6 +742,11 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
       queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['loan'] });
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
+      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
+      queryClient.invalidateQueries({ queryKey: ['collections'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
@@ -1177,7 +1233,7 @@ export const MasterData: React.FC = () => {
       if (instSearch.trim()) {
         const s = instSearch.trim().toLowerCase();
         const matchCust = (l.customerName || l.customerId?.name || '').toLowerCase().includes(s);
-        const matchCustId = (l.customerId?.customerId || '').toLowerCase().includes(s);
+        const matchCustId = matchesCustomerIdSearch(l.customerId?.customerId, s);
         const matchNum = matchesLoanNumberSearch(l.loanNumber, s);
         const matchGrp = (l.groupId?.name || l.groupName || '').toLowerCase().includes(s);
         const matchGrpCode = String(l.groupId?.groupCode || l.groupNo || '').toLowerCase().includes(s);
@@ -1193,6 +1249,7 @@ export const MasterData: React.FC = () => {
   const handleOpenEditCust = (c: any) => {
     setEditingCustomer(c);
     setCustForm({
+      customerId: formatShortCustomerId(c.customerId || ''),
       name: c.name || '',
       phone: c.phone || '',
       guardianRelation: c.guardianRelation || '',
@@ -1214,7 +1271,8 @@ export const MasterData: React.FC = () => {
   const handleOpenEditLoan = (l: any) => {
     setEditingLoan(l);
     setLoanForm({
-      loanNumber: l.loanNumber || '',
+      loanNumber: formatShortLoanNumber(l.loanNumber || ''),
+      productType: l.productType || '',
       principal: l.principal || 0,
       interestAmount: l.interestAmount || 0,
       docCharges: l.docCharges || 0,
@@ -1226,7 +1284,8 @@ export const MasterData: React.FC = () => {
       cycle: l.cycle || 1,
       status: l.status || 'ACTIVE',
       collectionDay: l.collectionDay || 'MONDAY',
-      assignedStaffName: l.assignedStaffName || '',
+      repaymentFrequency: l.repaymentFrequency || 'WEEKLY',
+      assignedStaffName: l.assignedStaffName || l.assignedStaffId?.name || '',
       notes: l.notes || ''
     });
   };
@@ -1733,7 +1792,7 @@ export const MasterData: React.FC = () => {
                                     title="Permanently delete group"
                                   >
                                     <Trash2 className="w-3 h-3" />
-                                    <span>Delete</span>
+                                    <span>{deleteMasterGroupMutation.isPending ? 'Deleting...' : 'Delete'}</span>
                                   </button>
                                 )}
                               </div>
@@ -2387,7 +2446,7 @@ export const MasterData: React.FC = () => {
                       status: (c: any) => c.status || 'ACTIVE'
                     }).map((c: any) => (
                       <tr key={c._id} className="hover:bg-[#f2f8f4] transition">
-                        <td className="px-4 py-3 font-mono font-bold text-stone-900">{c.customerId}</td>
+                        <td className="px-4 py-3 font-mono font-bold text-stone-900" title={c.customerId}>{formatShortCustomerId(c.customerId)}</td>
                         <td className="px-4 py-3 font-bold text-stone-900">
                           <InlineTextCell
                             value={c.name}
@@ -2523,10 +2582,11 @@ export const MasterData: React.FC = () => {
                                 type="button"
                                 onClick={() => handleDeleteMasterCustomer(c)}
                                 disabled={deleteMasterCustomerMutation.isPending}
-                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50"
+                                className="inline-flex items-center gap-1 p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50 text-[11px] font-bold"
                                 title="Permanently delete customer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
+                                {deleteMasterCustomerMutation.isPending && <span>Deleting...</span>}
                               </button>
                             )}
                           </div>
@@ -2693,36 +2753,10 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 font-mono font-bold text-stone-900">
-                          <InlineTextCell
-                            value={l.principal}
-                            type="number"
-                            prefix="₹"
-                            className="font-mono font-bold text-stone-900"
-                            onSave={async (val) => {
-                              await updateLoanMutation.mutateAsync({
-                                id: l._id,
-                                data: { principal: parseFloat(val) || 0 }
-                              });
-                            }}
-                          />
+                          ₹{Number(l.principal || 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-4 py-3 font-mono text-stone-700">
-                          <InlineTextCell
-                            value={l.totalPayable}
-                            type="number"
-                            prefix="₹"
-                            className="font-mono text-stone-700"
-                            onSave={async (val) => {
-                              const tp = parseFloat(val) || 0;
-                              await updateLoanMutation.mutateAsync({
-                                id: l._id,
-                                data: {
-                                  totalPayable: tp,
-                                  outstandingTotal: Math.max(0, tp - (l.totalPaid || 0))
-                                }
-                              });
-                            }}
-                          />
+                          ₹{Number(l.totalPayable || 0).toLocaleString('en-IN')}
                         </td>
                         <td className="px-4 py-3 font-mono font-bold text-emerald-700">₹{l.totalPaid?.toLocaleString('en-IN')}</td>
                         <td className="px-4 py-3 font-mono font-black text-rose-800">₹{l.outstandingTotal?.toLocaleString('en-IN')}</td>
@@ -2788,10 +2822,11 @@ export const MasterData: React.FC = () => {
                                 type="button"
                                 onClick={() => handleDeleteMasterLoan(l)}
                                 disabled={deleteMasterLoanMutation.isPending}
-                                className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50"
+                                className="inline-flex items-center gap-1 p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50 text-[11px] font-bold"
                                 title="Permanently delete loan"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
+                                {deleteMasterLoanMutation.isPending && <span>Deleting...</span>}
                               </button>
                             )}
                           </div>
@@ -2870,9 +2905,7 @@ export const MasterData: React.FC = () => {
               >
                 <option value="ALL">All Payment Modes</option>
                 <option value="CASH">CASH Receipts</option>
-                <option value="UPI">UPI Digital</option>
                 <option value="BANK_TRANSFER">Bank Transfer</option>
-                <option value="CHEQUE">Cheque</option>
               </select>
 
               <select
@@ -2999,7 +3032,7 @@ export const MasterData: React.FC = () => {
                           <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Customer'}</div>
                           <div className="text-[10px] text-stone-500 font-mono whitespace-normal break-words mt-0.5">
                             {p.customerId?.phone || p.customerPhone || '-'}
-                            {p.customerId?.customerId ? ` • ${p.customerId.customerId}` : ''}
+                            {p.customerId?.customerId ? ` • ${formatShortCustomerId(p.customerId.customerId)}` : ''}
                           </div>
                         </td>
                         <td className="px-4 py-3 min-w-[140px]">
@@ -3019,9 +3052,7 @@ export const MasterData: React.FC = () => {
                             value={p.paymentMethod || 'CASH'}
                             options={[
                               { label: 'CASH', value: 'CASH' },
-                              { label: 'UPI', value: 'UPI' },
-                              { label: 'BANK_TRANSFER', value: 'BANK_TRANSFER' },
-                              { label: 'CHEQUE', value: 'CHEQUE' }
+                              { label: 'BANK_TRANSFER', value: 'BANK_TRANSFER' }
                             ]}
                             badgeClassName={(val) => {
                               if (val === 'CASH') return 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300';
@@ -3121,9 +3152,10 @@ export const MasterData: React.FC = () => {
                               }}
                               disabled={deleteMasterPaymentMutation.isPending}
                               title="Delete receipt and revert installment"
-                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                              className="inline-flex items-center gap-1 p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50 text-[11px] font-bold"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                              {deleteMasterPaymentMutation.isPending && <span>Deleting...</span>}
                             </button>
                           )}
                         </td>
@@ -3451,9 +3483,10 @@ export const MasterData: React.FC = () => {
                               }}
                               disabled={deleteMasterTxMutation.isPending}
                               title="Delete voucher from cashbook ledger"
-                              className="p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer"
+                              className="inline-flex items-center gap-1 p-1.5 rounded-lg text-stone-400 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition cursor-pointer disabled:opacity-50 text-[11px] font-bold"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                              {deleteMasterTxMutation.isPending && <span>Deleting...</span>}
                             </button>
                           )}
                         </td>
@@ -3523,6 +3556,11 @@ export const MasterData: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const cidCheck = validateShortOrCanonicalCustomerId(custForm.customerId);
+                if (!cidCheck.ok) {
+                  uiAlert(cidCheck.message);
+                  return;
+                }
                 const phErr = validateOptionalPhone10(custForm.phone, 'Primary Mobile Phone', editingCustomer?.phone || '');
                 if (phErr) {
                   uiAlert(phErr);
@@ -3533,10 +3571,38 @@ export const MasterData: React.FC = () => {
                   uiAlert(nomErr);
                   return;
                 }
+                const aadharErr = validateAadhaar12(custForm.aadharNumber, { untouchedLegacyValue: editingCustomer?.aadharNumber || '' });
+                if (aadharErr) {
+                  uiAlert(aadharErr);
+                  return;
+                }
+                const scErr = validateSmartCard12(custForm.smartCardNumber, { untouchedLegacyValue: editingCustomer?.smartCardNumber || '' });
+                if (scErr) {
+                  uiAlert(scErr);
+                  return;
+                }
+                const panErr = validatePan10(custForm.panNumber, { untouchedLegacyValue: editingCustomer?.panNumber || '' });
+                if (panErr) {
+                  uiAlert(panErr);
+                  return;
+                }
                 updateCustMutation.mutate({ id: editingCustomer._id, data: custForm });
               }}
               className="space-y-3.5"
             >
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">
+                  Customer ID / Number * <span className="text-[10px] font-medium text-amber-800">(Auto-updates linked Loan numbers)</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={custForm.customerId || ''}
+                  onChange={(e) => setCustForm({ ...custForm, customerId: e.target.value.toUpperCase() })}
+                  placeholder="e.g. CUST-0045"
+                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-amber-600"
+                />
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Full Name *</label>
@@ -3648,42 +3714,56 @@ export const MasterData: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#dcebe0]">
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Smart Card #</label>
-                  <input
-                    type="text"
-                    value={custForm.smartCardNumber || ''}
-                    onChange={(e) => setCustForm({ ...custForm, smartCardNumber: e.target.value })}
-                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
-                  />
+              <div className="pt-2 border-t border-[#dcebe0] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#164b29] text-[11px] uppercase tracking-wider">
+                    KYC Credentials (Smart Card, Aadhaar, Voter ID, PAN)
+                  </span>
+                  <AadhaarUidaiLinkButton aadhaar={custForm.aadharNumber} phone={custForm.phone || editingCustomer?.phone} />
                 </div>
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Aadhaar #</label>
-                  <input
-                    type="text"
-                    value={custForm.aadharNumber || ''}
-                    onChange={(e) => setCustForm({ ...custForm, aadharNumber: e.target.value })}
-                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">Voter ID #</label>
-                  <input
-                    type="text"
-                    value={custForm.voterIdNumber || ''}
-                    onChange={(e) => setCustForm({ ...custForm, voterIdNumber: e.target.value })}
-                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-700 mb-1 text-[10px]">PAN #</label>
-                  <input
-                    type="text"
-                    value={custForm.panNumber || ''}
-                    onChange={(e) => setCustForm({ ...custForm, panNumber: e.target.value })}
-                    className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
-                  />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="block font-bold text-stone-700 mb-1 text-[10px]">Smart Card # (12)</label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      placeholder="12-char Smart Card"
+                      value={custForm.smartCardNumber || ''}
+                      onChange={(e) => setCustForm({ ...custForm, smartCardNumber: sanitizeSmartCardInput(e.target.value) })}
+                      className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px] uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-700 mb-1 text-[10px]">Aadhaar # (12)</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="12-digit Aadhaar"
+                      value={custForm.aadharNumber || ''}
+                      onChange={(e) => setCustForm({ ...custForm, aadharNumber: sanitizeAadhaarInput(e.target.value) })}
+                      className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-700 mb-1 text-[10px]">Voter ID #</label>
+                    <input
+                      type="text"
+                      value={custForm.voterIdNumber || ''}
+                      onChange={(e) => setCustForm({ ...custForm, voterIdNumber: e.target.value.toUpperCase() })}
+                      className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px] uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-700 mb-1 text-[10px]">PAN # (10)</label>
+                    <input
+                      type="text"
+                      maxLength={10}
+                      placeholder="10-char PAN"
+                      value={custForm.panNumber || ''}
+                      onChange={(e) => setCustForm({ ...custForm, panNumber: sanitizePanInput(e.target.value) })}
+                      className="w-full px-2 py-1.5 bg-white border border-[#cde0d3] rounded-lg font-mono text-[11px] uppercase"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -3720,8 +3800,8 @@ export const MasterData: React.FC = () => {
                   <Edit3 className="w-5 h-5 text-amber-700" />
                   <span title={editingLoan.loanNumber}>Edit Loan: {formatShortLoanNumber(editingLoan.loanNumber)}</span>
                 </h3>
-                <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Update contractual terms, principal, interest, paid sums, status, and route scheduling.
+              <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Update route schedule, staff assignment, tier plan (if unpaid), and account status.
                 </p>
               </div>
               <button onClick={() => setEditingLoan(null)} className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer">
@@ -3732,130 +3812,220 @@ export const MasterData: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const lnCheck = validateShortOrCanonicalLoanNumber(loanForm.loanNumber);
+                if (!lnCheck.ok) {
+                  uiAlert(lnCheck.message);
+                  return;
+                }
                 updateLoanMutation.mutate({ id: editingLoan._id, data: loanForm });
               }}
-              className="space-y-3.5"
+              className="space-y-4"
             >
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Loan Account *</label>
-                  <input
-                    type="text"
-                    required
-                    value={loanForm.loanNumber || ''}
-                    onChange={(e) => setLoanForm({ ...loanForm, loanNumber: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Loan Status *</label>
-                  <select
-                    value={loanForm.status || 'ACTIVE'}
-                    onChange={(e) => setLoanForm({ ...loanForm, status: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
-                  >
-                    <option value="ACTIVE">ACTIVE</option>
-                    <option value="LIVE_OD">PENDING</option>
-                    <option value="CLOSED_OD">OVERDUE</option>
-                    <option value="BAD_DEBT">BAD_DEBT</option>
-                    <option value="CLOSED">CLOSED</option>
-                    <option value="SETTLED">SETTLED</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Route Day *</label>
-                  <select
-                    value={loanForm.collectionDay || 'MONDAY'}
-                    onChange={(e) => setLoanForm({ ...loanForm, collectionDay: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
-                  >
-                    <option value="MONDAY">MONDAY</option>
-                    <option value="TUESDAY">TUESDAY</option>
-                    <option value="WEDNESDAY">WEDNESDAY</option>
-                    <option value="THURSDAY">THURSDAY</option>
-                    <option value="FRIDAY">FRIDAY</option>
-                    <option value="SATURDAY">SATURDAY</option>
-                    <option value="MONTHLY">MONTHLY</option>
-                  </select>
+              <div className="space-y-3">
+                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1">
+                  1. Loan Identification &amp; Routing
+                </h4>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Account *</label>
+                    <input
+                      type="text"
+                      required
+                      value={loanForm.loanNumber || ''}
+                      placeholder="e.g. LN-26-C0042"
+                      onChange={(e) => setLoanForm({ ...loanForm, loanNumber: e.target.value.toUpperCase() })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold uppercase text-stone-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Status *</label>
+                    <select
+                      value={loanForm.status || 'ACTIVE'}
+                      onChange={(e) => setLoanForm({ ...loanForm, status: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    >
+                      <option value="ACTIVE">ACTIVE</option>
+                      <option value="LIVE_OD">PENDING</option>
+                      <option value="CLOSED_OD">OVERDUE</option>
+                      <option value="BAD_DEBT">BAD_DEBT</option>
+                      <option value="CLOSED">CLOSED</option>
+                      <option value="SETTLED">SETTLED</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Route Day *</label>
+                    <select
+                      value={loanForm.collectionDay || 'MONDAY'}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setLoanForm({
+                          ...loanForm,
+                          collectionDay: val,
+                          repaymentFrequency: val === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    >
+                      <option value="MONDAY">MONDAY</option>
+                      <option value="TUESDAY">TUESDAY</option>
+                      <option value="WEDNESDAY">WEDNESDAY</option>
+                      <option value="THURSDAY">THURSDAY</option>
+                      <option value="FRIDAY">FRIDAY</option>
+                      <option value="SATURDAY">SATURDAY</option>
+                      <option value="MONTHLY">MONTHLY</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Frequency</label>
+                    <select
+                      value={loanForm.repaymentFrequency || 'WEEKLY'}
+                      onChange={(e) => setLoanForm({ ...loanForm, repaymentFrequency: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    >
+                      <option value="WEEKLY">WEEKLY</option>
+                      <option value="MONTHLY">MONTHLY</option>
+                      <option value="DAILY">DAILY</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
+                    <select
+                      value={loanForm.assignedStaffName || ''}
+                      onChange={(e) => setLoanForm({ ...loanForm, assignedStaffName: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    >
+                      <option value="">-- Unassigned --</option>
+                      {loanForm.assignedStaffName && !staffUsers.some((u: any) => u.name === loanForm.assignedStaffName) && (
+                        <option value={loanForm.assignedStaffName}>{loanForm.assignedStaffName}</option>
+                      )}
+                      {staffUsers.map((u: any) => (
+                        <option key={u._id} value={u.name}>{u.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={numInputValue(loanForm.cycle)}
+                      placeholder="1"
+                      onChange={(e) => setLoanForm({ ...loanForm, cycle: parseNumInput(e, 'int', 1) })}
+                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block font-bold text-stone-800 dark:text-stone-100 mb-1">Loan Product Tier</label>
+                    <select
+                      value={loanForm.productType || ''}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const tier = loanPresets.find((p: any) => p.code === code);
+                        if (!tier) return;
+                        const tp = Number(tier.principal || 0) + Number(tier.interestAmount || 0) + Number(tier.savingsAmount || 0);
+                        setLoanForm({
+                          ...loanForm,
+                          productType: tier.code,
+                          principal: Number(tier.principal || 0),
+                          interestAmount: Number(tier.interestAmount || 0),
+                          docCharges: Number(tier.docCharges || 0),
+                          savingsAmount: Number(tier.savingsAmount || 0),
+                          tenureWeeks: Number(tier.tenureWeeks || 0),
+                          repaymentFrequency: tier.frequency || loanForm.repaymentFrequency || 'WEEKLY',
+                          totalPayable: tp,
+                          outstandingTotal: Math.max(0, tp - Number(loanForm.totalPaid || 0))
+                        });
+                      }}
+                      className="w-full px-3 py-2 bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-bold text-stone-900 dark:text-stone-100"
+                    >
+                      {(!loanForm.productType || !loanPresets.some((p: any) => p.code === loanForm.productType)) && (
+                        <option value={loanForm.productType || ''}>
+                          {loanForm.productType && loanForm.productType !== 'CUSTOM'
+                            ? loanForm.productType
+                            : `Current Plan (₹${Number(loanForm.principal || 0).toLocaleString('en-IN')})`}
+                        </option>
+                      )}
+                      {loanPresets.map((p: any) => (
+                        <option key={p._id || p.code} value={p.code}>
+                          ₹{Number(p.principal || 0).toLocaleString('en-IN')} • {p.tenureWeeks}{p.frequency === 'MONTHLY' ? 'M' : 'W'} ({p.name})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-stone-800 dark:text-stone-100 mb-1">Tenure ({isMonthlyLoan(loanForm) ? 'Months' : 'Weeks'})</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={`${loanForm.tenureWeeks || 0} ${isMonthlyLoan(loanForm) ? 'Months' : 'Weeks'}`}
+                      className="w-full px-3 py-2 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl font-mono font-bold text-stone-700 dark:text-stone-200 cursor-not-allowed"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Principal (₹) *</label>
-                  <input
-                    type="number"
-                    required
-                    value={loanForm.principal || 0}
-                    onChange={(e) => {
-                      const p = parseFloat(e.target.value) || 0;
-                      setLoanForm({ ...loanForm, principal: p });
-                    }}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
-                  />
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dcebe0] dark:border-[#244733] pb-1">
+                  <h4 className="font-bold text-[#164b29] dark:text-[#ecc26a] uppercase tracking-wider text-[11px]">
+                    2. Tier Financial Terms &amp; Ledger Totals (Read-Only)
+                  </h4>
+                  <span className="text-[10px] font-bold text-stone-500 dark:text-emerald-200/80">
+                    {(loanForm.totalPaid || 0) > 0
+                      ? 'Switching Tier updates schedule & preserves Total Paid'
+                      : 'Select a Loan Product Tier above to change plan'}
+                  </span>
                 </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Interest (₹) *</label>
-                  <input
-                    type="number"
-                    value={loanForm.interestAmount || 0}
-                    onChange={(e) => setLoanForm({ ...loanForm, interestAmount: parseFloat(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
-                  />
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Principal (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(loanForm.principal || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Interest (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(loanForm.interestAmount || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Doc Charges (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(loanForm.docCharges || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                  <div className="p-2.5 bg-stone-100 dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Savings (₹)</span>
+                    <span className="font-mono font-bold text-stone-800 dark:text-stone-100 text-sm">₹{Number(loanForm.savingsAmount || 0).toLocaleString('en-IN')}</span>
+                  </div>
                 </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Total Payable (₹) *</label>
-                  <input
-                    type="number"
-                    value={loanForm.totalPayable || 0}
-                    onChange={(e) => {
-                      const tp = parseFloat(e.target.value) || 0;
-                      setLoanForm({
-                        ...loanForm,
-                        totalPayable: tp,
-                        outstandingTotal: Math.max(0, tp - (loanForm.totalPaid || 0))
-                      });
-                    }}
-                    className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-[#164b29]"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Total Paid (₹)</label>
-                  <input
-                    type="number"
-                    value={loanForm.totalPaid || 0}
-                    onChange={(e) => {
-                      const paid = parseFloat(e.target.value) || 0;
-                      setLoanForm({
-                        ...loanForm,
-                        totalPaid: paid,
-                        outstandingTotal: Math.max(0, (loanForm.totalPayable || 0) - paid)
-                      });
-                    }}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-emerald-700"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-2.5 bg-[#f5faf6] dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl">
+                    <span className="block text-[10px] font-bold text-stone-500 dark:text-emerald-200/80 uppercase">Total Payable (Locked)</span>
+                    <span className="font-mono font-black text-[#164b29] dark:text-[#ecc26a] text-sm">
+                      ₹{(Number(loanForm.principal || 0) + Number(loanForm.interestAmount || 0) + Number(loanForm.savingsAmount || 0)).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl">
+                    <span className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Total Paid (Locked)</span>
+                    <span className="font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm">
+                      ₹{Number(loanForm.totalPaid || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                  <div className="p-2.5 bg-rose-50/70 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl">
+                    <span className="block text-[10px] font-bold text-rose-800 dark:text-rose-300 uppercase">Outstanding Balance (Locked)</span>
+                    <span className="font-mono font-black text-rose-800 dark:text-rose-400 text-sm">
+                      ₹{Number(loanForm.outstandingTotal || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Outstanding Balance (₹) *</label>
-                  <input
-                    type="number"
-                    value={loanForm.outstandingTotal || 0}
-                    onChange={(e) => setLoanForm({ ...loanForm, outstandingTotal: parseFloat(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Loan Cycle (e.g. 1, 2, 3)</label>
-                  <input
-                    type="number"
-                    value={loanForm.cycle || 1}
-                    onChange={(e) => setLoanForm({ ...loanForm, cycle: parseInt(e.target.value) || 1 })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
-                  />
-                </div>
+              <div>
+                <label className="block font-bold text-stone-800 mb-1">Internal Notes / Remarks</label>
+                <input
+                  type="text"
+                  value={loanForm.notes || ''}
+                  onChange={(e) => setLoanForm({ ...loanForm, notes: e.target.value })}
+                  placeholder="Any account notes..."
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
@@ -3935,9 +4105,10 @@ export const MasterData: React.FC = () => {
                   <input
                     type="number"
                     required
-                    value={instForm.expectedAmount || 0}
+                    value={numInputValue(instForm.expectedAmount)}
+                    placeholder="0"
                     onChange={(e) => {
-                      const exp = parseFloat(e.target.value) || 0;
+                      const exp = parseNumInput(e, 'float', 0);
                       setInstForm({
                         ...instForm,
                         expectedAmount: exp,
@@ -3951,9 +4122,10 @@ export const MasterData: React.FC = () => {
                   <label className="block font-bold text-stone-800 mb-1">Paid Amount (₹)</label>
                   <input
                     type="number"
-                    value={instForm.paidAmount || 0}
+                    value={numInputValue(instForm.paidAmount)}
+                    placeholder="0"
                     onChange={(e) => {
-                      const paid = parseFloat(e.target.value) || 0;
+                      const paid = parseNumInput(e, 'float', 0);
                       const exp = instForm.expectedAmount || 0;
                       setInstForm({
                         ...instForm,
@@ -4007,8 +4179,9 @@ export const MasterData: React.FC = () => {
                   <label className="block font-bold text-stone-800 mb-1">Remaining Balance (₹)</label>
                   <input
                     type="number"
-                    value={instForm.balanceAmount || 0}
-                    onChange={(e) => setInstForm({ ...instForm, balanceAmount: parseFloat(e.target.value) || 0 })}
+                    value={numInputValue(instForm.balanceAmount)}
+                    placeholder="0"
+                    onChange={(e) => setInstForm({ ...instForm, balanceAmount: parseNumInput(e, 'float', 0) })}
                     className="w-full px-3 py-2 bg-[#f5faf6] border border-[#cde0d3] rounded-xl font-mono font-black text-rose-800"
                   />
                 </div>
@@ -4091,8 +4264,9 @@ export const MasterData: React.FC = () => {
                   <input
                     type="number"
                     required
-                    value={grpForm.groupCode || 0}
-                    onChange={(e) => setGrpForm({ ...grpForm, groupCode: parseInt(e.target.value) || 0 })}
+                    value={numInputValue(grpForm.groupCode)}
+                    placeholder="0"
+                    onChange={(e) => setGrpForm({ ...grpForm, groupCode: parseNumInput(e, 'int', 0) })}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
                   />
                 </div>
@@ -4255,7 +4429,7 @@ export const MasterData: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-rose-50 border border-rose-300 rounded-xl">
                       <div className="min-w-0">
                         <p className="font-black text-rose-950 truncate">
-                          {selectedSource.name} <span className="font-mono font-bold text-rose-700">({selectedSource.customerId})</span>
+                          {selectedSource.name} <span className="font-mono font-bold text-rose-700" title={selectedSource.customerId}>({formatShortCustomerId(selectedSource.customerId)})</span>
                         </p>
                         <p className="text-[11px] text-rose-800 truncate">
                           {selectedSource.phone || 'No phone'} • {selectedSource.area || 'No Area'}
@@ -4312,7 +4486,7 @@ export const MasterData: React.FC = () => {
                               >
                                 <div className="min-w-0">
                                   <span className="font-bold text-stone-900 block truncate">
-                                    {c.name} <span className="font-mono text-amber-800">({c.customerId})</span>
+                                    {c.name} <span className="font-mono text-amber-800" title={c.customerId}>({formatShortCustomerId(c.customerId)})</span>
                                   </span>
                                   <span className="text-[10px] text-stone-500 block truncate">
                                     {c.phone || 'no phone'} • {c.area || 'No Area'}
@@ -4335,7 +4509,7 @@ export const MasterData: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border border-emerald-300 rounded-xl">
                       <div className="min-w-0">
                         <p className="font-black text-emerald-950 truncate">
-                          {selectedTarget.name} <span className="font-mono font-bold text-emerald-700">({selectedTarget.customerId})</span>
+                          {selectedTarget.name} <span className="font-mono font-bold text-emerald-700" title={selectedTarget.customerId}>({formatShortCustomerId(selectedTarget.customerId)})</span>
                         </p>
                         <p className="text-[11px] text-emerald-800 truncate">
                           {selectedTarget.phone || 'No phone'} • {selectedTarget.area || 'No Area'}
@@ -4392,7 +4566,7 @@ export const MasterData: React.FC = () => {
                               >
                                 <div className="min-w-0">
                                   <span className="font-bold text-stone-900 block truncate">
-                                    {c.name} <span className="font-mono text-emerald-800">({c.customerId})</span>
+                                    {c.name} <span className="font-mono text-emerald-800" title={c.customerId}>({formatShortCustomerId(c.customerId)})</span>
                                   </span>
                                   <span className="text-[10px] text-stone-500 block truncate">
                                     {c.phone || 'no phone'} • {c.area || 'No Area'}

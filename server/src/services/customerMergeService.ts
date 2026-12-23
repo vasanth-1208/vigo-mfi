@@ -169,7 +169,7 @@ export async function executeCustomerMerge(
       }
     });
 
-    await invalidateDashboardCache(target.branchId);
+    await invalidateDashboardCache(target.branchId, undefined, { slices: ['portfolio'] });
 
     if (permPageKey === 'master-data') {
       await recordDbAuditLog({

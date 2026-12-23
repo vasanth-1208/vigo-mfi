@@ -40,8 +40,19 @@ import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import {
+  sanitizePhoneInput,
+  validateOptionalPhone10,
+  sanitizeAadhaarInput,
+  sanitizeSmartCardInput,
+  sanitizePanInput,
+  validateAadhaar12,
+  validateSmartCard12,
+  validatePan10
+} from '../utils/phoneValidation';
+import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 import { uiAlert } from '../utils/uiConfirm';
+import { formatShortCustomerId, validateShortOrCanonicalCustomerId } from '../utils/loanNumber';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
   <GlassTableSkeleton rows={6} columns={7} density="compact" hasActionColumn={true} />
@@ -104,6 +115,7 @@ export const Customers: React.FC = () => {
   // Edit Customer Modal State (Manager & Admin)
   const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
   const [editFormData, setEditFormData] = useState({
+    customerId: '',
     name: '',
     phone: '',
     guardianRelation: '',
@@ -245,6 +257,7 @@ export const Customers: React.FC = () => {
   const handleOpenEdit = (c: any) => {
     setEditingCustomer(c);
     setEditFormData({
+      customerId: formatShortCustomerId(c.customerId || ''),
       name: c.name || '',
       phone: c.phone || '',
       guardianRelation: c.guardianRelation || '',
@@ -268,6 +281,11 @@ export const Customers: React.FC = () => {
 
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const cidCheck = validateShortOrCanonicalCustomerId(editFormData.customerId);
+    if (!cidCheck.ok) {
+      setEditFormError(cidCheck.message);
+      return;
+    }
     if (!editFormData.name) {
       setEditFormError('Customer name is required');
       return;
@@ -280,6 +298,21 @@ export const Customers: React.FC = () => {
     const nomErr = validateOptionalPhone10(editFormData.nomineePhone, 'Nominee Phone', editingCustomer?.nomineePhone || '');
     if (nomErr) {
       setEditFormError(nomErr);
+      return;
+    }
+    const aadharErr = validateAadhaar12(editFormData.aadharNumber, { untouchedLegacyValue: editingCustomer?.aadharNumber || '' });
+    if (aadharErr) {
+      setEditFormError(aadharErr);
+      return;
+    }
+    const scErr = validateSmartCard12(editFormData.smartCardNumber, { untouchedLegacyValue: editingCustomer?.smartCardNumber || '' });
+    if (scErr) {
+      setEditFormError(scErr);
+      return;
+    }
+    const panErr = validatePan10(editFormData.panNumber, { untouchedLegacyValue: editingCustomer?.panNumber || '' });
+    if (panErr) {
+      setEditFormError(panErr);
       return;
     }
     const parsedEditLoc = editFormData.locationText.trim()
@@ -317,6 +350,21 @@ export const Customers: React.FC = () => {
     const nomErr = validateOptionalPhone10(formData.nomineePhone, 'Nominee Contact');
     if (nomErr) {
       setFormError(nomErr);
+      return;
+    }
+    const aadharErr = validateAadhaar12(formData.aadharNumber);
+    if (aadharErr) {
+      setFormError(aadharErr);
+      return;
+    }
+    const scErr = validateSmartCard12(formData.smartCardNumber);
+    if (scErr) {
+      setFormError(scErr);
+      return;
+    }
+    const panErr = validatePan10(formData.panNumber);
+    if (panErr) {
+      setFormError(panErr);
       return;
     }
     const parsedNewLoc = formData.locationText.trim()
@@ -520,7 +568,7 @@ export const Customers: React.FC = () => {
               title="Export Customer Directory to Excel (Edit Permission Required)"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>{isExporting ? 'Exporting...' : 'Export Excel'}</span>
+              <span>{isExporting ? 'Exporting...' : 'Export Customers (.xlsx)'}</span>
             </button>
           )}
           {canEdit && !isConsolidated && (
@@ -741,7 +789,7 @@ export const Customers: React.FC = () => {
               ) : renderedCustomers.length > 0 ? (
                 renderedCustomers.map((c: any) => (
                   <tr key={c._id} className="hover:bg-[#f2f8f4] transition">
-                    <td className="pl-3 pr-2 py-2.5 font-mono font-bold text-stone-800 whitespace-normal break-all">{c.customerId}</td>
+                    <td className="pl-3 pr-2 py-2.5 font-mono font-bold text-stone-800 whitespace-normal break-all" title={c.customerId}>{formatShortCustomerId(c.customerId)}</td>
                     <td className="px-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{c.name}</span>
@@ -1101,32 +1149,38 @@ export const Customers: React.FC = () => {
 
               {/* KYC Identification Inputs */}
               <div className="space-y-2 pt-1 border-t border-[#cde0d3]">
-                <span className="font-bold text-stone-700 text-[11px] block">Government KYC Credentials</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-stone-700 text-[11px]">Government KYC Credentials</span>
+                  <AadhaarUidaiLinkButton aadhaar={formData.aadharNumber} phone={formData.phone} />
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">Aadhaar Card #</label>
+                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">Aadhaar Card # (12 Digits)</label>
                     <input
                       type="text"
-                      maxLength={14}
+                      inputMode="numeric"
                       value={formData.aadharNumber}
                       onChange={(e) => {
-                        setFormData({ ...formData, aadharNumber: e.target.value });
-                        checkDuplicateForNew('aadharNumber', e.target.value);
+                        const clean = sanitizeAadhaarInput(e.target.value);
+                        setFormData({ ...formData, aadharNumber: clean });
+                        checkDuplicateForNew('aadharNumber', clean);
                       }}
                       placeholder="12-digit Aadhaar"
                       className="w-full px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">Smart Card (Ration) #</label>
+                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">Smart Card # (12 Chars)</label>
                     <input
                       type="text"
+                      maxLength={12}
                       value={formData.smartCardNumber}
                       onChange={(e) => {
-                        setFormData({ ...formData, smartCardNumber: e.target.value.toUpperCase() });
-                        checkDuplicateForNew('smartCardNumber', e.target.value);
+                        const clean = sanitizeSmartCardInput(e.target.value);
+                        setFormData({ ...formData, smartCardNumber: clean });
+                        checkDuplicateForNew('smartCardNumber', clean);
                       }}
-                      placeholder="e.g. 33/G/0294821"
+                      placeholder="12-char Smart Card"
                       className="w-full px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600 uppercase"
                     />
                   </div>
@@ -1143,15 +1197,15 @@ export const Customers: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">PAN Card #</label>
+                    <label className="block font-bold text-stone-800 text-[10px] mb-0.5">PAN Card # (10 Chars)</label>
                     <input
                       type="text"
                       maxLength={10}
                       value={formData.panNumber}
                       onChange={(e) => {
-                        setFormData({ ...formData, panNumber: e.target.value.toUpperCase() });
+                        setFormData({ ...formData, panNumber: sanitizePanInput(e.target.value) });
                       }}
-                      placeholder="e.g. ABCDE1234F"
+                      placeholder="10-char PAN (e.g. ABCDE1234F)"
                       className="w-full px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600 uppercase"
                     />
                   </div>
@@ -1167,7 +1221,7 @@ export const Customers: React.FC = () => {
                       ⚠️ Duplicate Number! Already exists in system.
                     </p>
                     <p className="text-[11px] text-rose-700 mt-0.5">
-                      Matched {duplicateWarning.field} (<strong>{duplicateWarning.value}</strong>) belonging to: <strong>{duplicateWarning.customer.name}</strong> ({duplicateWarning.customer.customerId} • Area: {duplicateWarning.customer.area || 'N/A'})
+                      Matched {duplicateWarning.field} (<strong>{duplicateWarning.value}</strong>) belonging to: <strong>{duplicateWarning.customer.name}</strong> ({duplicateWarning.customer.customerId ? formatShortCustomerId(duplicateWarning.customer.customerId) : ''} • Area: {duplicateWarning.customer.area || 'N/A'})
                     </p>
                   </div>
                 </div>
@@ -1267,6 +1321,19 @@ export const Customers: React.FC = () => {
                   1. Customer Basic Information
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-stone-800 mb-1">
+                      Customer ID / Number * <span className="text-[10px] font-medium text-amber-800">(Auto-updates linked Loan numbers)</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editFormData.customerId}
+                      onChange={(e) => setEditFormData({ ...editFormData, customerId: e.target.value.toUpperCase() })}
+                      placeholder="e.g. CUST-0045"
+                      className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-amber-600"
+                    />
+                  </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Customer Full Name *</label>
                     <input
@@ -1402,35 +1469,41 @@ export const Customers: React.FC = () => {
 
               {/* Section 3: KYC & Identity Documents */}
               <div className="space-y-3">
-                <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] border-b border-[#dcebe0] pb-1 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
-                  <span>3. KYC & Government Identification Credentials</span>
-                </h4>
+                <div className="flex items-center justify-between gap-2 border-b border-[#dcebe0] pb-1">
+                  <h4 className="font-bold text-[#164b29] uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
+                    <span>3. KYC & Government Identification Credentials</span>
+                  </h4>
+                  <AadhaarUidaiLinkButton aadhaar={editFormData.aadharNumber} phone={editFormData.phone || editingCustomer?.phone} />
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Smart Card (Ration Card) #</label>
+                    <label className="block font-bold text-stone-800 mb-1">Smart Card (Ration Card) # (12 Chars)</label>
                     <input
                       type="text"
+                      maxLength={12}
                       value={editFormData.smartCardNumber}
                       onChange={(e) => {
-                        setEditFormData({ ...editFormData, smartCardNumber: e.target.value.toUpperCase() });
-                        checkDuplicateForEdit('smartCardNumber', e.target.value);
+                        const clean = sanitizeSmartCardInput(e.target.value);
+                        setEditFormData({ ...editFormData, smartCardNumber: clean });
+                        checkDuplicateForEdit('smartCardNumber', clean);
                       }}
-                      placeholder="e.g. 33/G/0294821"
+                      placeholder="12-character Smart Card"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono uppercase text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">Aadhaar Card #</label>
+                    <label className="block font-bold text-stone-800 mb-1">Aadhaar Card # (12 Digits)</label>
                     <input
                       type="text"
-                      maxLength={14}
+                      inputMode="numeric"
                       value={editFormData.aadharNumber}
                       onChange={(e) => {
-                        setEditFormData({ ...editFormData, aadharNumber: e.target.value });
-                        checkDuplicateForEdit('aadharNumber', e.target.value);
+                        const clean = sanitizeAadhaarInput(e.target.value);
+                        setEditFormData({ ...editFormData, aadharNumber: clean });
+                        checkDuplicateForEdit('aadharNumber', clean);
                       }}
-                      placeholder="e.g. 9845 2841 0294"
+                      placeholder="12-digit Aadhaar"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -1447,15 +1520,15 @@ export const Customers: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-stone-800 mb-1">PAN Card #</label>
+                    <label className="block font-bold text-stone-800 mb-1">PAN Card # (10 Chars)</label>
                     <input
                       type="text"
                       maxLength={10}
                       value={editFormData.panNumber}
                       onChange={(e) => {
-                        setEditFormData({ ...editFormData, panNumber: e.target.value.toUpperCase() });
+                        setEditFormData({ ...editFormData, panNumber: sanitizePanInput(e.target.value) });
                       }}
-                      placeholder="e.g. ABCDE1234F"
+                      placeholder="10-char PAN (e.g. ABCDE1234F)"
                       className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono uppercase text-stone-900 focus:outline-none focus:border-emerald-600"
                     />
                   </div>
@@ -1470,7 +1543,7 @@ export const Customers: React.FC = () => {
                         ⚠️ Duplicate KYC Detected! Number already registered.
                       </p>
                       <p className="text-[11px] text-rose-700 mt-0.5">
-                        Matched {editDuplicateWarning.field} (<strong>{editDuplicateWarning.value}</strong>) belonging to: <strong>{editDuplicateWarning.customer.name}</strong> ({editDuplicateWarning.customer.customerId} • Area: {editDuplicateWarning.customer.area || 'N/A'})
+                        Matched {editDuplicateWarning.field} (<strong>{editDuplicateWarning.value}</strong>) belonging to: <strong>{editDuplicateWarning.customer.name}</strong> ({editDuplicateWarning.customer.customerId ? formatShortCustomerId(editDuplicateWarning.customer.customerId) : ''} • Area: {editDuplicateWarning.customer.area || 'N/A'})
                       </p>
                     </div>
                   </div>
@@ -1575,7 +1648,7 @@ export const Customers: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-rose-50 border border-rose-300 rounded-xl">
                       <div className="min-w-0">
                         <p className="font-black text-rose-950 truncate">
-                          {selectedSource.name} <span className="font-mono font-bold text-rose-700">({selectedSource.customerId})</span>
+                          {selectedSource.name} <span className="font-mono font-bold text-rose-700" title={selectedSource.customerId}>({formatShortCustomerId(selectedSource.customerId)})</span>
                         </p>
                         <p className="text-[11px] text-rose-800 truncate">
                           {selectedSource.phone || 'No phone'} • {selectedSource.area || 'No Area'} • {selectedSource.loans?.length || 0} loan(s) • {selectedSource.branchId?.code || selectedSource.branchId?.name || ''}
@@ -1633,7 +1706,7 @@ export const Customers: React.FC = () => {
                               >
                                 <div className="min-w-0">
                                   <span className="font-bold text-stone-900 block truncate">
-                                    {c.name} <span className="font-mono text-amber-800">({c.customerId})</span>
+                                    {c.name} <span className="font-mono text-amber-800" title={c.customerId}>({formatShortCustomerId(c.customerId)})</span>
                                   </span>
                                   <span className="text-[10px] text-stone-500 block truncate">
                                     {c.phone || 'no phone'} • {c.area || 'No Area'} • {c.loans?.length || 0} loan(s)
@@ -1661,7 +1734,7 @@ export const Customers: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border border-emerald-300 rounded-xl">
                       <div className="min-w-0">
                         <p className="font-black text-emerald-950 truncate">
-                          {selectedTarget.name} <span className="font-mono font-bold text-emerald-700">({selectedTarget.customerId})</span>
+                          {selectedTarget.name} <span className="font-mono font-bold text-emerald-700" title={selectedTarget.customerId}>({formatShortCustomerId(selectedTarget.customerId)})</span>
                         </p>
                         <p className="text-[11px] text-emerald-800 truncate">
                           {selectedTarget.phone || 'No phone'} • {selectedTarget.area || 'No Area'} • {selectedTarget.loans?.length || 0} loan(s) • {selectedTarget.branchId?.code || selectedTarget.branchId?.name || ''}
@@ -1719,7 +1792,7 @@ export const Customers: React.FC = () => {
                               >
                                 <div className="min-w-0">
                                   <span className="font-bold text-stone-900 block truncate">
-                                    {c.name} <span className="font-mono text-emerald-800">({c.customerId})</span>
+                                    {c.name} <span className="font-mono text-emerald-800" title={c.customerId}>({formatShortCustomerId(c.customerId)})</span>
                                   </span>
                                   <span className="text-[10px] text-stone-500 block truncate">
                                     {c.phone || 'no phone'} • {c.area || 'No Area'} • {c.loans?.length || 0} loan(s)

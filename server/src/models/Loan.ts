@@ -199,7 +199,7 @@ const LoanSchema: Schema = new Schema(
   { timestamps: true }
 );
 
-LoanSchema.index({ status: 1, branchId: 1 });
+LoanSchema.index({ branchId: 1, savingsReturned: 1, status: 1 });
 LoanSchema.index({ branchId: 1, disbursedDate: 1 });
 LoanSchema.index({ branchId: 1, status: 1, disbursedDate: 1 });
 LoanSchema.index({ customerId: 1, status: 1 });

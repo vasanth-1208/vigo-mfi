@@ -303,7 +303,11 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
           description: created.description || (isCreditInflow ? `Credit recovery for ${created.category}` : `Expense for ${created.category}`),
           createdById: req.user?.id
         });
-        await invalidateLedgerCache(branchId, created.expenseDate);
+        await invalidateLedgerCache(
+          branchId,
+          created.expenseDate,
+          /^INTEREST[\s_]*DISCOUNT/i.test(String(created.category || '')) ? ['cashbook', 'interest'] : ['cashbook']
+        );
       }
 
       return created;
@@ -368,7 +372,11 @@ router.put('/:id/approve', requirePagePermission('expenses', 'EDIT'), async (req
         description: `Approved ${isCreditInflow ? 'recovery credit' : 'expense'}: ${expense.description}`,
         createdById: req.user?.id
       });
-      await invalidateLedgerCache(expense.branchId, expense.expenseDate);
+      await invalidateLedgerCache(
+        expense.branchId,
+        expense.expenseDate,
+        /^INTEREST[\s_]*DISCOUNT/i.test(String(expense.category || '')) ? ['cashbook', 'interest'] : ['cashbook']
+      );
     });
 
     res.json({ success: true, expense, message: 'Expense approved and cashbook updated' });
@@ -522,7 +530,11 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
         const minDate = oldExpenseDate && new Date(oldExpenseDate) < new Date(expense.expenseDate)
           ? oldExpenseDate
           : expense.expenseDate;
-        await invalidateLedgerCache(expense.branchId, minDate);
+        await invalidateLedgerCache(
+          expense.branchId,
+          minDate,
+          /^INTEREST[\s_]*DISCOUNT/i.test(String(expense.category || '')) ? ['cashbook', 'interest'] : ['cashbook']
+        );
       }
     });
 
@@ -583,7 +595,11 @@ router.delete('/:id', requirePagePermission('expenses', 'DELETE'), async (req: R
           }
         }
       );
-      await invalidateLedgerCache(expense.branchId, expense.expenseDate);
+      await invalidateLedgerCache(
+        expense.branchId,
+        expense.expenseDate,
+        /^INTEREST[\s_]*DISCOUNT/i.test(String(expense.category || '')) ? ['cashbook', 'interest'] : ['cashbook']
+      );
     });
     await archiveDeletedRecord({
       tenant: located.tenant,

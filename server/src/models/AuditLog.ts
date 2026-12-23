@@ -62,11 +62,11 @@ export interface IAuditLog extends Document {
 
 const AuditLogSchema = new Schema(
   {
-    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true, index: true },
+    branchId: { type: Schema.Types.ObjectId, ref: 'Branch', required: true },
     branchName: { type: String, default: '' },
     branchCode: { type: String, default: '' },
-    logCategory: { type: String, enum: ['REVERSAL', 'MASTER_DB', 'LEDGER'], default: 'REVERSAL', index: true },
-    actionType: { type: String, required: true, default: 'COLLECTION_DELETED', index: true },
+    logCategory: { type: String, enum: ['REVERSAL', 'MASTER_DB', 'LEDGER'], default: 'REVERSAL' },
+    actionType: { type: String, required: true, default: 'COLLECTION_DELETED' },
     entityType: { type: String, required: true, default: 'PAYMENT' },
     recordId: { type: String, default: '' },
     entityLabel: { type: String, default: '' },

@@ -69,6 +69,8 @@ const CustomerSchema: Schema = new Schema(
 );
 
 CustomerSchema.index({ branchId: 1, name: 1 });
+CustomerSchema.index({ branchId: 1, status: 1 });
+CustomerSchema.index({ branchId: 1, activeGroupId: 1 });
 CustomerSchema.index({ phone: 1 });
 CustomerSchema.index({ area: 1 });
 CustomerSchema.index({ aadharNumber: 1 });

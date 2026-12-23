@@ -8,9 +8,30 @@ import { getCachedActiveBranches, attachBranchRef, findTenantForId, mapAcrossBra
 import { withTenant } from '../config/tenantContext';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { isLastInstallmentCrossed } from '../utils/loanStatus';
-import { buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { buildCustomerIdSearchRegex, buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
+import { onDashboardCacheInvalidate } from './dashboardRoutes';
 
 const router = Router();
+
+const RELOAN_BASE_CACHE_TTL_MS = process.env.NODE_ENV === 'test' ? 0 : 2 * 60 * 1000;
+const reloanBaseCache = new Map<
+  string,
+  {
+    dateKey: string;
+    expiresAt: number;
+    customers: any[];
+    instStatsByLoan: Map<string, any>;
+    loansByCust: Map<string, any[]>;
+  }
+>();
+
+onDashboardCacheInvalidate((branchId) => {
+  if (!branchId) {
+    reloanBaseCache.clear();
+  } else {
+    reloanBaseCache.delete(String((branchId as any)?._id || branchId));
+  }
+});
 
 router.use(authenticate);
 router.use(enforceBranchScope);
@@ -71,81 +92,105 @@ router.get('/', async (req: Request, res: Response) => {
         return [];
       }
 
-      const bQuery: any = branch._id ? { branchId: branch._id } : {};
-      const [customers, allLoans] = await Promise.all([
-        Customer.find(bQuery)
-          .select('customerId name phone area branchId activeGroupId status noReloan noReloanReason noReloanByName noReloanAt')
-          .populate('activeGroupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
-          .lean(),
-        Loan.find(bQuery)
-          .select('customerId groupId loanNumber cycle productType principal interestAmount savingsAmount totalPayable tenureWeeks status outstandingTotal totalPaid disbursedDate lastPaymentDate collectionDay repaymentFrequency assignedStaffId assignedStaffName interestDiscount earlyClosed createdAt')
-          .populate('groupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
-          .sort({ disbursedDate: -1, createdAt: -1 })
-          .lean()
-      ]);
+      const bCacheKey = branch._id ? String(branch._id) : 'ALL';
+      const nowMs = Date.now();
+      const cachedBase = RELOAN_BASE_CACHE_TTL_MS > 0 ? reloanBaseCache.get(bCacheKey) : undefined;
 
-      const loanIds = allLoans.map((l: any) => l._id);
-      const instStatsAgg = loanIds.length > 0
-        ? await Installment.aggregate([
-            { $match: { loanId: { $in: loanIds } } },
-            {
-              $group: {
-                _id: '$loanId',
-                totalInsts: { $sum: 1 },
-                paidInsts: { $sum: { $cond: [{ $eq: ['$status', 'PAID'] }, 1, 0] } },
-                unpaidInsts: {
-                  $sum: {
-                    $cond: [
-                      {
-                        $and: [
-                          { $ne: ['$status', 'PAID'] },
-                          { $ne: ['$status', 'WAIVED'] },
-                          { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] }
-                        ]
-                      },
-                      1,
-                      0
-                    ]
-                  }
-                },
-                overduePastDueCount: {
-                  $sum: {
-                    $cond: [
-                      {
-                        $and: [
-                          { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] },
-                          {
-                            $or: [
-                              { $eq: ['$status', 'OVERDUE'] },
-                              { $eq: ['$status', 'BAD_DEBT'] },
-                              { $lt: ['$dueDate', todayStart] }
-                            ]
-                          }
-                        ]
-                      },
-                      1,
-                      0
-                    ]
-                  }
-                },
-                hasBadDebtInst: { $max: { $cond: [{ $eq: ['$status', 'BAD_DEBT'] }, 1, 0] } },
-                maxDueDate: { $max: '$dueDate' },
-                lastPaidDate: { $max: '$paidDate' }
+      let customers: any[];
+      let instStatsByLoan: Map<string, any>;
+      let loansByCust: Map<string, any[]>;
+
+      if (cachedBase && cachedBase.dateKey === todayKey && cachedBase.expiresAt > nowMs) {
+        customers = cachedBase.customers;
+        instStatsByLoan = cachedBase.instStatsByLoan;
+        loansByCust = cachedBase.loansByCust;
+      } else {
+        const bQuery: any = branch._id ? { branchId: branch._id } : {};
+        const [fetchedCustomers, allLoans] = await Promise.all([
+          Customer.find(bQuery)
+            .select('customerId name phone area branchId activeGroupId status noReloan noReloanReason noReloanByName noReloanAt')
+            .populate('activeGroupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
+            .lean(),
+          Loan.find(bQuery)
+            .select('customerId groupId loanNumber cycle productType principal interestAmount savingsAmount totalPayable tenureWeeks status outstandingTotal totalPaid disbursedDate lastPaymentDate collectionDay repaymentFrequency assignedStaffId assignedStaffName interestDiscount earlyClosed createdAt')
+            .populate('groupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
+            .sort({ disbursedDate: -1, createdAt: -1 })
+            .lean()
+        ]);
+
+        const loanIds = allLoans.map((l: any) => l._id);
+        const instStatsAgg = loanIds.length > 0
+          ? await Installment.aggregate([
+              { $match: { loanId: { $in: loanIds } } },
+              {
+                $group: {
+                  _id: '$loanId',
+                  totalInsts: { $sum: 1 },
+                  paidInsts: { $sum: { $cond: [{ $eq: ['$status', 'PAID'] }, 1, 0] } },
+                  unpaidInsts: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $ne: ['$status', 'PAID'] },
+                            { $ne: ['$status', 'WAIVED'] },
+                            { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] }
+                          ]
+                        },
+                        1,
+                        0
+                      ]
+                    }
+                  },
+                  overduePastDueCount: {
+                    $sum: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $gt: [{ $ifNull: ['$balanceAmount', 0] }, 0] },
+                            {
+                              $or: [
+                                { $eq: ['$status', 'OVERDUE'] },
+                                { $eq: ['$status', 'BAD_DEBT'] },
+                                { $lt: ['$dueDate', todayStart] }
+                              ]
+                            }
+                          ]
+                        },
+                        1,
+                        0
+                      ]
+                    }
+                  },
+                  hasBadDebtInst: { $max: { $cond: [{ $eq: ['$status', 'BAD_DEBT'] }, 1, 0] } },
+                  maxDueDate: { $max: '$dueDate' },
+                  lastPaidDate: { $max: '$paidDate' }
+                }
               }
-            }
-          ])
-        : [];
+            ])
+          : [];
 
-      const instStatsByLoan = new Map<string, any>(
-        instStatsAgg.map((row: any) => [String(row._id), row])
-      );
+        instStatsByLoan = new Map<string, any>(
+          instStatsAgg.map((row: any) => [String(row._id), row])
+        );
 
-      const loansByCust = new Map<string, any[]>();
-      for (const l of allLoans as any[]) {
-        const cid = String(l.customerId?._id || l.customerId || '');
-        if (!cid) continue;
-        if (!loansByCust.has(cid)) loansByCust.set(cid, []);
-        loansByCust.get(cid)!.push(l);
+        loansByCust = new Map<string, any[]>();
+        for (const l of allLoans as any[]) {
+          const cid = String(l.customerId?._id || l.customerId || '');
+          if (!cid) continue;
+          if (!loansByCust.has(cid)) loansByCust.set(cid, []);
+          loansByCust.get(cid)!.push(l);
+        }
+        customers = fetchedCustomers as any[];
+        if (RELOAN_BASE_CACHE_TTL_MS > 0) {
+          reloanBaseCache.set(bCacheKey, {
+            dateKey: todayKey,
+            expiresAt: Date.now() + RELOAN_BASE_CACHE_TTL_MS,
+            customers,
+            instStatsByLoan,
+            loansByCust
+          });
+        }
       }
 
       const items: any[] = [];
@@ -288,10 +333,13 @@ router.get('/', async (req: Request, res: Response) => {
         if (staffFilter !== 'ALL' && assignedStaffId !== staffFilter) continue;
 
         if (searchLower) {
-          const loanSearchRegex = buildLoanNumberSearchRegex(String(search || '').trim());
+          const rawSearchStr = String(search || '').trim();
+          const loanSearchRegex = buildLoanNumberSearchRegex(rawSearchStr);
+          const custIdSearchRegex = buildCustomerIdSearchRegex(rawSearchStr);
           const matchesSearch =
             (cust.name || '').toLowerCase().includes(searchLower) ||
             (cust.customerId || '').toLowerCase().includes(searchLower) ||
+            custIdSearchRegex.test(cust.customerId || '') ||
             (cust.phone || '').toLowerCase().includes(searchLower) ||
             (cust.area || '').toLowerCase().includes(searchLower) ||
             (cust.nomineeName || '').toLowerCase().includes(searchLower) ||
@@ -399,6 +447,7 @@ router.patch('/customers/:customerId/no-reloan', async (req: Request, res: Respo
     customer.noReloanByName = nextFlag ? (req.user?.name || req.user?.username || 'Manager') : '';
     customer.noReloanAt = nextFlag ? new Date() : null;
     await withTenant(located.tenant, () => customer.save());
+    reloanBaseCache.delete(String(customer.branchId || ''));
 
     res.json({
       success: true,
