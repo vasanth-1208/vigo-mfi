@@ -20,6 +20,7 @@ export interface IUser extends Document {
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
   collectionsViewMode?: CollectionsViewMode;
+  tokenVersion?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,7 +45,8 @@ const UserSchema: Schema = new Schema(
       type: String,
       enum: ['MODERN', 'CLASSIC'],
       default: 'MODERN'
-    }
+    },
+    tokenVersion: { type: Number, default: 1 }
   },
   { timestamps: true }
 );

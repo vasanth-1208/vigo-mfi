@@ -245,18 +245,49 @@ const isMasterDataBackfillPayment = (p: any): boolean => {
   return rcp.startsWith('RCP-') && !p?.collectorId;
 };
 
+const ROLLOVER_ENGINE_START_DATE = '2026-12-17';
+
 type RolloverReason = 'AFTER_VAULT_CLOSE' | 'AFTER_S2_CLOSE' | 'UNAPPROVED_HANDOVER';
+
+const hasWorkflowDenomActivity = (denomDoc: any): boolean =>
+  Boolean(denomDoc?.vaultClosedAt) ||
+  Boolean(denomDoc?.isTallied) ||
+  (Array.isArray(denomDoc?.staffDenominations) && denomDoc.staffDenominations.length > 0);
+
+const hasSubmittedStaffDenomEntries = (denomDoc: any): boolean =>
+  Array.isArray(denomDoc?.staffDenominations) &&
+  denomDoc.staffDenominations.some(
+    (sd: any) =>
+      sd?.approvalStatus === 'APPROVED' ||
+      Boolean(sd?.closedAt) ||
+      Boolean(sd?.submittedByName) ||
+      Number(sd?.total || 0) > 0
+  );
+
+const isEmptyUnclosedPastDay = (
+  isPastDay: boolean,
+  denomDoc: any,
+  routePayments: any[]
+): boolean => {
+  if (!isPastDay) return false;
+  if (denomDoc?.vaultClosedAt) return false;
+  const hasS2Approved =
+    Array.isArray(denomDoc?.staffDenominations) &&
+    denomDoc.staffDenominations.some((sd: any) => Number(sd?.sessionNumber || 1) === 2 && sd?.approvalStatus === 'APPROVED');
+  if (hasS2Approved) return false;
+  if (hasSubmittedStaffDenomEntries(denomDoc)) return false;
+  return !routePayments.some((p: any) => !isMasterDataBackfillPayment(p));
+};
 
 const classifyPaymentRolloverOut = (
   payment: any,
   meta: DayCloseMeta,
   resolver: BranchStaffResolver,
   forceSession1Only = false,
-  isPastDay = false
+  allowUnclosedCarryPassThrough = false
 ): RolloverReason | null => {
   if (isMasterDataBackfillPayment(payment)) return null;
-  const canRollCarriedUnapproved = forceSession1Only && isPastDay;
-  if (!meta.hasRolloverTrigger && !canRollCarriedUnapproved) return null;
+  if (!meta.hasRolloverTrigger && !allowUnclosedCarryPassThrough) return null;
   const recordedMs = new Date(payment.createdAt || payment.paymentDate).getTime();
   if (meta.vaultClosedAt && recordedMs > meta.vaultClosedAt.getTime()) {
     return 'AFTER_VAULT_CLOSE';
@@ -273,7 +304,7 @@ const classifyPaymentRolloverOut = (
   if (!forceSession1Only && s2ClosedAt && recordedMs > s2ClosedAt.getTime()) {
     return 'AFTER_S2_CLOSE';
   }
-  if ((meta.vaultClosedAt || canRollCarriedUnapproved) && (isKnownCollectionStaff || isRegularBankTransfer)) {
+  if ((meta.vaultClosedAt || allowUnclosedCarryPassThrough) && (isKnownCollectionStaff || isRegularBankTransfer)) {
     if (!sk) return 'UNAPPROVED_HANDOVER';
     if (forceSession1Only) {
       if (!isStaffKeyInSet(meta.s1ApprovedSet, sk)) return 'UNAPPROVED_HANDOVER';
@@ -301,13 +332,31 @@ async function getRolledInPaymentsForDate(
   const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
   lookbackStart.setUTCDate(lookbackStart.getUTCDate() - maxLookbackDays);
   const lookbackEnd = new Date(`${getPreviousDateKey(dateKey)}T23:59:59.999Z`);
+  const workflowFloorStart = new Date(`${ROLLOVER_ENGINE_START_DATE}T00:00:00.000Z`);
 
-  const priorDenoms = await Denomination.find({
-    branchId,
-    date: { $gte: lookbackStart, $lte: lookbackEnd }
-  })
-    .select('date vaultClosedAt staffDenominations')
-    .lean();
+  const [priorDenoms, earliestWorkflowDoc] = await Promise.all([
+    Denomination.find({
+      branchId,
+      date: { $gte: lookbackStart, $lte: lookbackEnd }
+    })
+      .select('date vaultClosedAt isTallied staffDenominations')
+      .lean(),
+    Denomination.findOne({
+      branchId,
+      date: { $gte: workflowFloorStart, $lte: lookbackEnd },
+      $or: [
+        { vaultClosedAt: { $ne: null } },
+        { isTallied: true },
+        { 'staffDenominations.0': { $exists: true } }
+      ]
+    })
+      .sort({ date: 1 })
+      .select('date')
+      .lean()
+  ]);
+  const earliestWorkflowDateKey = (earliestWorkflowDoc as any)?.date
+    ? new Date((earliestWorkflowDoc as any).date).toISOString().split('T')[0]
+    : null;
 
   const denomByKey = new Map<string, any>();
   for (const d of priorDenoms as any[]) {
@@ -315,33 +364,34 @@ async function getRolledInPaymentsForDate(
     denomByKey.set(new Date(d.date).toISOString().split('T')[0], d);
   }
 
-  const rawChain: Array<{ dateKey: string; doc: any; hasTrigger: boolean }> = [];
+  const rawChain: Array<{ dateKey: string; doc: any; hasTrigger: boolean; hasAutoRoll: boolean }> = [];
   let cursor = getPreviousDateKey(dateKey);
 
   for (let i = 0; i < maxLookbackDays; i++) {
     const dDoc = denomByKey.get(cursor) || null;
     const rawMeta = dDoc ? parseDayCloseMeta(dDoc) : null;
     const hasTrigger = Boolean(rawMeta?.hasRolloverTrigger);
+    const hasAutoRoll = cursor < todayDateKey && Boolean(earliestWorkflowDateKey) && cursor >= earliestWorkflowDateKey!;
     if (hasTrigger) {
-      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: true });
+      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: true, hasAutoRoll });
     } else if (cursor < todayDateKey) {
-      // Past unclosed/holiday/Sunday days preserve any already-carried unapproved handovers forward
-      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: false });
+      // Past unclosed/unapproved days carry unapproved handovers forward automatically after midnight
+      rawChain.unshift({ dateKey: cursor, doc: dDoc, hasTrigger: false, hasAutoRoll });
     } else {
       break;
     }
     cursor = getPreviousDateKey(cursor);
   }
 
-  const firstTriggerIdx = rawChain.findIndex((item) => item.hasTrigger);
+  const firstTriggerIdx = rawChain.findIndex((item) => item.hasTrigger || item.hasAutoRoll);
   if (firstTriggerIdx === -1) return [];
   const chain = rawChain.slice(firstTriggerIdx);
 
-  const triggerSteps = chain.filter((s) => s.hasTrigger);
-  if (triggerSteps.length === 0) return [];
+  const activeSteps = chain.filter((s) => s.hasTrigger || s.hasAutoRoll);
+  if (activeSteps.length === 0) return [];
 
-  const minStart = new Date(`${triggerSteps[0].dateKey}T00:00:00.000Z`);
-  const maxEnd = new Date(`${triggerSteps[triggerSteps.length - 1].dateKey}T23:59:59.999Z`);
+  const minStart = new Date(`${chain[0].dateKey}T00:00:00.000Z`);
+  const maxEnd = new Date(`${chain[chain.length - 1].dateKey}T23:59:59.999Z`);
 
   const [resolver, allSettleTxs, allRawPayments] = await Promise.all([
     preloadedResolver ? Promise.resolve(preloadedResolver) : buildBranchStaffResolver(branchId),
@@ -414,23 +464,24 @@ async function getRolledInPaymentsForDate(
   let carry: any[] = [];
 
   for (const step of chain) {
-    if (carry.length === 0 && !step.hasTrigger) continue;
+    if (carry.length === 0 && !step.hasTrigger && !step.hasAutoRoll) continue;
     const stepMeta = parseDayCloseMeta(step.doc, resolver);
     const stepIsPastDay = step.dateKey < todayDateKey;
+    const stepSettleIds = settleIdsByDay.get(step.dateKey);
+    const stepRawPayments = paymentsByDay.get(step.dateKey) || [];
+    const stepRoutePayments = stepRawPayments.filter((p) => !isSettlementPaymentDoc(p, stepSettleIds));
+    const stepPassThrough = step.hasAutoRoll || isEmptyUnclosedPastDay(stepIsPastDay, step.doc, stepRoutePayments);
 
     const nextCarry: any[] = [];
     for (const cp of carry) {
-      if (classifyPaymentRolloverOut(cp, stepMeta, resolver, true, stepIsPastDay) !== null) {
+      if (classifyPaymentRolloverOut(cp, stepMeta, resolver, true, stepPassThrough) !== null) {
         nextCarry.push(cp);
       }
     }
 
-    if (step.hasTrigger) {
-      const settleIds = settleIdsByDay.get(step.dateKey);
-      const stepRawPayments = paymentsByDay.get(step.dateKey) || [];
-      for (const p of stepRawPayments) {
-        if (isSettlementPaymentDoc(p, settleIds)) continue;
-        const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false, stepIsPastDay);
+    if (step.hasTrigger || step.hasAutoRoll) {
+      for (const p of stepRoutePayments) {
+        const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false, step.hasAutoRoll);
         if (reason) {
           nextCarry.push({
             ...p,
@@ -485,7 +536,7 @@ const computeSingleDayTransactions = async (
   const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
   lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 30);
 
-  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc] = await Promise.all([
+  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc, earliestWorkflowDoc] = await Promise.all([
     summaryOnly
       ? CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
           .select(maxCreatedAt ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
@@ -518,18 +569,32 @@ const computeSingleDayTransactions = async (
           .sort({ createdAt: -1 })
           .lean(),
     Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } })
-      .select('vaultClosedAt staffDenominations')
+      .select('vaultClosedAt isTallied staffDenominations')
       .lean(),
     Denomination.findOne({
       branchId,
       date: { $gte: lookbackStart, $lt: startOfDay },
       $or: [
         { vaultClosedAt: { $ne: null } },
-        { staffDenominations: { $elemMatch: { sessionNumber: 2, approvalStatus: 'APPROVED' } } }
+        { isTallied: true },
+        { 'staffDenominations.0': { $exists: true } }
       ]
     })
       .select('_id')
-      .lean()
+      .lean(),
+    dateKey >= ROLLOVER_ENGINE_START_DATE
+      ? Denomination.findOne({
+          branchId,
+          date: { $gte: new Date(`${ROLLOVER_ENGINE_START_DATE}T00:00:00.000Z`), $lte: endOfDay },
+          $or: [
+            { vaultClosedAt: { $ne: null } },
+            { isTallied: true },
+            { 'staffDenominations.0': { $exists: true } }
+          ]
+        })
+          .select('_id')
+          .lean()
+      : Promise.resolve(null)
   ]);
 
   const txCreatedAtByLoanId = new Map<string, Date>();
@@ -631,15 +696,19 @@ const computeSingleDayTransactions = async (
   const isPastDay = dateKey < todayDateKey;
   const todayRawMeta = parseDayCloseMeta(todayDenomDoc);
   const hasPriorRolloverTrigger = Boolean(hasPriorRolloverTriggerDoc);
+  const autoRollUnapprovedPastDay =
+    isPastDay &&
+    dateKey >= ROLLOVER_ENGINE_START_DATE &&
+    (Boolean(earliestWorkflowDoc) || hasWorkflowDenomActivity(todayDenomDoc));
 
   let settledTodayRoutePayments: any[] = rawRoutePayments;
   let carriedInPayments: any[] = [];
 
-  if (todayRawMeta.hasRolloverTrigger || hasPriorRolloverTrigger) {
+  if (todayRawMeta.hasRolloverTrigger || hasPriorRolloverTrigger || autoRollUnapprovedPastDay) {
     const staffResolver = await buildBranchStaffResolver(branchId);
     const todayMeta = parseDayCloseMeta(todayDenomDoc, staffResolver);
 
-    if (summaryOnly && rawRoutePayments.length > 0 && todayMeta.hasRolloverTrigger) {
+    if (summaryOnly && rawRoutePayments.length > 0 && (todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay)) {
       const loanIdSet = new Set<string>();
       const grpIdSet = new Set<string>();
       for (const p of rawRoutePayments as any[]) {
@@ -658,16 +727,18 @@ const computeSingleDayTransactions = async (
       }
     }
 
-    if (todayMeta.hasRolloverTrigger) {
+    if (todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay) {
       settledTodayRoutePayments = rawRoutePayments.filter(
-        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, isPastDay) === null
+        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, autoRollUnapprovedPastDay) === null
       );
     }
 
-    if (hasPriorRolloverTrigger) {
+    if (hasPriorRolloverTrigger || autoRollUnapprovedPastDay) {
+      const canPassThroughEmptyPastDay = isEmptyUnclosedPastDay(isPastDay, todayDenomDoc, rawRoutePayments);
+      const rollOutCarried = autoRollUnapprovedPastDay || canPassThroughEmptyPastDay;
       const rawCarried = await getRolledInPaymentsForDate(branchId, dateKey, summaryOnly, staffResolver);
-      carriedInPayments = (todayMeta.hasRolloverTrigger || isPastDay)
-        ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true, isPastDay) === null)
+      carriedInPayments = (todayMeta.hasRolloverTrigger || rollOutCarried)
+        ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true, rollOutCarried) === null)
         : rawCarried;
 
       if (!summaryOnly && carriedInPayments.length > 0) {
@@ -1198,7 +1269,8 @@ const computeBranchClosingUpTo = async (branchId: any, upToDateKey: string, bran
       ...denomFilter,
       $or: [
         { vaultClosedAt: { $ne: null } },
-        { staffDenominations: { $elemMatch: { sessionNumber: 2, approvalStatus: 'APPROVED' } } }
+        { isTallied: true },
+        { 'staffDenominations.0': { $exists: true } }
       ]
     }).select('date').lean()
   ]);
@@ -1699,11 +1771,19 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
             pendingStaffCaTotal += sessCa;
           }
           const sessClosedAt = sessInfo?.closedAt || (sNum === 1 ? info.s1ClosedAt : info.s2ClosedAt) || savedEntry?.closedAt || null;
+          const isPastExportDate = dateKey < todayDateKey;
+          const exportStatus = savedEntry?.approvalStatus
+            ? (isPastExportDate && sessExpected > 0 && savedEntry.approvalStatus !== 'APPROVED'
+                ? `UNAPPROVED (${savedEntry.approvalStatus})`
+                : savedEntry.approvalStatus)
+            : (sNum === 2 && !info.s1ClosedAt
+                ? 'WAIT FOR S1'
+                : (isPastExportDate && sessExpected > 0 ? 'UNAPPROVED (NOT SUBMITTED)' : 'NOT SUBMITTED'));
           staffHandovers.push({
             branchName: branch?.name || '',
             staffName: info.staffName,
             sessionNumber: sNum,
-            approvalStatus: savedEntry?.approvalStatus || (sNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING'),
+            approvalStatus: exportStatus,
             expectedTotal: sessExpected,
             grossTotal: Number(sessInfo?.grossTotal ?? sessExpected),
             savingsRefundDeduction: Number(sessInfo?.savingsRefundDeduction || 0),
@@ -1908,6 +1988,7 @@ interface DenomPaymentEntry {
   afterStaffClose: boolean;
   afterVaultClose: boolean;
   isAfterAnyClose: boolean;
+  unapprovedRolledOut?: boolean;
   staffClosedAt: Date | null;
   vaultClosedAt: Date | null;
   sessionNumber: 1 | 2;
@@ -2043,6 +2124,7 @@ async function computeStaffAndDayBreakdown(
       }
     }
   }
+  const immediatePrevKey = getPreviousDateKey(startOfDay.toISOString().split('T')[0]);
   const prevClosedByStaff = new Map<string, { start: Date; end: Date; closedAt: Date }>();
   let minPrevStart: Date | null = null;
   let maxPrevEnd: Date | null = null;
@@ -2050,6 +2132,7 @@ async function computeStaffAndDayBreakdown(
   for (const doc of (prevDenomDocs as any[]) || []) {
     if (!doc?.date) continue;
     const dStr = new Date(doc.date).toISOString().split('T')[0];
+    if (dStr !== immediatePrevKey || Boolean(doc.vaultClosedAt)) continue;
     const dStart = new Date(`${dStr}T00:00:00.000Z`);
     const dEnd = new Date(`${dStr}T23:59:59.999Z`);
     if (latestLaterVaultCloseMs > 0 && dEnd.getTime() <= latestLaterVaultCloseMs) {
@@ -2245,20 +2328,44 @@ async function computeStaffAndDayBreakdown(
     });
   };
 
+  const settlementCreditPayIds = new Set<string>();
+  const sameDayRefundByLoan = new Map<string, number>();
+  for (const stx of (sameDaySettlementTxs as any[])) {
+    const eid = stx?.relatedEntityId ? String(stx.relatedEntityId) : '';
+    if (!eid) continue;
+    if (stx.type === 'CREDIT') {
+      settlementCreditPayIds.add(eid);
+    } else if (stx.type === 'DEBIT' && /^SAVINGS RETURN REFUND/i.test(String(stx.category || ''))) {
+      sameDayRefundByLoan.set(eid, (sameDayRefundByLoan.get(eid) || 0) + (Number(stx.amount) || 0));
+    }
+  }
+
   const dayDateKey = startOfDay.toISOString().split('T')[0];
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
   const isPastDay = dayDateKey < todayDateKey;
   const breakdownResolver: BranchStaffResolver = { byId, byNormName, userNameMap, staffMeta, resolveStaffKey };
   const todayMetaForRoll = parseDayCloseMeta(todayDenomDoc, breakdownResolver);
+  const hasWorkflowInWindow =
+    hasWorkflowDenomActivity(todayDenomDoc) ||
+    ((prevDenomDocs as any[]) || []).some(
+      (d: any) =>
+        d?.date &&
+        new Date(d.date).toISOString().split('T')[0] >= ROLLOVER_ENGINE_START_DATE &&
+        hasWorkflowDenomActivity(d)
+    );
+  const autoRollUnapprovedPastDay =
+    isPastDay && dayDateKey >= ROLLOVER_ENGINE_START_DATE && hasWorkflowInWindow;
+  const dayNonSettlePayments = (dayPayments as any[]).filter((p: any) => !isSettlementPaymentDoc(p, settlementCreditPayIds));
+  const canPassThroughEmptyPastDay = isEmptyUnclosedPastDay(isPastDay, todayDenomDoc, dayNonSettlePayments);
   const rawRolloverCarried = branchId ? await getRolledInPaymentsForDate(branchId, dayDateKey, false, breakdownResolver) : [];
-  const rolloverCarriedRaw = (todayMetaForRoll.hasRolloverTrigger || isPastDay)
-    ? rawRolloverCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMetaForRoll, breakdownResolver, true, isPastDay) === null)
-    : rawRolloverCarried;
+  const rawRolloverIdSet = new Set(rawRolloverCarried.map((cp: any) => String(cp._id)));
+  const rolloverCarriedRaw = canPassThroughEmptyPastDay ? [] : rawRolloverCarried;
   const rolledInIdSet = new Set(rolloverCarriedRaw.map((cp: any) => String(cp._id)));
 
   const countedPrevIds = new Set<string>();
   for (const pp of prevDayPayments as any[]) {
     if (pp.directToOfficeCa || isMasterDataBackfillPayment(pp)) continue;
+    if (canPassThroughEmptyPastDay || rawRolloverIdSet.has(String(pp._id))) continue;
     const key = resolveStaffKey(pp.loanId, pp.groupId, pp.collectorId);
     if (!key) continue;
     const prevInfo = getPrevInfoForKey(key);
@@ -2294,6 +2401,10 @@ async function computeStaffAndDayBreakdown(
     const amt = Number(cp.amount || 0);
     const methodKind = classifyDenomPayMethod(cp.paymentMethod);
     const custObj = cp.customerId && typeof cp.customerId === 'object' ? cp.customerId : cp.loanId?.customerId;
+    const carriedUnapprovedRolledOut =
+      !cp.directToOfficeCa &&
+      (todayMetaForRoll.hasRolloverTrigger || autoRollUnapprovedPastDay) &&
+      classifyPaymentRolloverOut(cp, todayMetaForRoll, breakdownResolver, true, autoRollUnapprovedPastDay) === 'UNAPPROVED_HANDOVER';
     carriedInEntries.push({
       id: String(cp._id),
       receiptNumber: cp.receiptNumber || '',
@@ -2314,6 +2425,7 @@ async function computeStaffAndDayBreakdown(
       afterStaffClose: false,
       afterVaultClose: false,
       isAfterAnyClose: false,
+      unapprovedRolledOut: carriedUnapprovedRolledOut,
       isCarriedIn: true,
       carriedFromDate: cp.carriedFromDate || getPreviousDateKey(dayDateKey),
       carryoverReason: cp.carryoverReason || null,
@@ -2340,17 +2452,6 @@ async function computeStaffAndDayBreakdown(
     }
   }
 
-  const settlementCreditPayIds = new Set<string>();
-  const sameDayRefundByLoan = new Map<string, number>();
-  for (const stx of (sameDaySettlementTxs as any[])) {
-    const eid = stx?.relatedEntityId ? String(stx.relatedEntityId) : '';
-    if (!eid) continue;
-    if (stx.type === 'CREDIT') {
-      settlementCreditPayIds.add(eid);
-    } else if (stx.type === 'DEBIT' && /^SAVINGS RETURN REFUND/i.test(String(stx.category || ''))) {
-      sameDayRefundByLoan.set(eid, (sameDayRefundByLoan.get(eid) || 0) + (Number(stx.amount) || 0));
-    }
-  }
   const cashSettlementSessionByLoan = new Map<string, { staffKey: string; sessionNumber: 1 | 2 }>();
 
   const coveredLoanIds = new Set<string>();
@@ -2392,6 +2493,12 @@ async function computeStaffAndDayBreakdown(
 
     const afterStaffClose = !isDirectCa && Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
     const isAfterAnyClose = afterStaffClose || afterVaultClose;
+    const unapprovedRolledOut =
+      !isDirectCa &&
+      !isAfterAnyClose &&
+      !isSettlementPaymentDoc(p, settlementCreditPayIds) &&
+      (todayMetaForRoll.hasRolloverTrigger || autoRollUnapprovedPastDay) &&
+      classifyPaymentRolloverOut(p, todayMetaForRoll, breakdownResolver, false, autoRollUnapprovedPastDay) === 'UNAPPROVED_HANDOVER';
 
     const custObj = p.customerId && typeof p.customerId === 'object' ? p.customerId : p.loanId?.customerId;
     breakdownPayments.push({
@@ -2414,6 +2521,7 @@ async function computeStaffAndDayBreakdown(
       afterStaffClose,
       afterVaultClose,
       isAfterAnyClose,
+      unapprovedRolledOut,
       staffClosedAt: latestStaffClosedAt || null,
       vaultClosedAt: vaultClosedAtRaw,
       sessionNumber,
@@ -2424,7 +2532,7 @@ async function computeStaffAndDayBreakdown(
     if (afterStaffClose) afterStaffCloseTotal += amt;
     if (afterVaultClose) afterVaultCloseTotal += amt;
     if (isAfterAnyClose) afterAnyCloseTotal += amt;
-    else beforeCloseTotal += amt;
+    else if (!unapprovedRolledOut) beforeCloseTotal += amt;
 
     if (isDirectCa || key === 'BRANCH_STAFF') continue;
     const entry = ensureStaffEntry(key, rawName);
@@ -2773,7 +2881,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
       vaultClosedAt: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedAt || null) : null,
       vaultClosedByName: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedByName || '') : '',
       totalDayCollected: visiblePayments.reduce((s, p) => s + p.amount, 0),
-      beforeCloseTotal: visiblePayments.filter(p => !p.isAfterAnyClose).reduce((s, p) => s + p.amount, 0),
+      beforeCloseTotal: visiblePayments.filter(p => !p.isAfterAnyClose && !p.unapprovedRolledOut).reduce((s, p) => s + p.amount, 0),
+      unapprovedRolloutTotal: visiblePayments.filter(p => Boolean(p.unapprovedRolledOut)).reduce((s, p) => s + p.amount, 0),
       afterAnyCloseTotal: visiblePayments.filter(p => p.isAfterAnyClose).reduce((s, p) => s + p.amount, 0),
       afterStaffCloseTotal: visiblePayments.filter(p => p.afterStaffClose).reduce((s, p) => s + p.amount, 0),
       afterVaultCloseTotal: visiblePayments.filter(p => p.afterVaultClose).reduce((s, p) => s + p.amount, 0),
@@ -3334,6 +3443,13 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
 
     const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
     const dateKey = date ? (typeof date === 'string' ? date.split('T')[0] : new Date(date).toISOString().split('T')[0]) : todayDateKey;
+    if (dateKey < todayDateKey) {
+      res.status(403).json({
+        success: false,
+        message: `Locked: Past-date staff denominations (${dateKey}) cannot be approved or rejected after midnight. Any unapproved amounts automatically roll forward to the next day.`
+      });
+      return;
+    }
     const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
     const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
 

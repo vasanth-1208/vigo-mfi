@@ -33,6 +33,7 @@ interface CachedUserAuth {
   allowedPages: string[];
   branchPermissions: BranchPermissionsMap;
   collectionsViewMode: CollectionsViewMode;
+  tokenVersion: number;
   expiresAt: number;
 }
 
@@ -71,7 +72,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     const now = Date.now();
     if (!cached || cached.expiresAt <= now) {
       const dbUser = await withTenant('PP', () =>
-        User.findById(userId).select('active role branchId allowedPages branchPermissions collectionsViewMode').lean()
+        User.findById(userId).select('active role branchId allowedPages branchPermissions collectionsViewMode tokenVersion').lean()
       );
       if (!dbUser) {
         USER_AUTH_CACHE.delete(userId);
@@ -88,6 +89,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
             ? dbUser.branchPermissions
             : {},
         collectionsViewMode: dbUser.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN',
+        tokenVersion: typeof (dbUser as any).tokenVersion === 'number' ? (dbUser as any).tokenVersion : 1,
         expiresAt: now + AUTH_CACHE_TTL_MS
       };
       USER_AUTH_CACHE.set(userId, cached);
@@ -96,6 +98,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     if (cached) {
       if (!cached.active) {
         res.status(401).json({ success: false, message: 'Account has been deactivated' });
+        return;
+      }
+      const tokenVer = typeof (decoded as any).tv === 'number' ? (decoded as any).tv : 1;
+      if (tokenVer < cached.tokenVersion) {
+        res.status(401).json({ success: false, message: 'Session expired or logged out. Please sign in again.' });
         return;
       }
       decoded.role = cached.role;

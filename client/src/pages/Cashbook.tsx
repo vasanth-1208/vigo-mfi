@@ -120,7 +120,7 @@ export const Cashbook: React.FC = () => {
   const [detailSearch, setDetailSearch] = useState('');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState('ALL');
-  const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'CARRIED_IN' | 'DIRECT_OFFICE_CA' | 'ALL'>('AUTO');
+  const [denomBreakdownFilter, setDenomBreakdownFilter] = useState<'AUTO' | 'AFTER_CLOSE' | 'BEFORE_CLOSE' | 'UNAPPROVED_ROLLOUT' | 'CARRIED_IN' | 'TODAY_ONLY' | 'DIRECT_OFFICE_CA' | 'ALL'>('AUTO');
   const [denomBreakdownStaff, setDenomBreakdownStaff] = useState<string>('ALL');
   const [collectionBreakdownOpen, setCollectionBreakdownOpen] = useState(false);
   const [ledgerCollectionSplit, setLedgerCollectionSplit] = useState<'ALL' | 'CARRIED_IN' | 'TODAY' | 'DIRECT_CA'>('ALL');
@@ -2436,7 +2436,17 @@ export const Cashbook: React.FC = () => {
                       const sessCaTotal = Number(sessInfo?.caTotal || 0);
                       const sessClosedAt = sessInfo?.closedAt || (sessNum === 1 ? info.s1ClosedAt : info.s2ClosedAt);
 
-                      const statusLabel = saved?.approvalStatus || (sessNum === 2 && !info.s1ClosedAt ? 'WAIT FOR S1' : 'PENDING');
+                      const statusLabel = saved?.approvalStatus
+                        ? (isPastDenomDate && sessExpectedTotal > 0 && saved.approvalStatus !== 'APPROVED'
+                            ? (saved.approvalStatus === 'REJECTED' ? 'REJECTED • UNAPPROVED' : 'UNAPPROVED')
+                            : saved.approvalStatus)
+                        : (sessNum === 2 && !info.s1ClosedAt
+                            ? 'WAIT FOR S1'
+                            : 'NOT SUBMITTED');
+                      const isUnapprovedHighlight =
+                        (saved?.approvalStatus === 'REJECTED') ||
+                        (isPastDenomDate && sessExpectedTotal > 0 && saved?.approvalStatus !== 'APPROVED') ||
+                        (!saved && sessExpectedTotal > 0 && !(sessNum === 2 && !info.s1ClosedAt));
 
                       return (
                         <div key={`${normKey}-${sessNum}`} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
@@ -2466,9 +2476,9 @@ export const Cashbook: React.FC = () => {
                               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                                 saved?.approvalStatus === 'APPROVED'
                                   ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
-                                  : saved?.approvalStatus === 'REJECTED'
+                                  : isUnapprovedHighlight
                                   ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
-                                  : sessNum === 2 && !info.s1ClosedAt
+                                  : (sessNum === 2 && !info.s1ClosedAt) || (!saved && sessExpectedTotal === 0)
                                   ? 'bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-300 border border-stone-300 dark:border-stone-700'
                                   : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
                               }`}>
@@ -2515,7 +2525,12 @@ export const Cashbook: React.FC = () => {
                               Closed at {new Date(saved.closedAt || sessClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}
                             </div>
                           )}
-                          {canReviewStaffDenom && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
+                          {isPastDenomDate && sessExpectedTotal > 0 && saved?.approvalStatus !== 'APPROVED' && (
+                            <div className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 font-semibold text-[10px]">
+                              🔒 Past day locked — {saved ? 'unapproved' : 'not submitted'}; rolled forward to next day
+                            </div>
+                          )}
+                          {canReviewStaffDenom && !isPastDenomDate && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
                             <div className="flex items-center gap-1.5 pt-1">
                               <button
                                 type="button"
@@ -2581,30 +2596,37 @@ export const Cashbook: React.FC = () => {
             const cb = denomData.collectionBreakdown;
             const allPays: any[] = cb.payments || [];
             const carriedInPays: any[] = cb.carriedInPayments || [];
+            const allCombinedPays: any[] = [...allPays, ...carriedInPays];
             const directOfficeCaPays = allPays.filter(p => Boolean(p.directToOfficeCa));
             const afterPays = allPays.filter(p => p.isAfterAnyClose);
-            const beforePays = allPays.filter(p => !p.isAfterAnyClose);
+            const unapprovedRolloutPays = allCombinedPays.filter(p => Boolean(p.unapprovedRolledOut));
+            const beforePays = allPays.filter(p => !p.isAfterAnyClose && !p.unapprovedRolledOut);
             const effectiveTab = denomBreakdownFilter === 'AUTO'
               ? 'ALL'
               : denomBreakdownFilter;
 
             const baseList = effectiveTab === 'AFTER_CLOSE'
               ? afterPays
+              : effectiveTab === 'UNAPPROVED_ROLLOUT'
+              ? unapprovedRolloutPays
               : effectiveTab === 'BEFORE_CLOSE'
               ? beforePays
               : effectiveTab === 'CARRIED_IN'
               ? carriedInPays
+              : effectiveTab === 'TODAY_ONLY'
+              ? allPays
               : effectiveTab === 'DIRECT_OFFICE_CA'
               ? directOfficeCaPays
-              : allPays;
+              : allCombinedPays;
 
             const filteredPays = denomBreakdownStaff === 'ALL'
               ? baseList
               : baseList.filter(p => p.staffKey === denomBreakdownStaff);
 
             const filteredSum = filteredPays.reduce((s, p) => s + Number(p.amount || 0), 0);
+            const combinedSum = Number(cb.totalDayCollected || 0) + Number(cb.carriedInTotal || 0);
             const staffOptionsMap = new Map<string, string>();
-            for (const p of [...allPays, ...carriedInPays]) {
+            for (const p of allCombinedPays) {
               if (p.staffKey && !staffOptionsMap.has(p.staffKey)) {
                 staffOptionsMap.set(p.staffKey, p.staffName);
               }
@@ -2627,7 +2649,7 @@ export const Cashbook: React.FC = () => {
                       onChange={(e) => setDenomBreakdownStaff(e.target.value)}
                       className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs font-bold text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600 cursor-pointer"
                     >
-                      <option value="ALL">All Staff ({allPays.length})</option>
+                      <option value="ALL">All Staff ({allCombinedPays.length})</option>
                       {Array.from(staffOptionsMap.entries()).map(([k, name]) => (
                         <option key={k} value={k}>{name}</option>
                       ))}
@@ -2638,16 +2660,42 @@ export const Cashbook: React.FC = () => {
                 {/* Filter Pills */}
                 <div className="flex flex-wrap items-center gap-2">
                   {(carriedInPays.length > 0 || effectiveTab === 'CARRIED_IN') && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setDenomBreakdownFilter('CARRIED_IN')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                          effectiveTab === 'CARRIED_IN'
+                            ? 'bg-sky-700 text-white border-sky-800 shadow-xs'
+                            : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                        }`}
+                      >
+                        From Prior Carryover: ₹{Number(cb.carriedInTotal || 0).toLocaleString('en-IN')} ({carriedInPays.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDenomBreakdownFilter('TODAY_ONLY')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
+                          effectiveTab === 'TODAY_ONLY'
+                            ? 'bg-amber-700 text-white border-amber-800 shadow-xs'
+                            : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                        }`}
+                      >
+                        Same-Day Receipts: ₹{Number(cb.totalDayCollected || 0).toLocaleString('en-IN')} ({allPays.length})
+                      </button>
+                    </>
+                  )}
+                  {(unapprovedRolloutPays.length > 0 || effectiveTab === 'UNAPPROVED_ROLLOUT') && (
                     <button
                       type="button"
-                      onClick={() => setDenomBreakdownFilter('CARRIED_IN')}
+                      onClick={() => setDenomBreakdownFilter('UNAPPROVED_ROLLOUT')}
                       className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer border ${
-                        effectiveTab === 'CARRIED_IN'
-                          ? 'bg-sky-700 text-white border-sky-800 shadow-xs'
-                          : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                        effectiveTab === 'UNAPPROVED_ROLLOUT'
+                          ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                          : 'bg-rose-50 text-rose-900 border-rose-200 hover:bg-rose-100'
                       }`}
                     >
-                      From Yesterday Carryover: ₹{Number(cb.carriedInTotal || 0).toLocaleString('en-IN')} ({carriedInPays.length})
+                      Unapproved • Rolled Over: ₹{unapprovedRolloutPays.reduce((s, p) => s + Number(p.amount || 0), 0).toLocaleString('en-IN')} ({unapprovedRolloutPays.length})
                     </button>
                   )}
                   <button
@@ -2683,7 +2731,7 @@ export const Cashbook: React.FC = () => {
                         : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#f5faf6]'
                     }`}
                   >
-                    All Day Collections: ₹{Number(cb.totalDayCollected || 0).toLocaleString('en-IN')} ({allPays.length})
+                    All Day Collections: ₹{combinedSum.toLocaleString('en-IN')} ({allCombinedPays.length})
                   </button>
                   <span className="ml-auto text-xs font-black font-mono text-stone-800 dark:text-stone-200">
                     Showing: ₹{filteredSum.toLocaleString('en-IN')} ({filteredPays.length} receipt{filteredPays.length === 1 ? '' : 's'})
@@ -2774,7 +2822,7 @@ export const Cashbook: React.FC = () => {
                                       : 'bg-stone-100 text-stone-700 border-stone-200'
                                   }`}>
                                     {p.sessionTag === 'CARRIED_IN'
-                                      ? (p.carryoverReason === 'UNAPPROVED_HANDOVER' ? 'Prev Day • Unapproved' : 'Prev Day • After Close')
+                                      ? `${p.carriedFromDate ? new Date(`${p.carriedFromDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }) : 'Prev Day'} • ${p.carryoverReason === 'UNAPPROVED_HANDOVER' ? 'Unapproved' : 'After Close'}`
                                       : p.sessionTag === 'DIRECT_OFFICE_CA'
                                       ? 'Direct Office CA'
                                       : p.sessionTag === 'SESSION_2'
@@ -2789,6 +2837,10 @@ export const Cashbook: React.FC = () => {
                                 ) : (p.sessionTag === 'POST_CLOSE' || (p.afterStaffClose && p.sessionTag !== 'SESSION_2')) ? (
                                   <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                                     After Close • Moved to Tomorrow
+                                  </span>
+                                ) : p.unapprovedRolledOut ? (
+                                  <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
+                                    Unapproved • Moved to Next Day
                                   </span>
                                 ) : p.sessionTag === 'SESSION_2' && p.isAfterAnyClose ? (
                                   <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200">
@@ -3176,7 +3228,7 @@ export const Cashbook: React.FC = () => {
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
                     viewingStaffDenom.statusLabel === 'APPROVED'
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                      : viewingStaffDenom.statusLabel === 'REJECTED'
+                      : viewingStaffDenom.statusLabel.includes('REJECTED') || viewingStaffDenom.statusLabel.includes('UNAPPROVED') || viewingStaffDenom.statusLabel === 'NOT SUBMITTED'
                       ? 'bg-rose-100 text-rose-800 border border-rose-300'
                       : viewingStaffDenom.statusLabel === 'WAIT FOR S1'
                       ? 'bg-stone-100 text-stone-600 border border-stone-300'

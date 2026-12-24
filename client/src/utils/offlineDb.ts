@@ -92,7 +92,9 @@ export function generateClientMutationId(): string {
   return 'mut-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 11);
 }
 
-export function parseJwtExpiryMs(token: string | null): number | null {
+const MIN_CLIENT_TOKEN_VERSION = 2;
+
+export function parseJwtPayload(token: string | null): any | null {
   if (!token) return null;
   try {
     const parts = token.split('.');
@@ -104,22 +106,27 @@ export function parseJwtExpiryMs(token: string | null): number | null {
         .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
         .join('')
     );
-    const payload = JSON.parse(jsonPayload);
-    if (typeof payload.exp === 'number') {
-      return payload.exp * 1000;
-    }
-    return null;
+    return JSON.parse(jsonPayload);
   } catch {
     return null;
   }
 }
 
+export function parseJwtExpiryMs(token: string | null): number | null {
+  const payload = parseJwtPayload(token);
+  if (payload && typeof payload.exp === 'number') {
+    return payload.exp * 1000;
+  }
+  return null;
+}
+
 export function isJwtLocallyValid(token: string | null): boolean {
   if (!token) return false;
-  const expMs = parseJwtExpiryMs(token);
-  if (!expMs) return false;
+  const payload = parseJwtPayload(token);
+  if (!payload || typeof payload.exp !== 'number') return false;
+  if (typeof payload.tv !== 'number' || payload.tv < MIN_CLIENT_TOKEN_VERSION) return false;
   // Allow tiny 10s clock skew buffer
-  return Date.now() < expMs - 10_000;
+  return Date.now() < payload.exp * 1000 - 10_000;
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;

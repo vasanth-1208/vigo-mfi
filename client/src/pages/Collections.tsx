@@ -5264,8 +5264,12 @@ export const Collections: React.FC = () => {
                                   APPROVED{savedEntry?.approvedByName ? ` • ${savedEntry.approvedByName}` : ''}
                                 </span>
                               ) : approvalStatus === 'PENDING' ? (
-                                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                                  PENDING APPROVAL
+                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                  isPastDenomDate && expectedAmt > 0
+                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                    : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                }`}>
+                                  {isPastDenomDate && expectedAmt > 0 ? 'UNAPPROVED (LOCKED)' : 'PENDING APPROVAL'}
                                 </span>
                               ) : approvalStatus === 'REJECTED' ? (
                                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
@@ -5559,7 +5563,12 @@ export const Collections: React.FC = () => {
                                 </div>
                               )}
 
-                              {canReviewStaffDenom && savedEntry && approvalStatus !== 'APPROVED' && (
+                              {isPastDenomDate && expectedAmt > 0 && approvalStatus !== 'APPROVED' && !isSessionLockedByS1 && (
+                                <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-[#2c1c12] border border-stone-300 dark:border-[#442a1b] text-stone-700 dark:text-stone-300 font-semibold text-[10px]">
+                                  🔒 Past day locked — unapproved amount rolled forward to next day
+                                </div>
+                              )}
+                              {canReviewStaffDenom && !isPastDenomDate && savedEntry && approvalStatus !== 'APPROVED' && (
                                 <div className="mt-2.5 pt-2.5 border-t border-[#dcebe0] dark:border-[#244733] space-y-2">
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="text-[11px] font-bold text-stone-600 dark:text-stone-300">

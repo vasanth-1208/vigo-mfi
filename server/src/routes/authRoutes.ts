@@ -5,7 +5,7 @@ import { User } from '../models/User';
 import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { ENV } from '../config/env';
-import { authenticate } from '../middleware/auth';
+import { authenticate, invalidateUserAuthCache } from '../middleware/auth';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -118,7 +118,8 @@ router.post('/setup-initial', async (req: Request, res: Response) => {
         username: user.username,
         name: user.name,
         role: user.role,
-        branchId: null
+        branchId: null,
+        tv: typeof (user as any).tokenVersion === 'number' ? (user as any).tokenVersion : 1
       },
       ENV.JWT_SECRET,
       { expiresIn }
@@ -178,7 +179,8 @@ router.post('/login', async (req: Request, res: Response) => {
         username: user.username,
         name: user.name,
         role: user.role,
-        branchId: branchIdStr
+        branchId: branchIdStr,
+        tv: typeof (user as any).tokenVersion === 'number' ? (user as any).tokenVersion : 1
       },
       ENV.JWT_SECRET,
       { expiresIn }
@@ -234,6 +236,27 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
         branchPermissions: user.branchPermissions || {},
         collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN'
       }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Force-logout every active user session across browsers and PWAs (MAIN_ADMIN only)
+router.post('/logout-all', authenticate, async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can log out all users' });
+      return;
+    }
+    const result = await withTenant('PP', () =>
+      User.updateMany({}, { $inc: { tokenVersion: 1 } })
+    );
+    invalidateUserAuthCache();
+    res.json({
+      success: true,
+      message: 'All user sessions have been invalidated. Everyone will be required to log in again.',
+      modifiedCount: (result as any)?.modifiedCount ?? 0
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
