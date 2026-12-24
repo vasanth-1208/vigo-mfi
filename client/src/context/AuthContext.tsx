@@ -8,6 +8,66 @@ import { ensureStaffGpsWatcher, getFreshLiveGps, refreshGpsStatus, stopStaffGpsW
 import { AuthContext } from './appContexts';
 
 const OFFLINE_SESSION_FLAG = 'vigo_offline_session';
+const ACTIVE_TABS_KEY = 'vigo_active_tabs';
+const AUTH_CHANNEL_NAME = 'vigo_auth_sync';
+const TAB_TTL_MS = 6 * 60 * 60 * 1000;
+
+const TAB_ID = (() => {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // ignore
+  }
+  return `tab_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+})();
+
+const readActiveTabs = (): Record<string, number> => {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(ACTIVE_TABS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const now = Date.now();
+    const fresh: Record<string, number> = {};
+    for (const [id, ts] of Object.entries(parsed)) {
+      if (typeof ts === 'number' && now - ts < TAB_TTL_MS) {
+        fresh[id] = ts;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+};
+
+const writeActiveTabs = (tabs: Record<string, number>) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (Object.keys(tabs).length === 0) {
+      localStorage.removeItem(ACTIVE_TABS_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_TABS_KEY, JSON.stringify(tabs));
+    }
+  } catch {
+    // ignore
+  }
+};
+
+const registerActiveTab = (tabId: string) => {
+  const tabs = readActiveTabs();
+  tabs[tabId] = Date.now();
+  writeActiveTabs(tabs);
+};
+
+const unregisterActiveTab = (tabId: string): number => {
+  const tabs = readActiveTabs();
+  delete tabs[tabId];
+  writeActiveTabs(tabs);
+  return Object.keys(tabs).length;
+};
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const queryClient = useQueryClient();
@@ -47,7 +107,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return true;
   });
 
+  // For desktop new-tab opens ("Open link in new tab"), briefly request active session via BroadcastChannel
+  const [isWaitingCrossTab, setIsWaitingCrossTab] = useState<boolean>(() => {
+    if (initialToken || isMobilePwa()) return false;
+    if (typeof BroadcastChannel === 'undefined' || typeof window === 'undefined') return false;
+    if (window.location.pathname.includes('/login')) return false;
+    return Object.keys(readActiveTabs()).length > 0;
+  });
+
   const isPwaApp = isMobilePwa();
+
+  const clearLocalSession = useCallback(() => {
+    stopStaffGpsWatcher();
+    unregisterActiveTab(TAB_ID);
+    setToken(null);
+    setUser(null);
+    setIsOfflineSession(false);
+    setIsWaitingCrossTab(false);
+    try {
+      sessionStorage.removeItem(OFFLINE_SESSION_FLAG);
+      localStorage.removeItem('vigo_selected_branch');
+      localStorage.removeItem('vigo_branch_explicit');
+      localStorage.removeItem('vigo_cached_branches');
+    } catch {
+      // ignore
+    }
+    queryClient.clear();
+    void clearQueryCacheStore();
+    authStorage.clearAuth();
+    if (!window.location.pathname.includes('/login')) {
+      window.location.replace('/login');
+    }
+  }, [queryClient]);
 
   const logout = useCallback(() => {
     const activeToken = authStorage.getToken();
@@ -64,25 +155,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         keepalive: true
       }).catch(() => {});
     }
-    stopStaffGpsWatcher();
-    setToken(null);
-    setUser(null);
-    setIsOfflineSession(false);
-    try {
-      sessionStorage.removeItem(OFFLINE_SESSION_FLAG);
-      localStorage.removeItem('vigo_selected_branch');
-      localStorage.removeItem('vigo_branch_explicit');
-      localStorage.removeItem('vigo_cached_branches');
-    } catch {
-      // ignore
+    writeActiveTabs({});
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(AUTH_CHANNEL_NAME);
+        ch.postMessage({ type: 'LOGOUT', senderId: TAB_ID });
+        ch.close();
+      } catch {
+        // ignore
+      }
     }
-    queryClient.clear();
-    void clearQueryCacheStore();
-    authStorage.clearAuth();
-    if (!window.location.pathname.includes('/login')) {
-      window.location.replace('/login');
-    }
-  }, [queryClient]);
+    clearLocalSession();
+  }, [clearLocalSession]);
 
   // Track browser online / offline events reactively
   useEffect(() => {
@@ -251,8 +335,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const locInterval = window.setInterval(tryPushLiveLocation, 2 * 60 * 1000);
 
     const handlePageHide = () => {
+      const remainingTabs = unregisterActiveTab(TAB_ID);
       const activeToken = authStorage.getToken();
-      if (!activeToken || !navigator.onLine) return;
+      if (!activeToken || !navigator.onLine || remainingTabs > 0) return;
       const gps = getFreshLiveGps(2 * 60 * 1000);
       fetch(`${API_BASE}/auth/offline`, {
         method: 'POST',
@@ -275,6 +360,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [token, user, isOnline]);
+
+  // Cross-tab BroadcastChannel session handoff ("Open link in new tab") + synchronized logout
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') {
+      if (isWaitingCrossTab) setIsWaitingCrossTab(false);
+      return;
+    }
+
+    if (token && user) {
+      registerActiveTab(TAB_ID);
+    }
+
+    const channel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+    let fallbackTimer: number | undefined;
+
+    channel.onmessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || msg.senderId === TAB_ID) return;
+
+      if (msg.type === 'REQUEST_SESSION') {
+        const liveToken = authStorage.getToken();
+        const liveUser = authStorage.getUser();
+        if (liveToken && liveUser) {
+          channel.postMessage({
+            type: 'SESSION_RESPONSE',
+            senderId: TAB_ID,
+            targetId: msg.senderId,
+            token: liveToken,
+            user: liveUser,
+            isOfflineSession: sessionStorage.getItem(OFFLINE_SESSION_FLAG) === 'true'
+          });
+        }
+      } else if (msg.type === 'SESSION_RESPONSE' && (!msg.targetId || msg.targetId === TAB_ID)) {
+        if (!authStorage.getToken() && msg.token && msg.user) {
+          const validToken = isJwtLocallyValid(msg.token) || (Boolean(msg.isOfflineSession) && !navigator.onLine);
+          if (validToken) {
+            const cleanUser = normalizeUser(msg.user) || msg.user;
+            authStorage.saveAuth(msg.token, cleanUser, isMobilePwa());
+            try {
+              if (msg.isOfflineSession) {
+                sessionStorage.setItem(OFFLINE_SESSION_FLAG, 'true');
+              } else {
+                sessionStorage.removeItem(OFFLINE_SESSION_FLAG);
+              }
+            } catch {
+              // ignore
+            }
+            registerActiveTab(TAB_ID);
+            setToken(msg.token);
+            setUser(cleanUser);
+            setIsOfflineSession(Boolean(msg.isOfflineSession));
+            setLoading(false);
+            setIsWaitingCrossTab(false);
+            if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+          }
+        }
+      } else if (msg.type === 'LOGOUT') {
+        clearLocalSession();
+      }
+    };
+
+    if (isWaitingCrossTab) {
+      if (authStorage.getToken()) {
+        setIsWaitingCrossTab(false);
+      } else {
+        channel.postMessage({ type: 'REQUEST_SESSION', senderId: TAB_ID });
+        fallbackTimer = window.setTimeout(() => {
+          if (!authStorage.getToken()) {
+            writeActiveTabs({});
+          }
+          setIsWaitingCrossTab(false);
+        }, 200);
+      }
+    }
+
+    return () => {
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
+      channel.close();
+    };
+  }, [token, user, isWaitingCrossTab, clearLocalSession]);
 
   const updateUserLocally = (fields: Partial<User>) => {
     setUser(prev => {
@@ -302,9 +467,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore storage failures
     }
+    registerActiveTab(TAB_ID);
     setToken(newToken);
     setUser(cleanUser);
     setIsOfflineSession(offlineUnlock);
+    setIsWaitingCrossTab(false);
     try {
       if (offlineUnlock) {
         sessionStorage.setItem(OFFLINE_SESSION_FLAG, 'true');
@@ -322,7 +489,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isManager = user?.role === 'BRANCH_MANAGER';
   const isStaff = user?.role === 'COLLECTION_STAFF';
 
-  const effectiveLoading = Boolean(token && isOnline && loading);
+  const effectiveLoading = Boolean(isWaitingCrossTab || (token && isOnline && loading));
 
   return (
     <AuthContext.Provider

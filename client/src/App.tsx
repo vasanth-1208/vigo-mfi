@@ -166,12 +166,7 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({ children }) 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token, user, loading } = useAuth();
 
-  // If no session exists at all, immediately redirect to /login (0ms latency, no flash)
-  if (!token || !user) {
-    return <Navigate to="/login" replace />;
-  }
-
-  // If session verification is actively in-flight on refresh
+  // Wait for initial session verification or cross-tab BroadcastChannel handoff before redirecting
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-[#0d1d14] text-emerald-100 text-xs">
@@ -179,6 +174,11 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
         <span className="font-semibold tracking-wide text-emerald-100/90">Verifying session...</span>
       </div>
     );
+  }
+
+  // If no session exists at all, redirect to /login
+  if (!token || !user) {
+    return <Navigate to="/login" replace />;
   }
 
   return <>{children}</>;
