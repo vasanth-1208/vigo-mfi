@@ -2332,6 +2332,9 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     }
   }
   await loan.save();
+  if (loan.status === 'CLOSED') {
+    await syncGroupAndCustomerAfterLoanStateChange(loan);
+  }
 
   // Record cashbook inflow immediately for CASH & UPI; BANK_TRANSFER (CA) credits Bank/CA only upon Manager S1/S2 approval
   if (paymentMethod !== 'BANK_TRANSFER') {
@@ -2773,6 +2776,9 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
         }
       }
       await loan.save();
+      if (!wasAlreadyClosed && loan.status === 'CLOSED') {
+        await syncGroupAndCustomerAfterLoanStateChange(loan);
+      }
 
       await FollowUp.updateMany(
         { loanId: loan._id, status: { $nin: ['RESOLVED', 'BAD_DEBT'] } },
@@ -2899,6 +2905,39 @@ router.get('/receipt/:receiptNumber', async (req: Request, res: Response) => {
 });
 
 /**
+ * Syncs Group.totalMembers and Customer.status / activeGroupId after a loan closes or reopens.
+ */
+async function syncGroupAndCustomerAfterLoanStateChange(loan: any, preferredGroupId?: any): Promise<void> {
+  if (!loan) return;
+  const grpId = (loan.groupId as any)?._id || loan.groupId || null;
+  if (grpId) {
+    const activeCount = await Loan.countDocuments({
+      groupId: grpId,
+      status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+    });
+    await Group.findByIdAndUpdate(grpId, { totalMembers: activeCount });
+  }
+  const custId = (loan.customerId as any)?._id || loan.customerId || null;
+  if (custId) {
+    const cust = await Customer.findById(custId).select('status activeGroupId').lean();
+    if (!cust || cust.status === 'BLOCKED') return;
+    const otherActive = await Loan.findOne({
+      customerId: custId,
+      status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+    })
+      .select('groupId')
+      .lean();
+    const resolvedGroupId = otherActive
+      ? (cust.activeGroupId || preferredGroupId || otherActive.groupId || null)
+      : null;
+    await Customer.findByIdAndUpdate(custId, {
+      activeGroupId: resolvedGroupId,
+      status: otherActive ? 'ACTIVE' : 'INACTIVE'
+    });
+  }
+}
+
+/**
  * Hard-deletes a Payment receipt + linked CashTransaction(s) (zero trace remaining in receipts/ledger),
  * restores all impacted Installment balances/dates/statuses, updates Loan balances/status and Branch vault/bank,
  * and invalidates ledger/dashboard/collections caches. Returns full installment revert summary for AuditLog.
@@ -2978,6 +3017,9 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
               ? 'OVERDUE'
               : 'PARTIAL';
         }
+        if (inst.balanceAmount > 0 && /^early settled/i.test(String(inst.remarks || '').trim())) {
+          inst.remarks = '';
+        }
         await inst.save();
         revertedInstallments.push({
           installmentId: inst._id,
@@ -3004,6 +3046,9 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
             : inst.paidAmount > 0
             ? (new Date(inst.dueDate).getTime() < todayMidnight.getTime() ? 'OVERDUE' : 'PARTIAL')
             : (new Date(inst.dueDate).getTime() < todayMidnight.getTime() ? 'OVERDUE' : 'PENDING');
+        if (inst.balanceAmount > 0 && /^early settled/i.test(String(inst.remarks || '').trim())) {
+          inst.remarks = '';
+        }
         await inst.save();
         revertedInstallments.push({
           installmentId: inst._id,
@@ -3043,6 +3088,14 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
         fu.status = loan.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD';
       }
       await fu.save();
+    }
+
+    // If reversing a settlement/closing payment reopened a CLOSED/SETTLED loan, restore Group.totalMembers and Customer.status/activeGroupId
+    if (
+      (loanPreviousStatus === 'CLOSED' || loanPreviousStatus === 'SETTLED') &&
+      ACTIVE_PORTFOLIO_STATUSES.includes(loanNewStatus as any)
+    ) {
+      await syncGroupAndCustomerAfterLoanStateChange(loan, (loan.groupId as any)?._id || loan.groupId || null);
     }
   }
 
