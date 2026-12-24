@@ -198,7 +198,14 @@ export const LoanTiers: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.code.trim()) return uiAlert('Product code is required.');
     if (!formData.name.trim()) return uiAlert('Tier name is required.');
+    if (!Number.isFinite(Number(formData.principal)) || Number(formData.principal) <= 0) {
+      return uiAlert('Principal amount must be greater than zero.');
+    }
+    if (!Number.isFinite(Number(formData.docCharges)) || Number(formData.docCharges) < 0) {
+      return uiAlert('Doc / Processing Charges cannot be negative.');
+    }
     if (formData.slabs.length === 0) return uiAlert('At least one amortization slab is required.');
     const sortedSlabs = [...formData.slabs].sort((a, b) => a.fromWeek - b.fromWeek);
     let expectedNext = 1;

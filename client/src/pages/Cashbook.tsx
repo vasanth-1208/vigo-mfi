@@ -21,7 +21,8 @@ import {
   ClipboardList,
   MapPin,
   Eye,
-  Plus
+  Plus,
+  Lock
 } from 'lucide-react';
 import { api, API_BASE } from '../services/api';
 import { authStorage } from '../utils/authStorage';
@@ -37,6 +38,22 @@ import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesCustomerIdSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
+
+const normalizeStaffMatchKey = (name?: string): string =>
+  String(name || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ');
+
+const findSavedStaffDenomEntry = (savedList: any[], normKey: string, sessNum: 1 | 2) => {
+  const candidates = (savedList || []).filter((s: any) => (Number(s?.sessionNumber || 1) === 2 ? 2 : 1) === sessNum);
+  const exact = candidates.find((s: any) => normalizeStaffMatchKey(s.staffName) === normKey);
+  if (exact) return exact;
+  const keyFirst = normKey.split(' ')[0];
+  const tokenMatches = candidates.filter((s: any) => {
+    const sn = normalizeStaffMatchKey(s.staffName);
+    if (!sn) return false;
+    return (!sn.includes(' ') || !normKey.includes(' ')) && sn.split(' ')[0] === keyFirst;
+  });
+  return tokenMatches.length === 1 ? tokenMatches[0] : undefined;
+};
 
 const isAutoVarianceNote = (text?: string): boolean => {
   const t = String(text || '').trim();
@@ -344,11 +361,7 @@ export const Cashbook: React.FC = () => {
         const sessInfo = sessNum === 2 ? info?.session2 : info?.session1;
         const sessAmt = Number(sessInfo?.total || 0);
         if (sessAmt <= 0) return;
-        const saved = savedStaffList.find(
-          (s: any) =>
-            String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey &&
-            (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
-        );
+        const saved = findSavedStaffDenomEntry(savedStaffList, normKey, sessNum);
         if (saved?.approvalStatus !== 'APPROVED') {
           sessions.push({
             label: `${info.staffName} (S${sessNum})`,
@@ -498,9 +511,21 @@ export const Cashbook: React.FC = () => {
       uiAlert('Please select a specific branch before recording Partner Cash entries.');
       return;
     }
-    if (!partnerFormData.amount || parseFloat(partnerFormData.amount) <= 0) return;
+    if (!partnerFormData.partnerName.trim()) {
+      uiAlert('Please enter the Partner / Owner name.');
+      return;
+    }
+    const parsedAmt = parseFloat(partnerFormData.amount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      uiAlert('Please enter a valid positive amount greater than zero.');
+      return;
+    }
+    if (partnerFormData.reasonPreset === 'OTHER' && !partnerFormData.customCategory.trim()) {
+      uiAlert('Please specify a custom purpose / category.');
+      return;
+    }
     const cat = partnerFormData.reasonPreset === 'OTHER'
-      ? (partnerFormData.customCategory.trim().toUpperCase() || 'PARTNER CASH ADJUSTMENT')
+      ? partnerFormData.customCategory.trim().toUpperCase()
       : partnerFormData.reasonPreset;
 
     const partnerPrefix = partnerFormData.partnerName.trim() ? `[Partner: ${partnerFormData.partnerName.trim()}] ` : '';
@@ -657,14 +682,14 @@ export const Cashbook: React.FC = () => {
                 onClick={handleExportTakeToCover}
                 disabled={isExporting}
                 className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                title="Export Take to Cover register to Excel (.xlsx)"
+                title="Export Take to Cover register to Excel"
               >
                 {isExporting ? (
                   <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
                 ) : (
                   <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
                 )}
-                <span>{isExporting ? 'Exporting...' : 'Export Take to Cover (.xlsx)'}</span>
+                <span>{isExporting ? 'Exporting...' : 'Export Take to Cover'}</span>
               </button>
             </>
           ) : (
@@ -749,7 +774,7 @@ export const Cashbook: React.FC = () => {
           </button>
         </div>
 
-        {/* Right Corner: Export Cashbook (.xlsx) Button (other two tabs only) */}
+        {/* Right Corner: Export Cashbook Button (other two tabs only) */}
         {activeTab !== 'TAKE_TO_COVER' && (
           <button
             onClick={handleExportCashbook}
@@ -762,7 +787,7 @@ export const Cashbook: React.FC = () => {
             ) : (
               <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
             )}
-            <span>{isExporting ? 'Exporting...' : 'Export Cashbook (.xlsx)'}</span>
+            <span>{isExporting ? 'Exporting...' : 'Export Cashbook'}</span>
           </button>
         )}
       </div>
@@ -1889,8 +1914,11 @@ export const Cashbook: React.FC = () => {
 
               <div className="p-5 space-y-4">
                 {isPastDenomDate && (
-                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 text-amber-900 dark:text-amber-300 text-xs font-bold flex items-center gap-2">
-                    <span>🔒 Locked Past Date ({selectedDate}): Denominations of yesterday and previous days cannot be altered. Only today or upcoming dates can be updated.</span>
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 text-amber-900 dark:text-amber-200 text-xs font-bold flex items-center gap-2.5 shadow-2xs">
+                    <div className="p-1.5 rounded-lg bg-amber-200/70 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 shrink-0">
+                      <Lock className="w-3.5 h-3.5" />
+                    </div>
+                    <span>Locked Past Date ({selectedDate}): Denominations of yesterday and previous days cannot be altered. Only today or upcoming dates can be updated.</span>
                   </div>
                 )}
                 <div className="overflow-x-auto">
@@ -2376,8 +2404,9 @@ export const Cashbook: React.FC = () => {
                     🔒 Read-Only Mode: Denomination certification requires EDIT permission.
                   </div>
                 ) : isPastDenomDate ? (
-                  <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-300 font-bold text-center">
-                    🔒 Past-date denominations ({selectedDate}) are locked and cannot be altered.
+                  <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 font-bold flex items-center justify-center gap-2">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                    <span>Past-date denominations ({selectedDate}) are locked and cannot be altered.</span>
                   </div>
                 ) : !selectedBranchId ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
@@ -2424,11 +2453,7 @@ export const Cashbook: React.FC = () => {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                     {Object.entries(denomData?.staffExpectedCollections || {}).map(([normKey, info]: [string, any]) => {
-                      const saved = (denomData?.denomination?.staffDenominations || []).find(
-                        (s: any) =>
-                          String(s.staffName || '').toUpperCase().replace(/\./g, ' ').trim().replace(/\s+/g, ' ') === normKey &&
-                          (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
-                      );
+                      const saved = findSavedStaffDenomEntry(denomData?.denomination?.staffDenominations || [], normKey, sessNum);
                       const sessInfo = sessNum === 2 ? info.session2 : info.session1;
                       const sessExpectedTotal = Number(sessInfo?.total ?? (sessNum === 1 ? info.total : 0) ?? 0);
                       const sessGrossTotal = Number(sessInfo?.grossTotal ?? sessExpectedTotal);
@@ -2526,8 +2551,18 @@ export const Cashbook: React.FC = () => {
                             </div>
                           )}
                           {isPastDenomDate && sessExpectedTotal > 0 && saved?.approvalStatus !== 'APPROVED' && (
-                            <div className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 font-semibold text-[10px]">
-                              🔒 Past day locked — {saved ? 'unapproved' : 'not submitted'}; rolled forward to next day
+                            <div className="mt-1 flex items-start gap-2 px-2.5 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800/50 text-amber-950 dark:text-amber-200 shadow-2xs">
+                              <div className="p-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 shrink-0 mt-0.5">
+                                <Lock className="w-3 h-3" />
+                              </div>
+                              <div className="min-w-0 leading-tight">
+                                <span className="block text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300">
+                                  Past Day Locked
+                                </span>
+                                <span className="block text-[10px] font-semibold text-amber-800/90 dark:text-amber-200/90 mt-0.5">
+                                  {saved ? 'Unapproved' : 'Not submitted'} — rolled forward to next day
+                                </span>
+                              </div>
                             </div>
                           )}
                           {canReviewStaffDenom && !isPastDenomDate && selectedBranchId && saved && saved.approvalStatus !== 'APPROVED' && (
@@ -2535,15 +2570,24 @@ export const Cashbook: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={reviewDenomMutation.isPending}
-                                onClick={() =>
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: `Approve ${info.staffName} (Session #${sessNum})?`,
+                                    subtitle: `${selectedDate} • ${selectedBranch?.name || 'Branch'}`,
+                                    message: `Are you sure you want to approve ${info.staffName}'s Session #${sessNum} handover (Submitted: ₹${Number(saved?.total || 0).toLocaleString('en-IN')} vs Expected: ₹${sessExpectedTotal.toLocaleString('en-IN')})?`,
+                                    details: 'Approving certifies this handover and credits any linked Current Account receipts to the branch balance.',
+                                    tone: 'info',
+                                    confirmLabel: `Yes, Approve S${sessNum}`
+                                  });
+                                  if (!ok) return;
                                   reviewDenomMutation.mutate({
                                     branchId: selectedBranchId,
                                     date: selectedDate,
                                     staffName: saved.staffName || info.staffName,
                                     sessionNumber: sessNum,
                                     action: 'APPROVE'
-                                  })
-                                }
+                                  });
+                                }}
                                 className="flex-1 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
                               >
                                 {reviewDenomMutation.isPending ? 'Approving...' : `Approve S${sessNum}`}
@@ -2551,7 +2595,16 @@ export const Cashbook: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={reviewDenomMutation.isPending}
-                                onClick={() =>
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: `Reject ${info.staffName} (Session #${sessNum})?`,
+                                    subtitle: `${selectedDate} • ${selectedBranch?.name || 'Branch'}`,
+                                    message: `Are you sure you want to reject ${info.staffName}'s Session #${sessNum} denomination submission (₹${Number(saved?.total || 0).toLocaleString('en-IN')})?`,
+                                    details: 'Staff will need to recount and re-submit their handover denomination.',
+                                    tone: 'danger',
+                                    confirmLabel: `Yes, Reject S${sessNum}`
+                                  });
+                                  if (!ok) return;
                                   reviewDenomMutation.mutate({
                                     branchId: selectedBranchId,
                                     date: selectedDate,
@@ -2559,8 +2612,8 @@ export const Cashbook: React.FC = () => {
                                     sessionNumber: sessNum,
                                     action: 'REJECT',
                                     rejectionReason: 'Rejected from Cashbook verification'
-                                  })
-                                }
+                                  });
+                                }}
                                 className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
                               >
                                 {reviewDenomMutation.isPending ? 'Rejecting...' : 'Reject'}

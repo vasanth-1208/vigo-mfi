@@ -598,8 +598,8 @@ export const Reports: React.FC = () => {
                 {exportLoading === 'daily/export'
                   ? 'Exporting...'
                   : isDateRangeMode
-                    ? 'Export Date Range Report (.xlsx)'
-                    : 'Export Daily Report (.xlsx)'}
+                    ? 'Export Date Range Report'
+                    : 'Export Daily Report'}
               </span>
             </button>
           </div>
@@ -815,7 +815,7 @@ export const Reports: React.FC = () => {
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>{exportLoading === 'weekly/export' ? 'Exporting...' : 'Export Weekly Report (.xlsx)'}</span>
+              <span>{exportLoading === 'weekly/export' ? 'Exporting...' : 'Export Weekly Report'}</span>
             </button>
           </div>
 
@@ -1134,7 +1134,7 @@ export const Reports: React.FC = () => {
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>{exportLoading === 'monthly/export' ? 'Exporting...' : 'Export Monthly Report (.xlsx)'}</span>
+              <span>{exportLoading === 'monthly/export' ? 'Exporting...' : 'Export Monthly Report'}</span>
             </button>
           </div>
 
@@ -1472,7 +1472,7 @@ export const Reports: React.FC = () => {
               className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5 text-amber-400" />
-              <span>{exportLoading === 'pending-emi/export' ? 'Exporting...' : 'Export Pending EMI Report (.xlsx)'}</span>
+              <span>{exportLoading === 'pending-emi/export' ? 'Exporting...' : 'Export Pending EMI Report'}</span>
             </button>
           </div>
 
@@ -1899,7 +1899,7 @@ export const Reports: React.FC = () => {
                   className="inline-flex items-center gap-2 px-4 py-2 bg-[#163322] hover:bg-[#1f422e] text-amber-300 rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{exportLoading === 'profit-loss/export' ? 'Exporting...' : 'Export P&L Workbook (.xlsx)'}</span>
+                  <span>{exportLoading === 'profit-loss/export' ? 'Exporting...' : 'Export P&L Workbook'}</span>
                 </button>
 
                 <button
@@ -1912,7 +1912,7 @@ export const Reports: React.FC = () => {
                   className="inline-flex items-center gap-2 px-3.5 py-2 bg-white dark:bg-[#173122] hover:bg-[#edf5ef] dark:hover:bg-[#1f422e] text-stone-800 dark:!text-amber-200 border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold shadow-xs transition cursor-pointer whitespace-nowrap disabled:opacity-50"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                  <span>{exportLoading === 'expenses/export' ? 'Exporting...' : 'Export Expenses (.xlsx)'}</span>
+                  <span>{exportLoading === 'expenses/export' ? 'Exporting...' : 'Export Expenses'}</span>
                 </button>
               </div>
             </div>

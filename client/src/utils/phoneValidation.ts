@@ -32,6 +32,9 @@ export function validateRequiredPhone10(raw?: string | null, fieldLabel = 'Phone
 export const AADHAAR_12_REGEX = /^\d{12}$/;
 export const SMART_CARD_12_REGEX = /^[A-Z0-9]{12}$/;
 export const PAN_10_REGEX = /^[A-Z0-9]{10}$/;
+export const VOTER_EPIC_REGEX = /^[A-Z]{3}\d{7}$/;
+export const VOTER_LEGACY_SLASH_REGEX = /^[A-Z]{2,3}\/\d{1,3}\/\d{1,4}\/\d{5,8}$/;
+export const BRANCH_CODE_REGEX = /^[A-Z0-9_-]{2,12}$/;
 
 /** Strips non-numeric characters and caps Aadhaar at 12 digits. */
 export function sanitizeAadhaarInput(raw: string): string {
@@ -115,6 +118,37 @@ export function validatePan10(raw?: string | null, opts: ClientKycValidationOpti
     Boolean(opts.required),
     legacyCleaned
   );
+}
+
+/** Validates Voter ID: rejects whitespace-only/garbage values while supporting 10-char EPIC (ABC1234567), legacy slash format (TN/12/084/102948), and short register Voter IDs. */
+export function validateVoterId(raw?: string | null, opts: ClientKycValidationOptions = {}): string | null {
+  const cleaned = String(raw ?? '').trim().toUpperCase();
+  const legacyCleaned =
+    opts.untouchedLegacyValue !== undefined
+      ? String(opts.untouchedLegacyValue ?? '').trim().toUpperCase()
+      : undefined;
+  const label = opts.fieldLabel || 'Voter ID Number';
+  if (!cleaned) return opts.required ? `${label} is required.` : null;
+  if (!opts.required && legacyCleaned !== undefined && cleaned === legacyCleaned) return null;
+  const compact = cleaned.replace(/\s+/g, '');
+  const alnumCount = compact.replace(/[^A-Z0-9]/g, '').length;
+  if (
+    VOTER_EPIC_REGEX.test(compact) ||
+    VOTER_LEGACY_SLASH_REGEX.test(compact) ||
+    (/^[A-Z0-9/-]{3,24}$/.test(compact) && alnumCount >= 3 && /[A-Z0-9]/.test(compact))
+  ) {
+    return null;
+  }
+  return `${label} must be a valid Voter ID (e.g. ABC1234567 or TN/12/084/102948).`;
+}
+
+export function validateBranchCode(raw?: string | null): string | null {
+  const cleaned = String(raw ?? '').trim().toUpperCase();
+  if (!cleaned) return 'Branch code is required.';
+  if (!BRANCH_CODE_REGEX.test(cleaned)) {
+    return 'Branch code must be 2–12 letters, numbers, "-" or "_" with no spaces.';
+  }
+  return null;
 }
 
 export const GUARDIAN_RELATIONS = ['W/O', 'D/O', 'S/O', 'C/O'] as const;

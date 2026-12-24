@@ -48,10 +48,11 @@ import {
   sanitizePanInput,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
-import { uiAlert } from '../utils/uiConfirm';
+import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 import { formatShortCustomerId, validateShortOrCanonicalCustomerId } from '../utils/loanNumber';
 
 const GlassCustomerTableSkeleton: React.FC = () => (
@@ -286,7 +287,7 @@ export const Customers: React.FC = () => {
       setEditFormError(cidCheck.message);
       return;
     }
-    if (!editFormData.name) {
+    if (!editFormData.name.trim()) {
       setEditFormError('Customer name is required');
       return;
     }
@@ -315,6 +316,11 @@ export const Customers: React.FC = () => {
       setEditFormError(panErr);
       return;
     }
+    const voterErr = validateVoterId(editFormData.voterIdNumber, { untouchedLegacyValue: editingCustomer?.voterIdNumber || '' });
+    if (voterErr) {
+      setEditFormError(voterErr);
+      return;
+    }
     const parsedEditLoc = editFormData.locationText.trim()
       ? parseLocationInput(editFormData.locationText)
       : null;
@@ -338,7 +344,7 @@ export const Customers: React.FC = () => {
       setFormError('Select a specific branch (not Consolidated) before registering a customer.');
       return;
     }
-    if (!formData.name) {
+    if (!formData.name.trim()) {
       setFormError('Customer name is required');
       return;
     }
@@ -365,6 +371,11 @@ export const Customers: React.FC = () => {
     const panErr = validatePan10(formData.panNumber);
     if (panErr) {
       setFormError(panErr);
+      return;
+    }
+    const voterErr = validateVoterId(formData.voterIdNumber);
+    if (voterErr) {
+      setFormError(voterErr);
       return;
     }
     const parsedNewLoc = formData.locationText.trim()
@@ -568,7 +579,7 @@ export const Customers: React.FC = () => {
               title="Export Customer Directory to Excel (Edit Permission Required)"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>{isExporting ? 'Exporting...' : 'Export Customers (.xlsx)'}</span>
+              <span>{isExporting ? 'Exporting...' : 'Export Customers'}</span>
             </button>
           )}
           {canEdit && !isConsolidated && (
@@ -720,7 +731,7 @@ export const Customers: React.FC = () => {
           <table className="w-full min-w-[820px] xl:min-w-0 xl:table-fixed text-left text-[11px]">
             <thead className="bg-[#edf5ef] text-[#164b29] font-bold uppercase tracking-wide border-b border-[#cde0d3]">
               <tr>
-                <th className="w-[13%] pl-3 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('customerId')}>
+                <th className="w-[9%] pl-3 pr-1 py-2.5 cursor-pointer select-none whitespace-nowrap" onClick={() => handleCustSort('customerId')}>
                   <div className="flex items-center gap-1">
                     <span>Customer ID</span>
                     {custSortCol === 'customerId' ? (
@@ -730,7 +741,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[16%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('name')}>
+                <th className="w-[17%] pl-1 pr-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('name')}>
                   <div className="flex items-center gap-1">
                     <span>Customer Name</span>
                     {custSortCol === 'name' ? (
@@ -740,7 +751,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[14%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('phone')}>
+                <th className="w-[15%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('phone')}>
                   <div className="flex items-center gap-1">
                     <span>Phone Numbers</span>
                     {custSortCol === 'phone' ? (
@@ -750,7 +761,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[12%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('area')}>
+                <th className="w-[13%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('area')}>
                   <div className="flex items-center gap-1">
                     <span>Operational Area</span>
                     {custSortCol === 'area' ? (
@@ -760,7 +771,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[16%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('group')}>
+                <th className="w-[20%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('group')}>
                   <div className="flex items-center gap-1">
                     <span>Assigned Group</span>
                     {custSortCol === 'group' ? (
@@ -770,7 +781,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[13%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('loan')}>
+                <th className="w-[15%] px-2 py-2.5 cursor-pointer select-none" onClick={() => handleCustSort('loan')}>
                   <div className="flex items-center gap-1">
                     <span>Loan Status & Balance</span>
                     {custSortCol === 'loan' ? (
@@ -780,7 +791,7 @@ export const Customers: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="w-[16%] pl-2 pr-3 py-2.5 text-right">Action</th>
+                <th className="w-[11%] pl-2 pr-3 py-2.5 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#dcebe0]">
@@ -789,8 +800,8 @@ export const Customers: React.FC = () => {
               ) : renderedCustomers.length > 0 ? (
                 renderedCustomers.map((c: any) => (
                   <tr key={c._id} className="hover:bg-[#f2f8f4] transition">
-                    <td className="pl-3 pr-2 py-2.5 font-mono font-bold text-stone-800 whitespace-normal break-all" title={c.customerId}>{formatShortCustomerId(c.customerId)}</td>
-                    <td className="px-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">
+                    <td className="pl-3 pr-1 py-2.5 font-mono font-bold text-stone-800 whitespace-nowrap" title={c.customerId}>{formatShortCustomerId(c.customerId)}</td>
+                    <td className="pl-1 pr-2 py-2.5 font-bold text-stone-900 whitespace-normal break-words leading-snug">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{c.name}</span>
                         {c.location?.lat != null && c.location?.lng != null && (
@@ -898,10 +909,10 @@ export const Customers: React.FC = () => {
                         <span className="text-stone-400 italic text-[11px]">Unassigned</span>
                       )}
                     </td>
-                    <td className="px-2 py-2.5">
+                    <td className="px-2 py-2.5 text-right">
                       {c.loan ? (
                         ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(c.loan.status) ? (
-                          <div className="space-y-0.5">
+                          <div className="space-y-0.5 flex flex-col items-end">
                             <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
                               c.loan.status === 'CLOSED_OD' || c.loan.status === 'OVERDUE'
                                 ? 'bg-rose-100 text-rose-800 border-rose-300 dark:text-rose-300'
@@ -934,7 +945,7 @@ export const Customers: React.FC = () => {
                             </div>
                           </div>
                         ) : c.loan.status === 'CLOSED' || c.loan.status === 'SETTLED' ? (
-                          <div className="space-y-0.5">
+                          <div className="space-y-0.5 flex flex-col items-end">
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-stone-200 text-stone-800 border border-stone-300">
                               <ShieldCheck className="w-2.5 h-2.5 text-stone-600" />
                               <span className="text-stone-800 dark:!text-stone-100">{formatLoanStatusLabel(c.loan.status)}</span>
@@ -1839,7 +1850,20 @@ export const Customers: React.FC = () => {
                   <button
                     type="button"
                     disabled={mergeCustMutation.isPending || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId || Boolean(crossBranchSelected)}
-                    onClick={() => {
+                    onClick={async () => {
+                      const srcName = selectedSource?.name || 'Source Customer';
+                      const srcCode = selectedSource?.customerId ? formatShortCustomerId(selectedSource.customerId) : mergeSourceId;
+                      const tgtName = selectedTarget?.name || 'Target Customer';
+                      const tgtCode = selectedTarget?.customerId ? formatShortCustomerId(selectedTarget.customerId) : mergeTargetId;
+                      const ok = await uiConfirm({
+                        title: 'Permanently Merge Duplicate Customer?',
+                        subtitle: `${srcName} (${srcCode}) → ${tgtName} (${tgtCode})`,
+                        message: `Are you sure you want to merge ${srcName} (${srcCode}) into ${tgtName} (${tgtCode})?`,
+                        details: 'All loans, installments, payments & KYC fields transfer to the primary profile and the duplicate customer ID will be permanently deleted.',
+                        tone: 'danger',
+                        confirmLabel: 'Yes, Merge & Delete Duplicate'
+                      });
+                      if (!ok) return;
                       mergeCustMutation.mutate({
                         sourceCustomerId: mergeSourceId,
                         targetCustomerId: mergeTargetId

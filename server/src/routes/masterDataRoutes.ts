@@ -20,7 +20,8 @@ import {
   normalizeGuardianRelation,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { parseExcelDate } from '../utils/dateUtils';
 import { calculateInstallmentDueDate, applyLoanTierAndBalanceGuard } from '../services/loanCalculator';
@@ -322,6 +323,10 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
       'voterIdNumber', 'panNumber', 'status', 'activeGroupId', 'notes'
     ];
 
+    if (req.body.name !== undefined && !String(req.body.name || '').trim()) {
+      res.status(400).json({ success: false, message: 'Customer name cannot be empty' });
+      return;
+    }
     if (req.body.phone !== undefined) {
       const phoneCheck = validatePhone10(req.body.phone, {
         fieldLabel: 'Customer Phone',
@@ -367,6 +372,13 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
         return;
       }
       req.body.panNumber = panCheck.value;
+    }
+    if (req.body.voterIdNumber !== undefined) {
+      const voterCheck = validateVoterId(req.body.voterIdNumber, { existingValue: customer.voterIdNumber });
+      if (!voterCheck.ok) {
+        res.status(400).json({ success: false, message: voterCheck.message });
+        return;
+      }
     }
     if (req.body.guardianRelation !== undefined) {
       req.body.guardianRelation = normalizeGuardianRelation(req.body.guardianRelation);
@@ -695,6 +707,11 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
         'repaymentFrequency', 'loanCategory', 'assignedStaffName', 'notes'
       ];
 
+      if (req.body.cycle !== undefined && (!Number.isFinite(Number(req.body.cycle)) || Number(req.body.cycle) < 1)) {
+        const err: any = new Error('Loan cycle must be at least 1');
+        err.statusCode = 400;
+        throw err;
+      }
       for (const f of fields) {
         if (req.body[f] !== undefined) {
           loan[f] = req.body[f];
@@ -1078,14 +1095,25 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
     const updatedPayment = await withTenant(located.tenant, async () => {
       const oldAllocAmounts = (payment.allocations || []).map((a: any) => Number(a.amount || 0));
 
-      if (receiptNumber) {
-        payment.receiptNumber = String(receiptNumber).trim().toUpperCase();
+      if (receiptNumber !== undefined) {
+        const cleanRec = String(receiptNumber || '').trim().toUpperCase();
+        if (!cleanRec) {
+          const err: any = new Error('Receipt number cannot be blank');
+          err.statusCode = 400;
+          throw err;
+        }
+        payment.receiptNumber = cleanRec;
       }
       if (paymentDate) {
         payment.paymentDate = parseExcelDate(paymentDate);
       }
       if (amount !== undefined) {
         const newAmt = Number(amount);
+        if (!Number.isFinite(newAmt) || newAmt <= 0) {
+          const err: any = new Error('Payment amount must be greater than zero');
+          err.statusCode = 400;
+          throw err;
+        }
         payment.amount = newAmt;
         if (payment.allocations && payment.allocations.length === 1) {
           payment.allocations[0].amount = newAmt;
@@ -1550,16 +1578,32 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
     const oldAccountType = String(tx.accountType || 'CASH').toUpperCase();
     const { vNo, transactionDate, type, accountType, category, description, amount } = req.body;
     const updatedTx = await withTenant(located.tenant, async () => {
-      if (vNo !== undefined) tx.vNo = String(vNo).trim();
+      if (vNo !== undefined) {
+        const cleanVNo = String(vNo || '').trim();
+        if (!cleanVNo) {
+          const err: any = new Error('Voucher number cannot be blank');
+          err.statusCode = 400;
+          throw err;
+        }
+        tx.vNo = cleanVNo;
+      }
       if (transactionDate) tx.transactionDate = parseExcelDate(transactionDate);
       if (type) tx.type = type;
       if (accountType) tx.accountType = accountType;
-      if (category) tx.category = String(category).trim().toUpperCase();
+      if (category !== undefined) {
+        const cleanCat = String(category || '').trim().toUpperCase();
+        if (!cleanCat) {
+          const err: any = new Error('Category cannot be blank');
+          err.statusCode = 400;
+          throw err;
+        }
+        tx.category = cleanCat;
+      }
       if (description !== undefined) tx.description = description;
       if (amount !== undefined) {
         const numAmt = Number(amount);
-        if (!Number.isFinite(numAmt) || numAmt < 0) {
-          const err: any = new Error('Transaction amount must be a valid non-negative number');
+        if (!Number.isFinite(numAmt) || numAmt <= 0) {
+          const err: any = new Error('Transaction amount must be greater than zero');
           err.statusCode = 400;
           throw err;
         }
@@ -1736,6 +1780,24 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
       status,
       remarks
     } = req.body;
+
+    const numericInstChecks: Array<[string, any]> = [
+      ['Expected Amount', expectedAmount],
+      ['Allocated Principal', allocatedPrincipal],
+      ['Allocated Interest', allocatedInterest],
+      ['Allocated Savings', allocatedSavings],
+      ['Paid Amount', paidAmount],
+      ['Balance Amount', balanceAmount]
+    ];
+    for (const [label, val] of numericInstChecks) {
+      if (val !== undefined) {
+        const numVal = Number(val);
+        if (!Number.isFinite(numVal) || numVal < 0) {
+          res.status(400).json({ success: false, message: `${label} cannot be negative or invalid.` });
+          return;
+        }
+      }
+    }
 
     const { updatedInst, targetBranchId } = await withTenant(located.tenant, async () => {
       if (dueDate) inst.dueDate = parseExcelDate(dueDate);
@@ -2317,9 +2379,25 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
 
     const beforeGrp = group.toObject ? group.toObject() : { ...group };
     const updatedGroup = await withTenant(located.tenant, async () => {
-      const { name, groupCode, collectionDay, area, staffName, collectorName, assignedStaffName, headName, headPhone, status, notes } = req.body;
-      if (name) group.name = name;
+      const { name, groupCode, collectionDay, area, staffName, collectorName, assignedStaffName, headName, headPhone, status, notes, cycle } = req.body;
+      if (name !== undefined && !String(name || '').trim()) {
+        const err: any = new Error('Group name cannot be empty');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (groupCode !== undefined && (!Number.isFinite(Number(groupCode)) || Number(groupCode) <= 0)) {
+        const err: any = new Error('Group code must be a positive number');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (cycle !== undefined && (!Number.isFinite(Number(cycle)) || Number(cycle) < 1)) {
+        const err: any = new Error('Lending cycle must be at least 1');
+        err.statusCode = 400;
+        throw err;
+      }
+      if (name !== undefined) group.name = String(name).trim();
       if (groupCode !== undefined) group.groupCode = Number(groupCode);
+      if (cycle !== undefined) group.cycle = Number(cycle);
       if (collectionDay) group.collectionDay = collectionDay;
       if (area !== undefined) group.area = area;
       if (staffName !== undefined) group.staffName = staffName;

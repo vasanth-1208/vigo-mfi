@@ -36,9 +36,9 @@ export const Logs: React.FC = () => {
   const [delSearch, setDelSearch] = useState('');
   const debouncedDelSearch = useDebounce(delSearch, 300);
   const [delPage, setDelPage] = useState(1);
-  const [delSort, setDelSort] = useState<SortState<'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt' | 'expiresAt'> | null>(null);
+  const [delSort, setDelSort] = useState<SortState<'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt'> | null>(null);
   const toggleDelSort = (
-    key: 'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt' | 'expiresAt',
+    key: 'sourcePage' | 'recordLabel' | 'amount' | 'details' | 'deletedByName' | 'deletedAt',
     defaultDir: SortDirection = 'asc'
   ) => {
     setDelSort((prev) =>
@@ -94,7 +94,7 @@ export const Logs: React.FC = () => {
     refetchInterval: 5 * 60 * 1000
   });
 
-  const { data: deletedData, isLoading: deletedLoading, dataUpdatedAt: deletedDataUpdatedAt } = useQuery({
+  const { data: deletedData, isLoading: deletedLoading } = useQuery({
     queryKey: ['deletedRecords7d', selectedBranchId, delSourceFilter, debouncedDelSearch.trim(), delPage],
     queryFn: () =>
       api.getDeletedRecords({
@@ -107,9 +107,6 @@ export const Logs: React.FC = () => {
     enabled: isDeleted7dMode,
     refetchInterval: 5 * 60 * 1000
   });
-
-  const [initialNowMs] = useState(() => Date.now());
-  const referenceNowMs = deletedDataUpdatedAt > 0 ? deletedDataUpdatedAt : initialNowMs;
 
   const deletedRecords: any[] = deletedData?.records || [];
   const delPagination = deletedData?.pagination || { page: 1, limit: 50, total: deletedRecords.length, pages: 1 };
@@ -288,7 +285,7 @@ export const Logs: React.FC = () => {
                         : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
                 }`}
               >
-                {st === 'DB_LOGS' ? 'DB LOGS' : st === 'DELETED_7D' ? 'DELETED (7D)' : st}
+                {st === 'DB_LOGS' ? 'DB LOGS' : st === 'DELETED_7D' ? 'DELETED ARCHIVE' : st}
               </button>
             ))}
           </div>
@@ -432,17 +429,17 @@ export const Logs: React.FC = () => {
         )}
       </div>
 
-      {/* SECTION 2: Immutable Audit Log History OR 7-Day Deleted Records Table */}
+      {/* SECTION 2: Immutable Audit Log History OR Permanent Deleted Records Table */}
       {isDeleted7dMode ? (
         <div className="bg-white/90 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-xs p-4 space-y-4">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
             <div>
               <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
                 <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                <span>Deleted Records Archive — Last 7 Days ({delPagination.total})</span>
+                <span>Deleted Records Archive ({delPagination.total})</span>
               </h2>
               <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
-                Stores any record deleted from any page for 7 days before automatic removal.
+                Permanent archive of records deleted across all pages (snapshots preserved permanently).
               </p>
             </div>
 
@@ -484,11 +481,11 @@ export const Logs: React.FC = () => {
 
           {deletedLoading ? (
             <div className="py-10 text-center text-xs text-stone-500 dark:text-stone-400">
-              Loading 7-day deleted archive...
+              Loading deleted archive...
             </div>
           ) : deletedRecords.length === 0 ? (
             <div className="py-10 text-center text-xs text-stone-500 dark:text-stone-400">
-              No deleted records found within the last 7 days.
+              No deleted records found.
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[#cde0d3] dark:border-[#244733]">
@@ -502,7 +499,7 @@ export const Logs: React.FC = () => {
                     <SortableTh label="Details" sortKey="details" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
                     <SortableTh label="Deleted By" sortKey="deletedByName" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
                     <SortableTh label="Deleted At (IST)" sortKey="deletedAt" sortState={delSort} onSort={toggleDelSort} defaultDir="desc" className="!px-3 !py-2.5" />
-                    <SortableTh label="Retention" sortKey="expiresAt" sortState={delSort} onSort={toggleDelSort} className="!px-3 !py-2.5" />
+                    <th className="px-3 py-2.5">Retention</th>
                     <th className="px-3 py-2.5 text-right">Snapshot</th>
                   </tr>
                 </thead>
@@ -514,8 +511,7 @@ export const Logs: React.FC = () => {
                         amount: (r: any) => Number(r.amount || 0),
                         details: (r: any) => (Array.isArray(r.summaryLines) ? r.summaryLines.join(' ') : r.reason || ''),
                         deletedByName: (r: any) => r.deletedByName || '',
-                        deletedAt: (r: any) => (r.deletedAt ? new Date(r.deletedAt).getTime() : 0),
-                        expiresAt: (r: any) => (r.expiresAt ? new Date(r.expiresAt).getTime() : 0)
+                        deletedAt: (r: any) => (r.deletedAt ? new Date(r.deletedAt).getTime() : 0)
                       })
                     : deletedRecords
                   ).map((rec: any, idx: number) => {
@@ -529,8 +525,6 @@ export const Logs: React.FC = () => {
                           timeZone: 'Asia/Kolkata'
                         })
                       : '-';
-                    const expMs = rec.expiresAt ? new Date(rec.expiresAt).getTime() - referenceNowMs : 0;
-                    const daysLeft = Math.max(0, Math.ceil(expMs / (24 * 60 * 60 * 1000)));
                     return (
                       <tr key={rec._id} className="hover:bg-[#edf5ef]/60 dark:hover:bg-[#163322]/60">
                         <td className="px-3 py-2.5 font-mono text-stone-500">{(delPage - 1) * 50 + idx + 1}</td>
@@ -572,8 +566,8 @@ export const Logs: React.FC = () => {
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap text-stone-600 dark:text-stone-300">{delTime}</td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300">
-                            {daysLeft}d left
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                            Permanent
                           </span>
                         </td>
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
@@ -921,7 +915,7 @@ export const Logs: React.FC = () => {
       </div>
       )}
 
-      {/* Snapshot Modal for 7-Day Deleted Record */}
+      {/* Snapshot Modal for Deleted Record */}
       {viewingDeletedItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4">
           <div className="bg-[#ffffff] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl max-w-2xl w-full p-5 space-y-3 shadow-2xl max-h-[85vh] flex flex-col">

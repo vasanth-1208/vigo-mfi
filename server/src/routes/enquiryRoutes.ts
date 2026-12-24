@@ -14,7 +14,8 @@ import {
   normalizeGuardianRelation,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { withTenant } from '../config/tenantContext';
@@ -106,11 +107,19 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
   try {
     const { place, membersCount, name, phone, amount, remarks } = req.body;
 
-    if (!place || !membersCount || !name || !amount) {
+    if (!String(place || '').trim() || !String(name || '').trim()) {
       res.status(400).json({
         success: false,
-        message: 'Place, members count, customer name, and requested amount are required'
+        message: 'Place and customer name are required'
       });
+      return;
+    }
+    if (!Number.isFinite(Number(membersCount)) || Number(membersCount) < 1) {
+      res.status(400).json({ success: false, message: 'Members count must be at least 1' });
+      return;
+    }
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+      res.status(400).json({ success: false, message: 'Requested loan amount must be greater than zero' });
       return;
     }
 
@@ -332,8 +341,9 @@ router.post('/:id/member-kyc', requirePagePermission('enquiries', 'EDIT'), async
       res.status(400).json({ success: false, message: aadharCheck.message });
       return;
     }
-    if (!voterIdNumber || !String(voterIdNumber).trim()) {
-      res.status(400).json({ success: false, message: 'Voter ID Number is required.' });
+    const voterCheck = validateVoterId(voterIdNumber, { required: true });
+    if (!voterCheck.ok) {
+      res.status(400).json({ success: false, message: voterCheck.message });
       return;
     }
     const panCheck = validatePan10(panNumber, { required: true });
@@ -604,6 +614,11 @@ router.post('/:id/kyc', requirePagePermission('enquiries', 'EDIT'), async (req: 
         const mAadharCheck = validateAadhaar12(m.aadharNumber, { required: true, fieldLabel: `Member #${i + 1} Aadhaar Number` });
         if (!mAadharCheck.ok) {
           res.status(400).json({ success: false, message: mAadharCheck.message });
+          return;
+        }
+        const mVoterCheck = validateVoterId(m.voterIdNumber, { required: true, fieldLabel: `Member #${i + 1} Voter ID Number` });
+        if (!mVoterCheck.ok) {
+          res.status(400).json({ success: false, message: mVoterCheck.message });
           return;
         }
         const mPanCheck = validatePan10(m.panNumber, { required: true, fieldLabel: `Member #${i + 1} PAN Card Number` });

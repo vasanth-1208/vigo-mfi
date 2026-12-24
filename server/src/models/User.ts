@@ -21,6 +21,16 @@ export interface IUser extends Document {
   branchPermissions?: BranchPermissionsMap;
   collectionsViewMode?: CollectionsViewMode;
   tokenVersion?: number;
+  lastSeenAt?: Date | null;
+  lastLoginAt?: Date | null;
+  lastClientType?: 'PWA' | 'BROWSER' | null;
+  isExplicitlyOffline?: boolean;
+  lastLocation?: {
+    lat?: number | null;
+    lng?: number | null;
+    accuracy?: number | null;
+    updatedAt?: Date | null;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -46,7 +56,17 @@ const UserSchema: Schema = new Schema(
       enum: ['MODERN', 'CLASSIC'],
       default: 'MODERN'
     },
-    tokenVersion: { type: Number, default: 1 }
+    tokenVersion: { type: Number, default: 1 },
+    lastSeenAt: { type: Date, default: null },
+    lastLoginAt: { type: Date, default: null },
+    lastClientType: { type: String, enum: ['PWA', 'BROWSER'], default: null },
+    isExplicitlyOffline: { type: Boolean, default: false },
+    lastLocation: {
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+      accuracy: { type: Number, default: null },
+      updatedAt: { type: Date, default: null }
+    }
   },
   { timestamps: true }
 );

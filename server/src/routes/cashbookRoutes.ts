@@ -2,7 +2,6 @@ import { Router, Request, Response } from 'express';
 import { CashTransaction } from '../models/CashTransaction';
 import { Branch } from '../models/Branch';
 import { Payment } from '../models/Payment';
-import { Installment } from '../models/Installment';
 import { User } from '../models/User';
 import { Loan } from '../models/Loan';
 import { Expense } from '../models/Expense';
@@ -247,6 +246,12 @@ const isMasterDataBackfillPayment = (p: any): boolean => {
 
 const ROLLOVER_ENGINE_START_DATE = '2026-12-17';
 
+const getRolloverLookbackStart = (dateKey: string): Date => {
+  const fallbackStart = new Date(`${dateKey}T00:00:00.000Z`);
+  fallbackStart.setUTCDate(fallbackStart.getUTCDate() - 365);
+  return fallbackStart;
+};
+
 type RolloverReason = 'AFTER_VAULT_CLOSE' | 'AFTER_S2_CLOSE' | 'UNAPPROVED_HANDOVER';
 
 const hasWorkflowDenomActivity = (denomDoc: any): boolean =>
@@ -328,9 +333,9 @@ async function getRolledInPaymentsForDate(
 ): Promise<any[]> {
   if (!branchId) return [];
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
-  const maxLookbackDays = 30;
-  const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
-  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - maxLookbackDays);
+  const maxLookbackDays = 365;
+  const lookbackStart = getRolloverLookbackStart(dateKey);
+  const lookbackStartKey = lookbackStart.toISOString().split('T')[0];
   const lookbackEnd = new Date(`${getPreviousDateKey(dateKey)}T23:59:59.999Z`);
   const workflowFloorStart = new Date(`${ROLLOVER_ENGINE_START_DATE}T00:00:00.000Z`);
 
@@ -368,6 +373,7 @@ async function getRolledInPaymentsForDate(
   let cursor = getPreviousDateKey(dateKey);
 
   for (let i = 0; i < maxLookbackDays; i++) {
+    if (cursor < lookbackStartKey) break;
     const dDoc = denomByKey.get(cursor) || null;
     const rawMeta = dDoc ? parseDayCloseMeta(dDoc) : null;
     const hasTrigger = Boolean(rawMeta?.hasRolloverTrigger);
@@ -533,8 +539,7 @@ const computeSingleDayTransactions = async (
   };
 
   const prevDateKey = getPreviousDateKey(dateKey);
-  const lookbackStart = new Date(`${dateKey}T00:00:00.000Z`);
-  lookbackStart.setUTCDate(lookbackStart.getUTCDate() - 30);
+  const lookbackStart = getRolloverLookbackStart(dateKey);
 
   const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc, earliestWorkflowDoc] = await Promise.all([
     summaryOnly
@@ -2172,7 +2177,7 @@ async function computeStaffAndDayBreakdown(
   const vaultClosedAtRaw = (todayDenomDoc as any)?.vaultClosedAt ? new Date((todayDenomDoc as any).vaultClosedAt) : null;
   const vaultClosedByName = String((todayDenomDoc as any)?.vaultClosedByName || '');
 
-  const [dayPayments, dayLedgerInsts, prevDayPayments, sameDaySettlementTxs] = await Promise.all([
+  const [dayPayments, prevDayPayments, sameDaySettlementTxs] = await Promise.all([
     Payment.find({
       ...(branchId ? { branchId } : {}),
       paymentDate: { $gte: startOfDay, $lte: endOfDay },
@@ -2187,20 +2192,6 @@ async function computeStaffAndDayBreakdown(
       })
       .populate('groupId', 'name groupCode staffId staffName')
       .populate('collectorId', '_id name username')
-      .lean(),
-    Installment.find({
-      ...(branchId ? { branchId } : {}),
-      paidDate: { $gte: startOfDay, $lte: endOfDay },
-      paidAmount: { $gt: 0 },
-      status: { $nin: ['DISCOUNT', 'WAIVED'] }
-    })
-      .select('paidAmount paidDate installmentNumber loanId groupId')
-      .populate({
-        path: 'loanId',
-        select: 'loanNumber assignedStaffId assignedStaffName customerId savingsReturnedBy',
-        populate: { path: 'customerId', select: 'name phone' }
-      })
-      .populate('groupId', 'name groupCode staffId staffName')
       .lean(),
     prevClosedByStaff.size > 0 && minPrevStart && maxPrevEnd
       ? Payment.find({
@@ -2454,7 +2445,6 @@ async function computeStaffAndDayBreakdown(
 
   const cashSettlementSessionByLoan = new Map<string, { staffKey: string; sessionNumber: 1 | 2 }>();
 
-  const coveredLoanIds = new Set<string>();
   const breakdownPayments: DenomPaymentEntry[] = [];
   let totalDayCollected = 0;
   let beforeCloseTotal = 0;
@@ -2464,7 +2454,6 @@ async function computeStaffAndDayBreakdown(
 
   for (const p of dayPayments as any[]) {
     const lid = String(p.loanId?._id || p.loanId || '');
-    if (lid) coveredLoanIds.add(lid);
     const key = resolveStaffKey(p.loanId, p.groupId, p.collectorId) || 'BRANCH_STAFF';
     const rawName = String(p.loanId?.assignedStaffName || p.groupId?.staffName || p.collectorId?.name || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
     const amt = Number(p.amount || 0);
@@ -2579,72 +2568,6 @@ async function computeStaffAndDayBreakdown(
       if (!prevMatch || isExplicitSettle || sessionNumber >= prevMatch.sessionNumber) {
         cashSettlementSessionByLoan.set(lid, { staffKey: key, sessionNumber });
       }
-    }
-  }
-
-  for (const inst of dayLedgerInsts as any[]) {
-    const lid = String(inst.loanId?._id || inst.loanId || '');
-    if (lid && coveredLoanIds.has(lid)) continue;
-    const key = resolveStaffKey(inst.loanId, inst.groupId) || 'BRANCH_STAFF';
-    const rawName = String(inst.loanId?.assignedStaffName || inst.groupId?.staffName || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
-    const amt = Number(inst.paidAmount || 0);
-    const custObj = inst.loanId?.customerId && typeof inst.loanId.customerId === 'object' ? inst.loanId.customerId : null;
-    const s1ClosedAt = key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession1ClosedAtMap, key) : undefined;
-    const s2ClosedAt = key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession2ClosedAtMap, key) : undefined;
-    const latestStaffClosedAt = s2ClosedAt || s1ClosedAt || undefined;
-    const recordedMs = new Date(inst.paidDate).getTime();
-
-    let sessionNumber: 1 | 2 = 1;
-    let sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' = 'SESSION_1';
-    if (s1ClosedAt && recordedMs > s1ClosedAt.getTime()) {
-      sessionNumber = 2;
-      sessionTag = s2ClosedAt && recordedMs > s2ClosedAt.getTime() ? 'POST_CLOSE' : 'SESSION_2';
-    }
-    const afterStaffClose = Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
-    const afterVaultClose = Boolean(vaultClosedAtRaw && recordedMs > vaultClosedAtRaw.getTime());
-    const isAfterAnyClose = afterStaffClose || afterVaultClose;
-
-    breakdownPayments.push({
-      id: `LEDGER-${inst._id}`,
-      receiptNumber: 'LEDGER',
-      loanId: lid,
-      loanNumber: inst.loanId?.loanNumber || '',
-      customerName: custObj?.name || 'Customer',
-      customerPhone: custObj?.phone || '',
-      groupName: inst.groupId?.name || 'Unknown Group',
-      staffName: rawName,
-      staffKey: key,
-      paymentMethod: 'CASH',
-      amount: amt,
-      paymentDate: inst.paidDate,
-      recordedAt: inst.paidDate,
-      afterStaffClose,
-      afterVaultClose,
-      isAfterAnyClose,
-      staffClosedAt: latestStaffClosedAt || null,
-      vaultClosedAt: vaultClosedAtRaw,
-      sessionNumber,
-      sessionTag
-    });
-    totalDayCollected += amt;
-    if (afterStaffClose) afterStaffCloseTotal += amt;
-    if (afterVaultClose) afterVaultCloseTotal += amt;
-    if (isAfterAnyClose) afterAnyCloseTotal += amt;
-    else beforeCloseTotal += amt;
-
-    if (key === 'BRANCH_STAFF') continue;
-    const entry = ensureStaffEntry(key, rawName);
-    if (sessionTag === 'SESSION_1') {
-      addToSessionTotals(entry.session1, amt, 'CASH', false);
-      entry.todayCollectedTotal += amt;
-      entry.grossTotal += amt;
-      entry.total += amt;
-      entry.cashTotal += amt;
-    } else if (sessionTag === 'SESSION_2') {
-      addToSessionTotals(entry.session2, amt, 'CASH', false);
-      if (!s2ClosedAt) entry.postCloseNextDayTotal += amt;
-    } else {
-      entry.postCloseNextDayTotal += amt;
     }
   }
 
@@ -3628,7 +3551,7 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
               if (amt <= 0) return;
               const sv = (doc.staffDenominations || []).find(
                 (sd: any) =>
-                  normalizeStaffNameKey(sd.staffName) === nKey &&
+                  isSameOrUnambiguousSingleWordStaff(normalizeStaffNameKey(sd.staffName), nKey) &&
                   (Number(sd.sessionNumber || 1) === 2 ? 2 : 1) === sn
               );
               if (sv?.approvalStatus !== 'APPROVED') {

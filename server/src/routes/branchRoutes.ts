@@ -9,7 +9,7 @@ import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, requirePagePermission } from '../middleware/roles';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { invalidateBranchScopeCache } from '../utils/branchScope';
-import { validatePhone10 } from '../utils/phoneValidation';
+import { validatePhone10, validateBranchCode } from '../utils/phoneValidation';
 import { registerSecondaryBranchId, withTenant } from '../config/tenantContext';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 import { ENV } from '../config/env';
@@ -47,6 +47,24 @@ router.get('/:id', async (req: Request, res: Response) => {
     res.status(500).json({ success: false, message: error.message });
   }
 });
+
+const validateCurrentAccountsPayload = (rawList: any): string | null => {
+  if (!Array.isArray(rawList)) return null;
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i] || {};
+    const acc = String(item.accountNumber || '').trim();
+    const lbl = String(item.label || '').trim();
+    const bal = Number(item.balance ?? 0);
+    if (!Number.isFinite(bal) || bal < 0) {
+      return `Current Account #${i + 1} balance cannot be negative.`;
+    }
+    const isAutoLabel = !lbl || lbl === 'Primary CA' || lbl === 'CA' || /^CA #\d+$/i.test(lbl);
+    if (!acc && (bal > 0 || !isAutoLabel)) {
+      return `Please enter an Account Number for "${lbl || `CA #${i + 1}`}" or remove that row.`;
+    }
+  }
+  return null;
+};
 
 const normalizeCurrentAccountsInput = (rawList: any, fallbackNumber?: string) => {
   const list = Array.isArray(rawList)
@@ -154,6 +172,16 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
       res.status(400).json({ success: false, message: 'Branch code and name are required' });
       return;
     }
+    const codeCheck = validateBranchCode(cleanCode);
+    if (!codeCheck.ok) {
+      res.status(400).json({ success: false, message: codeCheck.message });
+      return;
+    }
+    const caErr = validateCurrentAccountsPayload(currentAccounts);
+    if (caErr) {
+      res.status(400).json({ success: false, message: caErr });
+      return;
+    }
     const branchPhoneCheck = validatePhone10(phone, { fieldLabel: 'Branch Phone Number' });
     if (!branchPhoneCheck.ok) {
       res.status(400).json({ success: false, message: branchPhoneCheck.message });
@@ -209,8 +237,37 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
     }
     if (!assertBranchActionPermission(req, res, 'branches', 'EDIT', branch._id)) return;
 
-    if (code) branch.code = code;
-    if (name) branch.name = name;
+    if (code !== undefined) {
+      const codeCheck = validateBranchCode(code);
+      if (!codeCheck.ok) {
+        res.status(400).json({ success: false, message: codeCheck.message });
+        return;
+      }
+      branch.code = codeCheck.value;
+    }
+    if (name !== undefined) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        res.status(400).json({ success: false, message: 'Branch name cannot be empty' });
+        return;
+      }
+      branch.name = cleanName;
+    }
+    if (currentAccounts !== undefined) {
+      const caErr = validateCurrentAccountsPayload(currentAccounts);
+      if (caErr) {
+        res.status(400).json({ success: false, message: caErr });
+        return;
+      }
+    }
+    if (cashBalance !== undefined && (!Number.isFinite(Number(cashBalance)) || Number(cashBalance) < 0)) {
+      res.status(400).json({ success: false, message: 'Cash balance cannot be negative.' });
+      return;
+    }
+    if (bankBalance !== undefined && (!Number.isFinite(Number(bankBalance)) || Number(bankBalance) < 0)) {
+      res.status(400).json({ success: false, message: 'Bank balance cannot be negative.' });
+      return;
+    }
     if (address !== undefined) branch.address = address;
     if (phone !== undefined) {
       const branchPhoneCheck = validatePhone10(phone, {

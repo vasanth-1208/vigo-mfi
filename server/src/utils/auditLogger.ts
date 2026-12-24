@@ -202,8 +202,6 @@ export interface ArchiveDeletedRecordInput {
   snapshot?: any;
 }
 
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
 export async function archiveDeletedRecord(input: ArchiveDeletedRecordInput): Promise<void> {
   try {
     const branchIdStr = input.branchId ? String(input.branchId) : '';
@@ -260,7 +258,7 @@ export async function archiveDeletedRecord(input: ArchiveDeletedRecordInput): Pr
         summaryLines: Array.isArray(input.summaryLines) ? input.summaryLines.filter(Boolean) : [],
         snapshot: plainSnap,
         deletedAt: now,
-        expiresAt: new Date(now.getTime() + SEVEN_DAYS_MS)
+        expiresAt: null
       })
     );
   } catch (err) {

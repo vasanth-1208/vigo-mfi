@@ -4,7 +4,7 @@ import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } fr
 import { api } from '../services/api';
 import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { sanitizePhoneInput, validateOptionalPhone10, validateBranchCode } from '../utils/phoneValidation';
 import { BranchCardConfig, EMPTY_COLLECTION_CARD_CONFIG, mergeCardConfig } from '../utils/collectionCardConfig';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
@@ -132,6 +132,11 @@ export const Branches: React.FC = () => {
       setEditBranchError('Branch name and code are required');
       return;
     }
+    const codeErr = validateBranchCode(cleanCode);
+    if (codeErr) {
+      setEditBranchError(codeErr);
+      return;
+    }
     const brPhErr = validateOptionalPhone10(editBranchForm.phone, 'Branch Phone Number', editingBranch?.phone || '');
     if (brPhErr) {
       setEditBranchError(brPhErr);
@@ -142,8 +147,31 @@ export const Branches: React.FC = () => {
       setEditBranchError(cardPhErr);
       return;
     }
+    for (let i = 0; i < editBranchForm.currentAccounts.length; i++) {
+      const ca = editBranchForm.currentAccounts[i];
+      const acc = (ca.accountNumber || '').trim();
+      const lbl = (ca.label || '').trim();
+      const bal = Number(ca.balance ?? 0);
+      if (!Number.isFinite(bal) || bal < 0) {
+        setEditBranchError(`Current Account #${i + 1} balance cannot be negative.`);
+        return;
+      }
+      const isAutoLbl = !lbl || lbl === 'Primary CA' || lbl === 'CA' || /^CA #\d+$/i.test(lbl);
+      if (!acc && (bal > 0 || !isAutoLbl)) {
+        setEditBranchError(`Please enter an Account Number for "${lbl || `CA #${i + 1}`}" or remove that row.`);
+        return;
+      }
+    }
     const parsedCash = Number(editBranchForm.cashBalance);
     const parsedBank = Number(editBranchForm.bankBalance);
+    if (Number.isFinite(parsedCash) && parsedCash < 0) {
+      setEditBranchError('Cash Balance cannot be negative.');
+      return;
+    }
+    if (Number.isFinite(parsedBank) && parsedBank < 0) {
+      setEditBranchError('Bank Balance cannot be negative.');
+      return;
+    }
     const cleanedCAs = editBranchForm.currentAccounts
       .map((ca) => ({
         ...(ca._id ? { _id: ca._id } : {}),
@@ -189,11 +217,34 @@ export const Branches: React.FC = () => {
     e.preventDefault();
     const cleanCode = formData.code.trim().toUpperCase();
     const cleanName = formData.name.trim();
-    if (!cleanCode || !cleanName) return;
+    if (!cleanCode || !cleanName) {
+      uiAlert('Branch code and name are required.');
+      return;
+    }
+    const codeErr = validateBranchCode(cleanCode);
+    if (codeErr) {
+      uiAlert(codeErr);
+      return;
+    }
     const brPhErr = validateOptionalPhone10(formData.phone, 'Branch Phone');
     if (brPhErr) {
       uiAlert(brPhErr);
       return;
+    }
+    for (let i = 0; i < formData.currentAccounts.length; i++) {
+      const ca = formData.currentAccounts[i];
+      const acc = (ca.accountNumber || '').trim();
+      const lbl = (ca.label || '').trim();
+      const bal = Number(ca.balance ?? 0);
+      if (!Number.isFinite(bal) || bal < 0) {
+        uiAlert(`Current Account #${i + 1} balance cannot be negative.`);
+        return;
+      }
+      const isAutoLbl = !lbl || lbl === 'Primary CA' || lbl === 'CA' || /^CA #\d+$/i.test(lbl);
+      if (!acc && (bal > 0 || !isAutoLbl)) {
+        uiAlert(`Please enter an Account Number for "${lbl || `CA #${i + 1}`}" or remove that row.`);
+        return;
+      }
     }
     const cleanedCAs = formData.currentAccounts
       .map((ca) => ({

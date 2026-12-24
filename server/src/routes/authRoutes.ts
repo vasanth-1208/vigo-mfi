@@ -5,7 +5,14 @@ import { User } from '../models/User';
 import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { ENV } from '../config/env';
-import { authenticate, invalidateUserAuthCache } from '../middleware/auth';
+import {
+  authenticate,
+  invalidateUserAuthCache,
+  markUserLoggedIn,
+  markUserOffline,
+  sanitizeUserLocationInput,
+  updateUserLiveLocation
+} from '../middleware/auth';
 import { withTenant } from '../config/tenantContext';
 
 const router = Router();
@@ -171,6 +178,7 @@ router.post('/login', async (req: Request, res: Response) => {
     // Session Security Policy:
     // - ONLY Mobile installed PWA gets 5-day persistent session (5d); Laptop/Desktop PWAs and all browsers get 6 hours (6h).
     const isPwaClient = clientType === 'PWA' && !isDesktopClientRequest(req);
+    const resolvedClientType = isPwaClient ? 'PWA' : 'BROWSER';
     const expiresIn = isPwaClient ? '5d' : '6h';
 
     const token = jwt.sign(
@@ -186,11 +194,17 @@ router.post('/login', async (req: Request, res: Response) => {
       { expiresIn }
     );
 
+    await markUserLoggedIn(
+      user._id.toString(),
+      resolvedClientType,
+      sanitizeUserLocationInput(req.body?.location || req.headers['x-user-location'])
+    );
+
     res.json({
       success: true,
       token,
       expiresIn,
-      clientType: isPwaClient ? 'PWA' : 'BROWSER',
+      clientType: resolvedClientType,
       user: {
         id: user._id.toString(),
         _id: user._id.toString(),
@@ -242,6 +256,52 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
   }
 });
 
+// Explicitly mark the signed-in user offline on manual logout (saving closing coordinates if available)
+router.post('/logout', authenticate, async (req: Request, res: Response) => {
+  try {
+    const uid = String(req.user?.id || req.user?._id || '');
+    const loc = sanitizeUserLocationInput(req.body?.location || req.body || req.headers['x-user-location']);
+    if (uid) {
+      await markUserOffline(uid, loc);
+      invalidateUserAuthCache(uid);
+    }
+    res.json({ success: true, message: 'Logged out' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Mark tab/PWA closed or inactive with final known GPS coordinates (does not invalidate JWT)
+router.post('/offline', authenticate, async (req: Request, res: Response) => {
+  try {
+    const uid = String(req.user?.id || req.user?._id || '');
+    const loc = sanitizeUserLocationInput(req.body?.location || req.body || req.headers['x-user-location']);
+    if (uid) {
+      await markUserOffline(uid, loc);
+    }
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Lightweight live coordinates update for currently active online users
+router.post('/location', authenticate, async (req: Request, res: Response) => {
+  try {
+    const uid = String(req.user?.id || req.user?._id || '');
+    const loc = sanitizeUserLocationInput(req.body?.location || req.body || req.headers['x-user-location']);
+    if (!uid || !loc) {
+      res.status(400).json({ success: false, message: 'Valid latitude and longitude are required' });
+      return;
+    }
+    const hdrClient = String(req.headers['x-client-type'] || '').trim().toUpperCase() === 'PWA' ? 'PWA' : 'BROWSER';
+    await updateUserLiveLocation(uid, hdrClient, loc);
+    res.json({ success: true, lastLocation: { ...loc, updatedAt: new Date(loc.updatedAt).toISOString() } });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // Force-logout every active user session across browsers and PWAs (MAIN_ADMIN only)
 router.post('/logout-all', authenticate, async (req: Request, res: Response) => {
   try {
@@ -250,8 +310,9 @@ router.post('/logout-all', authenticate, async (req: Request, res: Response) => 
       return;
     }
     const result = await withTenant('PP', () =>
-      User.updateMany({}, { $inc: { tokenVersion: 1 } })
+      User.updateMany({}, { $inc: { tokenVersion: 1 }, $set: { isExplicitlyOffline: true } })
     );
+    await markUserOffline();
     invalidateUserAuthCache();
     res.json({
       success: true,

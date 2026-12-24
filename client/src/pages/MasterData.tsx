@@ -58,7 +58,8 @@ import {
   sanitizePanInput,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 
@@ -88,6 +89,36 @@ const tabToPath: Record<MasterTab, string> = {
 // ==============================================================
 // REUSABLE INLINE EDITABLE CELL COMPONENTS
 // ==============================================================
+
+const parseNonNegAmountOrThrow = (raw: string, label: string): number => {
+  const num = Number(raw);
+  if (!raw.trim() || !Number.isFinite(num) || num < 0) {
+    const msg = `${label} must be a valid non-negative number.`;
+    uiAlert(msg);
+    throw new Error(msg);
+  }
+  return num;
+};
+
+const parsePositiveAmountOrThrow = (raw: string, label: string): number => {
+  const num = Number(raw);
+  if (!raw.trim() || !Number.isFinite(num) || num <= 0) {
+    const msg = `${label} must be greater than zero.`;
+    uiAlert(msg);
+    throw new Error(msg);
+  }
+  return num;
+};
+
+const requireNonEmptyInlineOrThrow = (raw: string, label: string): string => {
+  const clean = raw.trim();
+  if (!clean) {
+    const msg = `${label} cannot be blank.`;
+    uiAlert(msg);
+    throw new Error(msg);
+  }
+  return clean;
+};
 
 interface InlineTextCellProps {
   value: string | number;
@@ -2114,7 +2145,7 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono font-black text-stone-900"
                                     onSave={async (val) => {
-                                      const exp = parseFloat(val) || 0;
+                                      const exp = parseNonNegAmountOrThrow(val, 'Expected Amount');
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
                                         data: {
@@ -2132,9 +2163,10 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono text-stone-600"
                                     onSave={async (val) => {
+                                      const p = parseNonNegAmountOrThrow(val, 'Allocated Principal');
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
-                                        data: { allocatedPrincipal: parseFloat(val) || 0 }
+                                        data: { allocatedPrincipal: p }
                                       });
                                     }}
                                   />
@@ -2146,9 +2178,10 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono text-stone-600"
                                     onSave={async (val) => {
+                                      const i = parseNonNegAmountOrThrow(val, 'Allocated Interest');
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
-                                        data: { allocatedInterest: parseFloat(val) || 0 }
+                                        data: { allocatedInterest: i }
                                       });
                                     }}
                                   />
@@ -2160,9 +2193,10 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono text-stone-600"
                                     onSave={async (val) => {
+                                      const s = parseNonNegAmountOrThrow(val, 'Allocated Savings');
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
-                                        data: { allocatedSavings: parseFloat(val) || 0 }
+                                        data: { allocatedSavings: s }
                                       });
                                     }}
                                   />
@@ -2174,7 +2208,7 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono font-bold text-emerald-700"
                                     onSave={async (val) => {
-                                      const paid = parseFloat(val) || 0;
+                                      const paid = parseNonNegAmountOrThrow(val, 'Paid Amount');
                                       const exp = ins.expectedAmount || 0;
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
@@ -2195,9 +2229,10 @@ export const MasterData: React.FC = () => {
                                     prefix="₹"
                                     className="font-mono font-bold text-rose-700"
                                     onSave={async (val) => {
+                                      const bal = parseNonNegAmountOrThrow(val, 'Remaining Balance');
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
-                                        data: { balanceAmount: parseFloat(val) || 0 }
+                                        data: { balanceAmount: bal }
                                       });
                                     }}
                                   />
@@ -2452,9 +2487,10 @@ export const MasterData: React.FC = () => {
                             value={c.name}
                             className="font-bold text-stone-900"
                             onSave={async (val) => {
+                              const clean = requireNonEmptyInlineOrThrow(val, 'Customer Name');
                               await updateCustMutation.mutateAsync({
                                 id: c._id,
-                                data: { name: val }
+                                data: { name: clean }
                               });
                             }}
                           />
@@ -3010,9 +3046,10 @@ export const MasterData: React.FC = () => {
                             nowrap={true}
                             className="font-mono font-bold text-[#164b29] whitespace-nowrap shrink-0"
                             onSave={async (val) => {
+                              const clean = requireNonEmptyInlineOrThrow(val, 'Receipt Number');
                               await updateMasterPaymentMutation.mutateAsync({
                                 id: p._id,
-                                data: { receiptNumber: val }
+                                data: { receiptNumber: clean.toUpperCase() }
                               });
                             }}
                           />
@@ -3095,9 +3132,10 @@ export const MasterData: React.FC = () => {
                             prefix="₹"
                             className="font-mono font-black text-stone-900 whitespace-nowrap justify-end"
                             onSave={async (val) => {
+                              const amt = parsePositiveAmountOrThrow(val, 'Payment Amount');
                               await updateMasterPaymentMutation.mutateAsync({
                                 id: p._id,
-                                data: { amount: parseFloat(val) || 0 }
+                                data: { amount: amt }
                               });
                             }}
                           />
@@ -3355,9 +3393,10 @@ export const MasterData: React.FC = () => {
                             nowrap={true}
                             className="font-mono font-bold text-[#164b29] whitespace-nowrap shrink-0"
                             onSave={async (val) => {
+                              const clean = requireNonEmptyInlineOrThrow(val, 'Voucher Number');
                               await updateMasterTxMutation.mutateAsync({
                                 id: tx._id,
-                                data: { vNo: val }
+                                data: { vNo: clean }
                               });
                             }}
                           />
@@ -3419,9 +3458,10 @@ export const MasterData: React.FC = () => {
                             wrap={true}
                             className="font-bold text-stone-900 leading-snug whitespace-normal break-words"
                             onSave={async (val) => {
+                              const clean = requireNonEmptyInlineOrThrow(val, 'Category');
                               await updateMasterTxMutation.mutateAsync({
                                 id: tx._id,
-                                data: { category: val }
+                                data: { category: clean }
                               });
                             }}
                           />
@@ -3447,9 +3487,10 @@ export const MasterData: React.FC = () => {
                             prefix="₹"
                             className={`font-mono font-black whitespace-nowrap justify-end ${tx.type === 'CREDIT' ? 'text-emerald-700' : 'text-rose-700'}`}
                             onSave={async (val) => {
+                              const amt = parsePositiveAmountOrThrow(val, 'Transaction Amount');
                               await updateMasterTxMutation.mutateAsync({
                                 id: tx._id,
-                                data: { amount: parseFloat(val) || 0 }
+                                data: { amount: amt }
                               });
                             }}
                           />
@@ -3561,6 +3602,10 @@ export const MasterData: React.FC = () => {
                   uiAlert(cidCheck.message);
                   return;
                 }
+                if (!String(custForm.name || '').trim()) {
+                  uiAlert('Customer Full Name is required.');
+                  return;
+                }
                 const phErr = validateOptionalPhone10(custForm.phone, 'Primary Mobile Phone', editingCustomer?.phone || '');
                 if (phErr) {
                   uiAlert(phErr);
@@ -3586,7 +3631,12 @@ export const MasterData: React.FC = () => {
                   uiAlert(panErr);
                   return;
                 }
-                updateCustMutation.mutate({ id: editingCustomer._id, data: custForm });
+                const voterErr = validateVoterId(custForm.voterIdNumber, { untouchedLegacyValue: editingCustomer?.voterIdNumber || '' });
+                if (voterErr) {
+                  uiAlert(voterErr);
+                  return;
+                }
+                updateCustMutation.mutate({ id: editingCustomer._id, data: { ...custForm, name: String(custForm.name).trim() } });
               }}
               className="space-y-3.5"
             >
@@ -3815,6 +3865,10 @@ export const MasterData: React.FC = () => {
                 const lnCheck = validateShortOrCanonicalLoanNumber(loanForm.loanNumber);
                 if (!lnCheck.ok) {
                   uiAlert(lnCheck.message);
+                  return;
+                }
+                if (!Number.isFinite(Number(loanForm.cycle)) || Number(loanForm.cycle) < 1) {
+                  uiAlert('Loan Cycle must be at least 1.');
                   return;
                 }
                 updateLoanMutation.mutate({ id: editingLoan._id, data: loanForm });
@@ -4073,6 +4127,13 @@ export const MasterData: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const exp = Number(instForm.expectedAmount ?? 0);
+                const paid = Number(instForm.paidAmount ?? 0);
+                const bal = Number(instForm.balanceAmount ?? 0);
+                if (!Number.isFinite(exp) || exp < 0 || !Number.isFinite(paid) || paid < 0 || !Number.isFinite(bal) || bal < 0) {
+                  uiAlert('Expected, Paid, and Remaining Balance amounts cannot be negative.');
+                  return;
+                }
                 updateInstMutation.mutate({ id: editingInstallment._id, data: instForm });
               }}
               className="space-y-3.5"
@@ -4243,7 +4304,20 @@ export const MasterData: React.FC = () => {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                updateGroupMutation.mutate({ id: editingGroup._id, data: grpForm });
+                const cleanName = String(grpForm.name || '').trim();
+                if (!cleanName) {
+                  uiAlert('Group Name cannot be blank.');
+                  return;
+                }
+                const codeNum = Number(grpForm.groupCode);
+                if (!Number.isFinite(codeNum) || codeNum <= 0) {
+                  uiAlert('Group Code must be a positive number.');
+                  return;
+                }
+                updateGroupMutation.mutate({
+                  id: editingGroup._id,
+                  data: { ...grpForm, name: cleanName, groupCode: Math.trunc(codeNum) }
+                });
               }}
               className="space-y-3.5"
             >
@@ -4608,7 +4682,20 @@ export const MasterData: React.FC = () => {
                   <button
                     type="button"
                     disabled={mergeCustMutation.isPending || !mergeSourceId || !mergeTargetId || mergeSourceId === mergeTargetId || Boolean(crossBranchSelected)}
-                    onClick={() => {
+                    onClick={async () => {
+                      const srcName = selectedSource?.name || 'Source Customer';
+                      const srcCode = selectedSource?.customerId ? formatShortCustomerId(selectedSource.customerId) : mergeSourceId;
+                      const tgtName = selectedTarget?.name || 'Target Customer';
+                      const tgtCode = selectedTarget?.customerId ? formatShortCustomerId(selectedTarget.customerId) : mergeTargetId;
+                      const ok = await uiConfirm({
+                        title: 'Permanently Merge Duplicate Customer?',
+                        subtitle: `${srcName} (${srcCode}) → ${tgtName} (${tgtCode})`,
+                        message: `Are you sure you want to merge ${srcName} (${srcCode}) into ${tgtName} (${tgtCode})?`,
+                        details: 'All loans, installments, payments & KYC fields transfer to the primary profile and the duplicate customer ID will be permanently deleted.',
+                        tone: 'danger',
+                        confirmLabel: 'Yes, Merge & Delete Duplicate'
+                      });
+                      if (!ok) return;
                       mergeCustMutation.mutate({
                         sourceCustomerId: mergeSourceId,
                         targetCustomerId: mergeTargetId

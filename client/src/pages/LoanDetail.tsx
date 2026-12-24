@@ -31,7 +31,7 @@ import { formatShortCustomerId, formatShortLoanNumber, formatProductTierName, va
 import { sanitizePhoneInput, validateOptionalPhone10, formatGuardianDisplay } from '../utils/phoneValidation';
 import { CustomerLocationModal } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl } from '../utils/location';
-import { uiAlert } from '../utils/uiConfirm';
+import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 
@@ -215,7 +215,15 @@ export const LoanDetail: React.FC = () => {
     e.preventDefault();
     const lnCheck = validateShortOrCanonicalLoanNumber(editLoanForm.loanNumber);
     if (!lnCheck.ok) {
-      setEditLoanError(lnCheck.message);
+      setEditLoanError(('message' in lnCheck && lnCheck.message) || 'Invalid Loan Account format.');
+      return;
+    }
+    if (!String(editLoanForm.customerName || '').trim()) {
+      setEditLoanError('Customer Full Name cannot be blank.');
+      return;
+    }
+    if (!Number.isFinite(Number(editLoanForm.cycle)) || Number(editLoanForm.cycle) < 1) {
+      setEditLoanError('Loan Cycle must be at least 1.');
       return;
     }
     const custPhErr = validateOptionalPhone10(
@@ -565,14 +573,36 @@ export const LoanDetail: React.FC = () => {
           {canEditLoan && (loan.status === 'VERIFIED' || loan.status === 'SUBMITTED' || loan.status === 'PENDING_VERIFICATION') && (
             <>
               <button
-                onClick={() => approveMutation.mutate()}
+                onClick={async () => {
+                  const custName = loan.customerId?.name || loan.customerName || 'Customer';
+                  const ok = await uiConfirm({
+                    title: 'Approve Loan Application?',
+                    subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
+                    message: `Are you sure you want to approve this ₹${Number(loan.principal || 0).toLocaleString('en-IN')} loan application?`,
+                    details: 'Once approved, the loan will be ready for disbursement to the branch vault.',
+                    tone: 'info',
+                    confirmLabel: 'Yes, Approve'
+                  });
+                  if (ok) approveMutation.mutate();
+                }}
                 disabled={approveMutation.isPending}
                 className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50"
               >
                 {approveMutation.isPending ? 'Approving...' : 'Approve Application'}
               </button>
               <button
-                onClick={() => rejectMutation.mutate()}
+                onClick={async () => {
+                  const custName = loan.customerId?.name || loan.customerName || 'Customer';
+                  const ok = await uiConfirm({
+                    title: 'Reject Loan Application?',
+                    subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
+                    message: `Are you sure you want to reject this ₹${Number(loan.principal || 0).toLocaleString('en-IN')} loan application?`,
+                    details: 'The loan application status will be set to REJECTED.',
+                    tone: 'danger',
+                    confirmLabel: 'Yes, Reject Loan'
+                  });
+                  if (ok) rejectMutation.mutate();
+                }}
                 disabled={rejectMutation.isPending}
                 className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50"
               >
@@ -583,7 +613,18 @@ export const LoanDetail: React.FC = () => {
 
           {canEditLoan && loan.status === 'APPROVED' && (
             <button
-              onClick={() => disburseMutation.mutate()}
+              onClick={async () => {
+                const custName = loan.customerId?.name || loan.customerName || 'Customer';
+                const ok = await uiConfirm({
+                  title: 'Disburse Loan from Vault?',
+                  subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
+                  message: `Are you sure you want to disburse ₹${Number(loan.principal || 0).toLocaleString('en-IN')} principal and activate the repayment schedule?`,
+                  details: 'This immediately records a Cashbook DEBIT outflow and reduces the Branch Cash balance.',
+                  tone: 'warning',
+                  confirmLabel: 'Yes, Disburse Loan'
+                });
+                if (ok) disburseMutation.mutate();
+              }}
               disabled={disburseMutation.isPending}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
             >
@@ -1237,7 +1278,7 @@ export const LoanDetail: React.FC = () => {
                     : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950 dark:bg-stone-800 dark:hover:bg-stone-700 dark:border-amber-700/60 dark:text-amber-200'
                 }`}
               >
-                <span>Closed loan without collecting savings</span>
+                <span>Add remark only Closed loan without collecting savings</span>
               </button>
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Payment Method</label>
@@ -1304,7 +1345,7 @@ export const LoanDetail: React.FC = () => {
               </button>
               {canEditLoan ? (
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const totalBalance = quote?.outstandingTotal ?? outstandingTotal ?? 0;
                     const discountVal = Math.min(totalBalance, Math.max(0, manualDiscount || 0));
                     const netPayoffAmount = Math.max(0, totalBalance - discountVal);
@@ -1312,6 +1353,16 @@ export const LoanDetail: React.FC = () => {
                     const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
                     const firstCa = branchObj?.currentAccounts?.[0];
                     const chosenCaId = settleMethod === 'BANK_TRANSFER' ? (settleCaId || firstCa?._id || '') : '';
+                    const custName = loan.customerId?.name || loan.customerName || 'Customer';
+                    const ok = await uiConfirm({
+                      title: 'Confirm Pre Close & Loan Settlement?',
+                      subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
+                      message: `Are you sure you want to settle and close this loan for ₹${netPayoffAmount.toLocaleString('en-IN')} via ${settleMethod === 'BANK_TRANSFER' ? 'Bank Transfer (Current Account)' : settleMethod} on ${settleDate}?`,
+                      details: `Discount: ₹${discountVal.toLocaleString('en-IN')} • Savings: ${savingsReturnOption === 'HOLD' ? 'Hold in Vault (Return Later)' : 'Return Now to Customer'}`,
+                      tone: 'warning',
+                      confirmLabel: 'Yes, Pre Close Loan'
+                    });
+                    if (!ok) return;
 
                     settleMutation.mutate({
                       paymentMethod: settleMethod,
@@ -1392,7 +1443,21 @@ export const LoanDetail: React.FC = () => {
                 <button
                   type="button"
                   disabled={assignStaffMutation.isPending || !selectedStaffId}
-                  onClick={() => assignStaffMutation.mutate(selectedStaffId)}
+                  onClick={async () => {
+                    const nextStaff =
+                      selectedStaffId === 'MANAGER'
+                        ? 'Branch Manager (Self)'
+                        : (staffUsers.find((st: any) => String(st._id) === String(selectedStaffId))?.name || 'Selected Staff');
+                    const custName = loan.customerId?.name || 'Customer';
+                    const ok = await uiConfirm({
+                      title: 'Transfer Assigned Staff?',
+                      subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
+                      message: `Are you sure you want to transfer this loan from ${loan.assignedStaffName || 'Branch Manager'} to ${nextStaff}?`,
+                      tone: 'warning',
+                      confirmLabel: 'Yes, Transfer Staff'
+                    });
+                    if (ok) assignStaffMutation.mutate(selectedStaffId);
+                  }}
                   className="px-4 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {assignStaffMutation.isPending ? 'Transferring...' : 'Transfer Staff'}

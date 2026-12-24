@@ -439,8 +439,12 @@ async function resolveStaffByNameInBranch(branchId: any, staffName: string) {
 router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { name, collectionDay, area, staffId, staffName, headCustomerId, headName, headPhone, cycle } = req.body;
-    if (!name || !collectionDay) {
-      res.status(400).json({ success: false, message: 'Name and collectionDay are required' });
+    if (!String(name || '').trim() || !collectionDay) {
+      res.status(400).json({ success: false, message: 'Group name and collection day are required' });
+      return;
+    }
+    if (req.body.groupCode !== undefined && (!Number.isFinite(Number(req.body.groupCode)) || Number(req.body.groupCode) <= 0)) {
+      res.status(400).json({ success: false, message: 'Group code must be greater than zero' });
       return;
     }
     const headPhoneCheck = validatePhone10(headPhone, { fieldLabel: 'Group Head Phone' });
@@ -522,6 +526,15 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
 
     const result = await withTenant(located.tenant, async () => {
       const { name, groupCode, collectionDay, area, staffId, staffName, headName, headPhone, status, cycle } = req.body;
+      if (name !== undefined && !String(name || '').trim()) {
+        return { errorStatus: 400, errorMessage: 'Group name cannot be empty' };
+      }
+      if (groupCode !== undefined && (!Number.isFinite(Number(groupCode)) || Number(groupCode) <= 0)) {
+        return { errorStatus: 400, errorMessage: 'Group code must be a positive number' };
+      }
+      if (cycle !== undefined && (!Number.isFinite(Number(cycle)) || Number(cycle) < 1)) {
+        return { errorStatus: 400, errorMessage: 'Lending cycle must be at least 1' };
+      }
       if (groupCode !== undefined && Number(groupCode) !== group.groupCode) {
         const dupCode = await Group.findOne({ branchId: group.branchId, groupCode: Number(groupCode), _id: { $ne: group._id } }).lean();
         if (dupCode) {
@@ -529,7 +542,7 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
         }
         group.groupCode = Number(groupCode);
       }
-      if (name) group.name = name;
+      if (name !== undefined) group.name = String(name).trim();
       if (collectionDay) group.collectionDay = collectionDay;
       if (area !== undefined) group.area = area;
       if (staffId !== undefined) group.staffId = staffId || null;

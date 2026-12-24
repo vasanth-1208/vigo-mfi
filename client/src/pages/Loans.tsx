@@ -13,7 +13,8 @@ import {
   sanitizePanInput,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 import { LocationInputField } from '../components/CustomerLocationModal';
@@ -78,7 +79,7 @@ import {
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { MemoFreeze } from '../components/MemoFreeze';
 import { useScopedState } from '../hooks/useScopedState';
-import { uiAlert } from '../utils/uiConfirm';
+import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 
 const EMPTY_STRING_ARRAY: string[] = [];
@@ -627,6 +628,10 @@ export const Loans: React.FC = () => {
           return (b.totalPaid || 0) - (a.totalPaid || 0);
         case 'paid_asc':
           return (a.totalPaid || 0) - (b.totalPaid || 0);
+        case 'closedDate_desc':
+          return new Date(b.lastPaymentDate || b.closedDate || 0).getTime() - new Date(a.lastPaymentDate || a.closedDate || 0).getTime();
+        case 'closedDate_asc':
+          return new Date(a.lastPaymentDate || a.closedDate || 0).getTime() - new Date(b.lastPaymentDate || b.closedDate || 0).getTime();
         case 'status_asc':
           return (a.status || '').localeCompare(b.status || '');
         case 'status_desc':
@@ -642,9 +647,13 @@ export const Loans: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.returnSavings(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['loan'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
       setReturnSavingsLoan(null);
       setReturnRemarks('');
     },
@@ -1375,6 +1384,10 @@ export const Loans: React.FC = () => {
     if (!String(managerLoanForm.loanDate || '').trim()) missing.push('Loan Date');
     if (!String(effectiveFirstInstallmentDate || '').trim()) missing.push('First Installment Date');
     if (!(Number(managerLoanForm.loanAmount) > 0)) missing.push('Loan Amount');
+    if (Number(managerLoanForm.documentCharge) < 0 || !Number.isFinite(Number(managerLoanForm.documentCharge || 0))) {
+      uiAlert('Document Charges cannot be negative.');
+      return;
+    }
     if (!(Number(managerLoanForm.noOfWeeks) > 0)) missing.push('No of Weeks / Months');
     if (!(Number(managerLoanForm.cycle) >= 1)) missing.push('Loan Cycle (≥ 1)');
     if (slabs.length === 0) missing.push('Loan Tier / Amortization Schedule');
@@ -1563,6 +1576,14 @@ export const Loans: React.FC = () => {
       setEditLoanError(lnCheck.message);
       return;
     }
+    if (!String(editLoanForm.customerName || '').trim()) {
+      setEditLoanError('Customer Full Name cannot be blank.');
+      return;
+    }
+    if (!Number.isFinite(Number(editLoanForm.cycle)) || Number(editLoanForm.cycle) < 1) {
+      setEditLoanError('Loan Cycle must be at least 1.');
+      return;
+    }
     const custPhErr = validateOptionalPhone10(
       editLoanForm.customerPhone,
       'Customer Primary Phone',
@@ -1603,6 +1624,11 @@ export const Loans: React.FC = () => {
       setVerificationError(aadharErr);
       return;
     }
+    const voterErr = validateVoterId(verificationForm.voterIdNumber, { required: true });
+    if (voterErr) {
+      setVerificationError(voterErr);
+      return;
+    }
     const panErr = validatePan10(verificationForm.panNumber, { required: true });
     if (panErr) {
       setVerificationError(panErr);
@@ -1616,6 +1642,7 @@ export const Loans: React.FC = () => {
 
   const filterTabs = ['ALL', 'ACTIVE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT', 'CLOSED', 'SETTLED'];
   const isOverdueTab = statusFilter === 'LIVE_OD' || statusFilter === 'CLOSED_OD' || statusFilter === 'OVERDUE';
+  const isPendingTab = statusFilter === 'LIVE_OD';
   const isPaidTab = statusFilter === 'SETTLED' || statusFilter === 'CLOSED';
   const hasExtraColumn = isOverdueTab || isPaidTab;
 
@@ -2054,7 +2081,7 @@ export const Loans: React.FC = () => {
                     onClick={() => handleToggleSort('overdue_desc', 'overdue_asc')}
                   >
                     <div className="flex items-center gap-1">
-                      <span>Overdue</span>
+                      <span>{isPendingTab ? 'Pending' : 'Overdue'}</span>
                       {sortBy === 'overdue_asc' ? (
                         <ArrowUp className="w-3 h-3 text-rose-700" />
                       ) : sortBy === 'overdue_desc' ? (
@@ -2068,13 +2095,13 @@ export const Loans: React.FC = () => {
                 {isPaidTab && (
                   <th
                     className="px-2.5 py-2.5 cursor-pointer select-none text-emerald-950 font-black border-b border-[#cde0d3] dark:border-[#244733] whitespace-nowrap"
-                    onClick={() => handleToggleSort('paid_desc', 'paid_asc')}
+                    onClick={() => handleToggleSort('closedDate_desc', 'closedDate_asc')}
                   >
                     <div className="flex items-center gap-1">
-                      <span>Paid</span>
-                      {sortBy === 'paid_asc' ? (
+                      <span>Closed Date</span>
+                      {sortBy === 'closedDate_asc' ? (
                         <ArrowUp className="w-3 h-3 text-emerald-700" />
-                      ) : sortBy === 'paid_desc' ? (
+                      ) : sortBy === 'closedDate_desc' ? (
                         <ArrowDown className="w-3 h-3 text-emerald-700" />
                       ) : (
                         <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
@@ -2217,20 +2244,34 @@ export const Loans: React.FC = () => {
                             ₹{(l.overdueAmount ?? l.outstandingTotal ?? Math.max(0, (l.totalPayable || 0) - (l.totalPaid || 0))).toLocaleString('en-IN')}
                           </span>
                           <span className="text-[10px] text-stone-500 block">
-                            {l.overdueWeeks ? `${l.overdueWeeks}${isMonthlyLoan(l) ? 'm' : 'w'} overdue` : 'Pending Due'}
+                            {l.overdueWeeks ? `${l.overdueWeeks}${isMonthlyLoan(l) ? 'm' : 'w'} ${isPendingTab ? 'pending' : 'overdue'}` : 'Pending Due'}
                           </span>
                         </td>
                       )}
 
-                      {/* Paid Amount Column */}
+                      {/* Closed Date Column */}
                       {isPaidTab && (
                         <td className="px-2.5 py-2.5 whitespace-nowrap">
-                          <span className="font-bold text-emerald-800 text-xs">
-                            ₹{(l.totalPaid ?? l.totalPayable ?? 0).toLocaleString('en-IN')}
-                          </span>
-                          <span className="text-[10px] text-emerald-600 block">
-                            Settled
-                          </span>
+                          {(() => {
+                            const closedDt = l.lastPaymentDate || l.closedDate;
+                            return (
+                              <>
+                                <span className="font-bold text-emerald-800 dark:text-emerald-300 text-xs font-mono">
+                                  {closedDt
+                                    ? new Date(closedDt).toLocaleDateString('en-IN', {
+                                        day: '2-digit',
+                                        month: '2-digit',
+                                        year: 'numeric',
+                                        timeZone: 'Asia/Kolkata'
+                                      })
+                                    : '—'}
+                                </span>
+                                <span className="text-[10px] text-emerald-600 dark:text-emerald-400 block">
+                                  {l.status === 'SETTLED' ? 'Settled' : 'Closed'}
+                                </span>
+                              </>
+                            );
+                          })()}
                         </td>
                       )}
 
@@ -3083,7 +3124,18 @@ export const Loans: React.FC = () => {
                 <button
                   type="button"
                   disabled={rejectLoanMutation.isPending}
-                  onClick={() => rejectLoanMutation.mutate({ id: reviewLoan._id, remarks: approvalRemarks })}
+                  onClick={async () => {
+                    const custName = reviewLoan.customerId?.name || reviewLoan.customerName || 'Customer';
+                    const ok = await uiConfirm({
+                      title: 'Reject Loan Application?',
+                      subtitle: `${custName} • ${formatShortLoanNumber(reviewLoan.loanNumber)}`,
+                      message: `Are you sure you want to reject this ₹${Number(reviewLoan.principal || 0).toLocaleString('en-IN')} loan application?`,
+                      details: approvalRemarks.trim() ? `Remarks: ${approvalRemarks.trim()}` : 'The application will be marked REJECTED.',
+                      tone: 'danger',
+                      confirmLabel: 'Yes, Reject Loan'
+                    });
+                    if (ok) rejectLoanMutation.mutate({ id: reviewLoan._id, remarks: approvalRemarks });
+                  }}
                   className="px-4 py-2.5 bg-rose-700 hover:bg-rose-800 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <X className="w-4 h-4" />
@@ -3093,7 +3145,18 @@ export const Loans: React.FC = () => {
                   type="button"
                   disabled={approveLoanMutation.isPending || reviewLoan.status !== 'VERIFIED'}
                   title={reviewLoan.status !== 'VERIFIED' ? 'Complete Field KYC Verification first' : 'Approve & Authorize Loan'}
-                  onClick={() => approveLoanMutation.mutate({ id: reviewLoan._id, remarks: approvalRemarks })}
+                  onClick={async () => {
+                    const custName = reviewLoan.customerId?.name || reviewLoan.customerName || 'Customer';
+                    const ok = await uiConfirm({
+                      title: 'Approve & Authorize Loan?',
+                      subtitle: `${custName} • ${formatShortLoanNumber(reviewLoan.loanNumber)}`,
+                      message: `Are you sure you want to approve and authorize ₹${Number(reviewLoan.principal || 0).toLocaleString('en-IN')} for disbursement?`,
+                      details: approvalRemarks.trim() ? `Remarks: ${approvalRemarks.trim()}` : 'Customer KYC verification is complete.',
+                      tone: 'info',
+                      confirmLabel: 'Yes, Approve & Authorize'
+                    });
+                    if (ok) approveLoanMutation.mutate({ id: reviewLoan._id, remarks: approvalRemarks });
+                  }}
                   className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-900/20 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
                   <Check className="w-4 h-4" />
@@ -3241,11 +3304,23 @@ export const Loans: React.FC = () => {
               <button
                 type="button"
                 disabled={returnSavingsMutation.isPending}
-                onClick={() => {
+                onClick={async () => {
                   const loanBranchId = String(returnSavingsLoan?.branchId?._id || returnSavingsLoan?.branchId || selectedBranchId || '');
                   const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
                   const firstCa = branchObj?.currentAccounts?.[0];
                   const chosenCaId = returnMethod === 'BANK_TRANSFER' ? (returnCaId || firstCa?._id || '') : '';
+                  const savAmt = Number(returnSavingsLoan?.savingsAmount || 0);
+                  const custLabel = returnSavingsLoan?.customerId?.name || returnSavingsLoan?.customerName || 'Customer';
+                  const loanLabel = formatShortLoanNumber(returnSavingsLoan?.loanNumber);
+                  const ok = await uiConfirm({
+                    title: 'Return Customer Savings?',
+                    subtitle: `${custLabel} • ${loanLabel}`,
+                    message: `Are you sure you want to return ₹${savAmt.toLocaleString('en-IN')} savings via ${returnMethod === 'BANK_TRANSFER' ? 'Bank Transfer (Current Account)' : 'Cash (Vault)'} on ${returnDate}?`,
+                    details: 'This records a debit outflow in the Cashbook Ledger and updates Branch / Vault balance.',
+                    tone: 'warning',
+                    confirmLabel: 'Yes, Return Savings'
+                  });
+                  if (!ok) return;
                   returnSavingsMutation.mutate({
                     id: returnSavingsLoan._id,
                     data: {
@@ -3380,12 +3455,27 @@ export const Loans: React.FC = () => {
                 <button
                   type="button"
                   disabled={bulkTransferMutation.isPending || !transferStaffId}
-                  onClick={() => bulkTransferMutation.mutate({
-                    loanIds: transferTargetLoanIds,
-                    staffId: transferStaffId,
-                    transferType,
-                    remarks: transferRemarks
-                  })}
+                  onClick={async () => {
+                    const targetStaff =
+                      transferStaffId === 'MANAGER'
+                        ? 'Branch Manager'
+                        : (staffUsers.find((st: any) => String(st._id) === String(transferStaffId))?.name || 'Selected Staff');
+                    const ok = await uiConfirm({
+                      title: 'Confirm Staff Transfer?',
+                      subtitle: `${transferTargetLoanIds.length} loan(s) • ${transferType === 'TEMPORARY' ? '1-Time Temporary' : 'Permanent Until Changed'}`,
+                      message: `Are you sure you want to transfer ${transferTargetLoanIds.length} selected loan(s) to ${targetStaff}?`,
+                      details: transferRemarks.trim() ? `Note: ${transferRemarks.trim()}` : undefined,
+                      tone: 'warning',
+                      confirmLabel: `Yes, Transfer (${transferTargetLoanIds.length})`
+                    });
+                    if (!ok) return;
+                    bulkTransferMutation.mutate({
+                      loanIds: transferTargetLoanIds,
+                      staffId: transferStaffId,
+                      transferType,
+                      remarks: transferRemarks
+                    });
+                  }}
                   className="px-4 py-2 bg-gradient-to-r from-[#1f6337] to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
                 >
                   {bulkTransferMutation.isPending ? 'Transferring...' : `Confirm Transfer (${transferTargetLoanIds.length})`}

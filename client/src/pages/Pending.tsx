@@ -342,7 +342,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
               title={`Export filtered & sorted ${meta.title} rows to Excel`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'Exporting...' : `Export ${meta.title} (.xlsx)`}</span>
+              <span>{isExporting ? 'Exporting...' : `Export ${meta.title}`}</span>
             </button>
           )}
           <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>

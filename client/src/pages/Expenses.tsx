@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { TrendingDown, Plus, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { TrendingDown, Plus, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpRight, ArrowDownLeft, Wallet, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
@@ -215,9 +215,17 @@ export const Expenses: React.FC = () => {
 
   const handleEditExpenseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!String(editExpenseForm.category || '').trim()) {
+      setEditExpenseError('Expense category is required');
+      return;
+    }
     const rawAmt = parseFloat(editExpenseForm.amount);
-    if (!rawAmt || rawAmt === 0) {
+    if (!Number.isFinite(rawAmt) || rawAmt === 0) {
       setEditExpenseError('Expense amount cannot be zero');
+      return;
+    }
+    if (!String(editExpenseForm.description || '').trim()) {
+      setEditExpenseError('Expense description / purpose cannot be empty');
       return;
     }
     const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : editExpenseForm.voucherType;
@@ -229,7 +237,7 @@ export const Expenses: React.FC = () => {
         category: editExpenseForm.category,
         amount: signedAmt,
         billRef: editExpenseForm.billRef,
-        description: editExpenseForm.description,
+        description: editExpenseForm.description.trim(),
         staffId: editExpenseForm.staffId || null,
         staffName: editExpenseForm.staffName,
         paymentMethod: editExpenseForm.paymentMethod,
@@ -260,15 +268,24 @@ export const Expenses: React.FC = () => {
       uiAlert('Select a specific branch (not Consolidated) before recording an expense.');
       return;
     }
+    if (!String(formData.category || '').trim()) {
+      uiAlert('Please select an expense category.');
+      return;
+    }
     const rawAmt = parseFloat(formData.amount);
     if (!Number.isFinite(rawAmt) || rawAmt === 0) {
       uiAlert('Please enter a non-zero expense amount.');
+      return;
+    }
+    if (!String(formData.description || '').trim()) {
+      uiAlert('Please enter an expense description / purpose.');
       return;
     }
     const effectiveType: 'DR' | 'CR' = rawAmt < 0 ? 'CR' : formData.voucherType;
     const signedAmt = effectiveType === 'CR' ? -Math.abs(rawAmt) : Math.abs(rawAmt);
     createExpenseMutation.mutate({
       ...formData,
+      description: formData.description.trim(),
       voucherType: effectiveType,
       amount: signedAmt,
       branchId: selectedBranchId
@@ -403,39 +420,90 @@ export const Expenses: React.FC = () => {
         )}
       </div>
 
-      {/* Expense Summary Banner */}
+      {/* Expense Summary 3-Card Strip (DR / CR / Total) */}
       {isLoading ? (
-        <div className="glass-skeleton p-5 rounded-2xl flex items-center justify-between">
-          <div className="space-y-2">
-            <div className="h-3 w-36 bg-stone-200/80 dark:bg-stone-800 rounded-md" />
-            <div className="h-8 w-48 bg-stone-300/80 dark:bg-stone-700 rounded-lg" />
-          </div>
-          <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20" />
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="glass-skeleton px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="h-3 w-20 bg-stone-200/80 dark:bg-stone-800 rounded" />
+                <div className="h-6 w-28 bg-stone-300/80 dark:bg-stone-700 rounded-md" />
+                <div className="h-2.5 w-24 bg-stone-200/70 dark:bg-stone-800 rounded" />
+              </div>
+              <div className="w-8 h-8 rounded-xl bg-stone-200/70 dark:bg-stone-800" />
+            </div>
+          ))}
         </div>
-      ) : (
-        <div className="glass-card p-5 rounded-2xl flex items-center justify-between">
-          <div>
-            <span className="text-xs font-bold text-stone-500 dark:text-stone-300 uppercase tracking-wider">
-              {dateFilter
-                ? `Expenses for ${dateFilter}`
-                : hasActiveFilter
-                  ? 'Filtered Expenses Total'
-                  : 'Total Recorded Expenses'}
-            </span>
-            <p className="text-3xl font-black text-stone-900 dark:text-white mt-1">
-              {(() => {
-                const net = hasActiveFilter ? filteredTotal : totalAmount;
-                return net < 0
-                  ? `-₹${Math.abs(net).toLocaleString('en-IN')}`
-                  : `₹${net.toLocaleString('en-IN')}`;
-              })()}
-            </p>
+      ) : (() => {
+        const summaryRows = hasActiveFilter ? filteredExpenses : expenses;
+        let drTotal = 0;
+        let drCount = 0;
+        let crTotal = 0;
+        let crCount = 0;
+        for (const exp of summaryRows) {
+          const amt = Number(exp?.amount || 0);
+          if (amt < 0) {
+            crTotal += Math.abs(amt);
+            crCount += 1;
+          } else {
+            drTotal += amt;
+            drCount += 1;
+          }
+        }
+        const netTotal = hasActiveFilter ? filteredTotal : (totalAmount || (drTotal - crTotal));
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                  DR (Debit / Expenses)
+                </p>
+                <p className="text-lg font-black text-rose-700 dark:text-rose-400 font-mono mt-0.5">
+                  ₹{drTotal.toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-stone-400 font-medium">{drCount} debit entries</p>
+              </div>
+              <div className="p-2 rounded-xl bg-rose-500/10 text-rose-700 dark:text-rose-400">
+                <ArrowUpRight className="w-4 h-4" />
+              </div>
+            </div>
+
+            <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                  CR (Credit / Recovery)
+                </p>
+                <p className="text-lg font-black text-emerald-700 dark:text-emerald-400 font-mono mt-0.5">
+                  ₹{crTotal.toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-stone-400 font-medium">{crCount} credit entries</p>
+              </div>
+              <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
+                <ArrowDownLeft className="w-4 h-4" />
+              </div>
+            </div>
+
+            <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                  {dateFilter
+                    ? `Total (${dateFilter})`
+                    : hasActiveFilter
+                      ? `Filtered Total (${summaryRows.length})`
+                      : `Total Net (${summaryRows.length})`}
+                </p>
+                <p className={`text-lg font-black font-mono mt-0.5 ${netTotal < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#164b29] dark:text-[#ecc26a]'}`}>
+                  {netTotal < 0 ? `-₹${Math.abs(netTotal).toLocaleString('en-IN')}` : `₹${netTotal.toLocaleString('en-IN')}`}
+                </p>
+                <p className="text-[10px] text-stone-400 font-medium">Net (DR − CR)</p>
+              </div>
+              <div className="p-2 rounded-xl bg-[#1f6337]/10 text-[#1f6337] dark:text-[#ecc26a]">
+                <Wallet className="w-4 h-4" />
+              </div>
+            </div>
           </div>
-          <div className="p-3 bg-rose-500/15 dark:bg-rose-950/40 rounded-2xl border border-rose-300/40 dark:border-rose-800/60 text-rose-700 dark:text-rose-400 shadow-xs">
-            <TrendingDown className="w-6 h-6" />
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Date Filter Indicator */}
       {dateFilter && (
@@ -660,7 +728,19 @@ export const Expenses: React.FC = () => {
                           <div className="flex items-center justify-end gap-1.5">
                             {rowCaps.canEdit && e.status === 'PENDING' && (
                               <button
-                                onClick={() => approveMutation.mutate(e._id)}
+                                onClick={async () => {
+                                  const rawAmt = Number(e.amount || 0);
+                                  const isCr = rawAmt < 0;
+                                  const ok = await uiConfirm({
+                                    title: 'Approve Expense Voucher?',
+                                    subtitle: `${e.voucherNumber || e.category || 'Expense'} • ${e.paymentMethod || 'CASH'}`,
+                                    message: `Are you sure you want to approve this ${isCr ? 'Credit Recovery (CR)' : 'Expense (DR)'} of ₹${Math.abs(rawAmt).toLocaleString('en-IN')} (${e.category || 'Expense'})?`,
+                                    details: 'Approving immediately posts the entry to the Branch Cashbook Ledger.',
+                                    tone: 'warning',
+                                    confirmLabel: 'Yes, Approve'
+                                  });
+                                  if (ok) approveMutation.mutate(e._id);
+                                }}
                                 disabled={approveMutation.isPending}
                                 className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold transition cursor-pointer"
                               >

@@ -1130,12 +1130,21 @@ export const Transfers: React.FC = () => {
               <button
                 type="button"
                 disabled={receiveTransferMutation.isPending || !receiveDate}
-                onClick={() =>
+                onClick={async () => {
+                  const ok = await uiConfirm({
+                    title: 'Confirm Transfer Receipt?',
+                    subtitle: `${receivingTransfer.transferNumber || 'Branch Transfer'} • ${receivingTransfer.sourceBranchId?.name || 'Source'} → ${receivingTransfer.destinationBranchId?.name || 'Destination'}`,
+                    message: `Are you sure you want to mark ₹${Number(receivingTransfer.amount || 0).toLocaleString('en-IN')} received into ${receivingTransfer.destinationBranchId?.name || 'destination branch'} (${receivingTransfer.accountType || 'CASH'}) on ${receiveDate}?`,
+                    details: 'This immediately credits the destination branch balance and creates the Cashbook CREDIT entry.',
+                    tone: 'info',
+                    confirmLabel: 'Yes, Mark Received'
+                  });
+                  if (!ok) return;
                   receiveTransferMutation.mutate({
                     id: receivingTransfer._id,
                     receivedDate: receiveDate
-                  })
-                }
+                  });
+                }}
                 className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-md disabled:opacity-50 cursor-pointer"
               >
                 {receiveTransferMutation.isPending ? 'Crediting...' : 'Confirm Mark Received'}

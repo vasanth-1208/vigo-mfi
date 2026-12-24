@@ -295,7 +295,16 @@ export const Notifications: React.FC = () => {
                     <button
                       type="button"
                       disabled={deleteMutation.isPending}
-                      onClick={() => deleteMutation.mutate(id)}
+                      onClick={async () => {
+                        const ok = await uiConfirm({
+                          title: 'Dismiss Notification?',
+                          subtitle: n.title || 'Notification',
+                          message: `Dismiss notification "${n.title}" from your inbox?`,
+                          tone: 'warning',
+                          confirmLabel: 'Yes, Dismiss'
+                        });
+                        if (ok) deleteMutation.mutate(id);
+                      }}
                       title="Dismiss notification (for me only)"
                       className="inline-flex items-center gap-1 p-1.5 rounded-xl bg-[#edf5ef] hover:bg-rose-500/15 text-stone-500 hover:text-rose-600 dark:bg-[#163322] dark:text-stone-400 dark:hover:text-rose-400 border border-[#cde0d3] dark:border-[#244733] cursor-pointer transition disabled:opacity-50 text-[10px] font-bold"
                     >

@@ -10,7 +10,8 @@ import {
   sanitizePanInput,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
 import { 
@@ -47,7 +48,7 @@ import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { Enquiry, EnquiryMemberKYC } from '../types';
 import { LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
-import { uiAlert } from '../utils/uiConfirm';
+import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 import { formatShortCustomerId, matchesCustomerIdSearch } from '../utils/loanNumber';
 
 const GlassEnquiryCardSkeleton: React.FC = () => (
@@ -309,18 +310,43 @@ export const LoanEnquiries: React.FC = () => {
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.place || !formData.name || !formData.amount || !formData.membersCount) return;
+    if (!formData.place.trim() || !formData.name.trim()) {
+      uiAlert('Place and Customer Name are required.');
+      return;
+    }
+    if (!Number.isFinite(Number(formData.amount)) || Number(formData.amount) <= 0) {
+      uiAlert('Requested Loan Amount must be greater than zero.');
+      return;
+    }
+    if (!Number.isFinite(Number(formData.membersCount)) || Number(formData.membersCount) < 1) {
+      uiAlert('Members count must be at least 1.');
+      return;
+    }
     const phErr = validateOptionalPhone10(formData.phone, 'Contact Phone Number');
     if (phErr) {
       uiAlert(phErr);
       return;
     }
-    createMutation.mutate(formData);
+    createMutation.mutate({
+      ...formData,
+      place: formData.place.trim(),
+      name: formData.name.trim()
+    });
   };
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewModalEnquiry || !reviewData.managerRemarks) return;
+    const isApprove = reviewData.status === 'APPROVED';
+    const ok = await uiConfirm({
+      title: isApprove ? 'Approve Loan Enquiry?' : 'Reject Loan Enquiry?',
+      subtitle: `${reviewModalEnquiry.name} • ${reviewModalEnquiry.place}`,
+      message: `Are you sure you want to mark this ₹${Number(reviewModalEnquiry.amount || 0).toLocaleString('en-IN')} loan enquiry (${reviewModalEnquiry.membersCount} members) as ${reviewData.status}?`,
+      details: `Remarks: ${reviewData.managerRemarks}`,
+      tone: isApprove ? 'info' : 'danger',
+      confirmLabel: isApprove ? 'Yes, Approve Enquiry' : 'Yes, Reject Enquiry'
+    });
+    if (!ok) return;
     reviewMutation.mutate({
       id: reviewModalEnquiry._id,
       payload: reviewData
@@ -401,8 +427,12 @@ export const LoanEnquiries: React.FC = () => {
       setKycError(aadharErr);
       return;
     }
-    if (!cur.voterIdNumber || !cur.voterIdNumber.trim()) {
-      setKycError(`Member #${activeMemberTab + 1} (${cur.memberName}): Voter ID Number is required.`);
+    const voterErr = validateVoterId(cur.voterIdNumber, {
+      required: true,
+      fieldLabel: `Member #${activeMemberTab + 1} (${cur.memberName}): Voter ID Number`
+    });
+    if (voterErr) {
+      setKycError(voterErr);
       return;
     }
     const panErr = validatePan10(cur.panNumber, { required: true, fieldLabel: `Member #${activeMemberTab + 1} (${cur.memberName}): PAN Card Number` });
@@ -476,13 +506,24 @@ export const LoanEnquiries: React.FC = () => {
     setActiveMemberTab(kycMembers.length);
   };
 
-  const handleRemoveMember = (idxToRemove: number) => {
+  const handleRemoveMember = async (idxToRemove: number) => {
     if (kycMembers.length <= 1) {
       uiAlert('A loan group must have at least 1 member.');
       return;
     }
     const memberToRemove = kycMembers[idxToRemove];
     const memberIndexNumber = memberToRemove?.memberIndex || (idxToRemove + 1);
+    const memberLabel = memberToRemove?.memberName?.trim() || `Member #${memberIndexNumber}`;
+
+    const ok = await uiConfirm({
+      title: 'Remove Enquiry Member?',
+      subtitle: `${kycModalEnquiry?.name || 'Loan Enquiry'} • Member #${memberIndexNumber}`,
+      message: `Are you sure you want to remove ${memberLabel} from this enquiry's KYC list?`,
+      details: 'This immediately removes the member KYC record from the database.',
+      tone: 'danger',
+      confirmLabel: 'Yes, Remove Member'
+    });
+    if (!ok) return;
 
     const filtered = kycMembers.filter((_, idx) => idx !== idxToRemove);
     const updated = filtered.map((m, idx) => ({ ...m, memberIndex: idx + 1 }));
@@ -539,8 +580,12 @@ export const LoanEnquiries: React.FC = () => {
         setActiveMemberTab(i);
         return;
       }
-      if (!m.voterIdNumber || !m.voterIdNumber.trim()) {
-        setKycError(`Member #${i + 1} (${m.memberName}): Voter ID Number is required.`);
+      const voterErr = validateVoterId(m.voterIdNumber, {
+        required: true,
+        fieldLabel: `Member #${i + 1} (${m.memberName}): Voter ID Number`
+      });
+      if (voterErr) {
+        setKycError(voterErr);
         setActiveMemberTab(i);
         return;
       }

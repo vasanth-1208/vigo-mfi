@@ -6,7 +6,7 @@ import { Group } from '../models/Group';
 import { Loan } from '../models/Loan';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
-import { authenticate, invalidateUserAuthCache } from '../middleware/auth';
+import { authenticate, invalidateUserAuthCache, resolveUserPresence } from '../middleware/auth';
 import {
   assertBranchActionPermission,
   getRequestTargetBranchId,
@@ -59,9 +59,13 @@ router.get('/', async (req: Request, res: Response) => {
     }
 
     const users = await withTenant('PP', () =>
-      User.find(query).select('-passwordHash').populate('branchId').sort({ name: 1 })
+      User.find(query).select('-passwordHash').populate('branchId').sort({ name: 1 }).lean()
     );
-    res.json({ success: true, users });
+    const enrichedUsers = users.map((u: any) => ({
+      ...u,
+      ...resolveUserPresence(u)
+    }));
+    res.json({ success: true, users: enrichedUsers });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -71,8 +75,14 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
   try {
     const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode } = req.body;
     const cleanUsername = String(username || '').trim().toLowerCase();
-    if (!cleanUsername || !password || !name || !role) {
+    const cleanName = String(name || '').trim();
+    const cleanPassword = String(password || '');
+    if (!cleanUsername || !cleanPassword.trim() || !cleanName || !role) {
       res.status(400).json({ success: false, message: 'Missing required user fields' });
+      return;
+    }
+    if (cleanPassword.trim().length < 6) {
+      res.status(400).json({ success: false, message: 'Password must be at least 6 characters.' });
       return;
     }
     const phoneCheck = validatePhone10(phone, { fieldLabel: 'Staff Phone Number' });
@@ -338,7 +348,14 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    if (name) updates.name = String(name).trim();
+    if (name !== undefined) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        res.status(400).json({ success: false, message: 'Staff full name cannot be empty' });
+        return;
+      }
+      updates.name = cleanName;
+    }
     const effectiveRole = role && req.user?.role === 'MAIN_ADMIN' ? role : existing.role;
     if (role && req.user?.role === 'MAIN_ADMIN') {
       updates.role = role;
@@ -411,9 +428,14 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    if (password) {
+    if (password !== undefined && String(password).length > 0) {
+      const trimmedPwd = String(password).trim();
+      if (trimmedPwd.length < 6) {
+        res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
+        return;
+      }
       const salt = await bcrypt.genSalt(10);
-      updates.passwordHash = await bcrypt.hash(password, salt);
+      updates.passwordHash = await bcrypt.hash(trimmedPwd, salt);
     }
 
     const user = await withTenant('PP', () =>

@@ -111,7 +111,7 @@ router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res:
   }
 });
 
-// 7-Day Deleted Records Archive (all pages, auto-expires after 7 days via MongoDB TTL)
+// Permanent Deleted Records Archive (all pages)
 router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req: Request, res: Response) => {
   try {
     const targetBranchId = resolveScopedBranchId(req, req.query.branchId, 'logs');
@@ -120,14 +120,13 @@ router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req
     const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
     const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
     const skip = (page - 1) * limit;
-    const now = new Date();
     const isMainAdmin = req.user?.role === 'MAIN_ADMIN';
     let includeGlobalNullForMainAdmin = isMainAdmin;
 
     const branchLists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
       const claimGlobalNull = includeGlobalNullForMainAdmin;
       includeGlobalNullForMainAdmin = false;
-      const andConditions: any[] = [{ expiresAt: { $gt: now } }];
+      const andConditions: any[] = [];
       if (branch._id) {
         if (claimGlobalNull) {
           andConditions.push({ $or: [{ branchId: branch._id }, { branchId: null }] });

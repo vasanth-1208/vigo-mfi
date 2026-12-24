@@ -1,5 +1,6 @@
-import { authStorage } from '../utils/authStorage';
+import { authStorage, isMobilePwa } from '../utils/authStorage';
 import { clearQueryCacheStore } from '../utils/offlineDb';
+import { getFreshLiveGps } from '../utils/location';
 
 export class ApiError extends Error {
   status?: number;
@@ -102,6 +103,12 @@ export async function apiRequest<T = any>(
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+    headers['X-Client-Type'] = isMobilePwa() ? 'PWA' : 'BROWSER';
+    const freshGps = getFreshLiveGps(2 * 60 * 1000);
+    if (freshGps) {
+      const gpsTs = new Date(freshGps.capturedAt).getTime();
+      headers['X-User-Location'] = `${freshGps.lat},${freshGps.lng},${freshGps.accuracy ?? ''},${gpsTs}`;
+    }
   }
 
   if (selectedBranchId) {
@@ -196,6 +203,9 @@ export async function apiRequest<T = any>(
     reqMethod !== 'GET' &&
     reqMethod !== 'HEAD' &&
     !epClean.startsWith('/auth/login') &&
+    !epClean.startsWith('/auth/location') &&
+    !epClean.startsWith('/auth/offline') &&
+    !epClean.startsWith('/auth/logout') &&
     !epClean.startsWith('/notifications/') &&
     epClean !== '/loans/calculate'
   ) {
@@ -232,6 +242,9 @@ export const api = {
   getSetupStatus: () => apiRequest('/auth/setup-status'),
   setupInitialAdmin: (data: any) => apiRequest('/auth/setup-initial', { method: 'POST', body: JSON.stringify(data) }),
   login: (credentials: any) => apiRequest('/auth/login', { method: 'POST', body: JSON.stringify(credentials) }),
+  logout: () => apiRequest('/auth/logout', { method: 'POST', keepalive: true }),
+  updatePresenceLocation: (loc: { lat: number; lng: number; accuracy?: number; capturedAt?: string }) =>
+    apiRequest('/auth/location', { method: 'POST', body: JSON.stringify(loc) }),
   getMe: () => apiRequest('/auth/me'),
 
   // Branches

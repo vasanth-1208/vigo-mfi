@@ -17,7 +17,7 @@ export interface IDeletedRecord extends Document {
   summaryLines: string[];
   snapshot: Record<string, any>;
   deletedAt: Date;
-  expiresAt: Date;
+  expiresAt?: Date | null;
 }
 
 const DeletedRecordSchema = new Schema(
@@ -39,14 +39,13 @@ const DeletedRecordSchema = new Schema(
     deletedAt: { type: Date, default: Date.now, index: true },
     expiresAt: {
       type: Date,
-      default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+      default: null
     }
   },
   { timestamps: false }
 );
 
-// MongoDB TTL index: automatically purges archived deleted records after 7 days
-DeletedRecordSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+// Deleted records are stored permanently (no TTL expiry index)
 DeletedRecordSchema.index({ branchId: 1, deletedAt: -1 });
 
 export const DeletedRecord = createTenantModel(

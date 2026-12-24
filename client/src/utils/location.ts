@@ -74,6 +74,20 @@ export function getLastKnownGps(): CapturedLocation | null {
   }
 }
 
+/**
+ * Returns live GPS coordinates ONLY when active OS GPS is verified `'ready'` on this session
+ * and the reading was genuinely captured within `maxAgeMs` (default 2 minutes).
+ * Prevents turned-off or cached localStorage coordinates from reporting as "live".
+ */
+export function getFreshLiveGps(maxAgeMs = 2 * 60 * 1000): CapturedLocation | null {
+  if (currentGpsStatus !== 'ready') return null;
+  const cached = getLastKnownGps();
+  if (!cached || !cached.capturedAt) return null;
+  const ts = new Date(cached.capturedAt).getTime();
+  if (!Number.isFinite(ts) || ts <= 0 || Date.now() - ts > maxAgeMs) return null;
+  return cached;
+}
+
 export function saveLastKnownGps(loc: CapturedLocation): void {
   try {
     if (!isValidLatLng(loc.lat, loc.lng)) return;

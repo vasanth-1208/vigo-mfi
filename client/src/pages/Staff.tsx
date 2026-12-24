@@ -16,6 +16,12 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  MapPin,
+  Crosshair,
+  Copy,
+  Check,
+  ExternalLink,
+  RefreshCw,
   X
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -32,6 +38,7 @@ import {
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { MemoFreeze } from '../components/MemoFreeze';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { buildGoogleMapsUrl } from '../utils/location';
 
 const extractId = (val: any): string => {
   if (!val) return '';
@@ -42,6 +49,32 @@ const extractId = (val: any): string => {
   const str = String(val).trim();
   if (str === '[object Object]' || str === 'undefined' || str === 'null') return '';
   return str;
+};
+
+const formatIstPresenceTime = (iso: string): string => {
+  try {
+    return new Date(iso).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+  } catch {
+    return iso;
+  }
+};
+
+const formatRelativeLastSeen = (iso: string): string => {
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts) || ts <= 0) return 'Offline';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return formatIstPresenceTime(iso);
 };
 
 export const Staff: React.FC = () => {
@@ -97,10 +130,14 @@ export const Staff: React.FC = () => {
   const [activePermBranchId, setActivePermBranchId] = useState<string>('');
   const [applyToAllRole, setApplyToAllRole] = useState<boolean>(false);
   const [permCollectionsViewMode, setPermCollectionsViewMode] = useState<'MODERN' | 'CLASSIC'>('MODERN');
+  const [locatingUserId, setLocatingUserId] = useState<string | null>(null);
+  const [copiedCoords, setCopiedCoords] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['usersDirectory'],
-    queryFn: () => api.getUsers({ includeInactive: true })
+    queryFn: () => api.getUsers({ includeInactive: true }),
+    refetchInterval: locatingUserId ? 15 * 1000 : 60 * 1000,
+    refetchIntervalInBackground: false
   });
 
   const createUserMutation = useMutation({
@@ -136,23 +173,6 @@ export const Staff: React.FC = () => {
     }
   });
 
-  const toggleViewModeMutation = useMutation({
-    mutationFn: ({ id, mode }: { id: string; mode: 'MODERN' | 'CLASSIC' }) =>
-      api.updateUser(id, { collectionsViewMode: mode }),
-    onSuccess: (_res, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['usersDirectory'] });
-      queryClient.invalidateQueries({ queryKey: ['staffList'] });
-      queryClient.invalidateQueries({ queryKey: ['staffUsersList'] });
-      if (currentUserId && String(variables.id) === String(currentUserId)) {
-        updateUserLocally({ collectionsViewMode: variables.mode });
-        refreshUser();
-      }
-    },
-    onError: (err: any) => {
-      uiAlert(err.message || 'Failed to switch collections view mode');
-    }
-  });
-
   const deleteUserMutation = useMutation({
     mutationFn: (id: string) => api.deleteUser(id),
     onSuccess: () => {
@@ -173,7 +193,14 @@ export const Staff: React.FC = () => {
       uiAlert('Please enter a valid username without spaces.');
       return;
     }
-    if (!createForm.password || !cleanName) return;
+    if (!cleanName) {
+      uiAlert('Staff full name is required.');
+      return;
+    }
+    if (!createForm.password || createForm.password.trim().length < 6) {
+      uiAlert('Password must be at least 6 characters.');
+      return;
+    }
     const phoneErr = validateOptionalPhone10(createForm.phone, 'Contact Phone');
     if (phoneErr) {
       uiAlert(phoneErr);
@@ -213,8 +240,17 @@ export const Staff: React.FC = () => {
     e.preventDefault();
     if (!editingUser) return;
     const cleanUsername = editForm.username.trim().toLowerCase();
+    const cleanName = editForm.name.trim();
+    if (!cleanName) {
+      uiAlert('Staff full name cannot be blank.');
+      return;
+    }
     if (!cleanUsername || /\s/.test(cleanUsername)) {
       uiAlert('Please enter a valid username without spaces.');
+      return;
+    }
+    if (editForm.password.length > 0 && editForm.password.trim().length < 6) {
+      uiAlert('New password must be at least 6 characters.');
       return;
     }
     const phoneErr = validateOptionalPhone10(editForm.phone, 'Contact Phone', editingUser?.phone || '');
@@ -230,7 +266,7 @@ export const Staff: React.FC = () => {
     }
     const payload: any = {
       username: cleanUsername,
-      name: editForm.name,
+      name: cleanName,
       role: effectiveRole,
       branchId: effectiveBranchId,
       phone: editForm.phone,
@@ -388,8 +424,15 @@ export const Staff: React.FC = () => {
       valA = a.phone || '';
       valB = b.phone || '';
     } else if (sortCol === 'status') {
-      valA = a.active ? 'ACTIVE' : 'INACTIVE';
-      valB = b.active ? 'ACTIVE' : 'INACTIVE';
+      const rank = (u: any) => (!u.active ? 0 : u.isOnline ? 2 : 1);
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return sortDir === 'asc' ? -diff : diff;
+      return (a.name || '').localeCompare(b.name || '');
+    } else if (sortCol === 'lastSeen') {
+      const timeA = a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0;
+      const timeB = b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0;
+      const diff = timeB - timeA;
+      if (diff !== 0) return sortDir === 'asc' ? diff : -diff;
     }
     const cmp = valA.localeCompare(valB);
     return sortDir === 'asc' ? cmp : -cmp;
@@ -496,8 +539,8 @@ export const Staff: React.FC = () => {
 
       {/* Users Table */}
       <MemoFreeze
-        frozen={Boolean(isCreateOpen || editingUser || permissionsUser)}
-        version={`${users.length}|${roleFilter}|${search}|${sortCol}|${sortDir}`}
+        frozen={Boolean(isCreateOpen || editingUser || permissionsUser || locatingUserId)}
+        version={`${users.length}|${roleFilter}|${search}|${sortCol}|${sortDir}|${users.map((u: any) => `${u._id}:${u.isOnline ? 1 : 0}:${u.lastSeenAt || ''}:${u.lastLocation?.updatedAt || ''}`).join(',')}`}
       >
       <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
@@ -564,7 +607,16 @@ export const Staff: React.FC = () => {
                     )}
                   </div>
                 </th>
-                <th className="px-4 py-3 text-center">Collections UI</th>
+                <th className="px-4 py-3 text-center cursor-pointer select-none" onClick={() => handleSort('lastSeen')}>
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Last Seen / Locate</span>
+                    {sortCol === 'lastSeen' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700 dark:text-amber-400" /> : <ArrowDown className="w-3 h-3 text-amber-700 dark:text-amber-400" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
@@ -615,46 +667,75 @@ export const Staff: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 font-mono"><span className="text-slate-600 dark:!text-stone-400">{u.phone || '-'}</span></td>
                       <td className="px-4 py-3 text-center">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          u.active ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:!text-emerald-300 border border-emerald-300 dark:border-emerald-800/60' : 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:!text-rose-300 border border-rose-300 dark:border-rose-800/60'
-                        }`}>
-                          {u.active ? <CheckCircle2 className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
-                          <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
-                        </span>
+                        <div className="inline-flex flex-col items-center gap-1">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            u.active ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:!text-emerald-300 border border-emerald-300 dark:border-emerald-800/60' : 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:!text-rose-300 border border-rose-300 dark:border-rose-800/60'
+                          }`}>
+                            {u.active ? <CheckCircle2 className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
+                            <span>{u.active ? 'ACTIVE' : 'INACTIVE'}</span>
+                          </span>
+                          {(() => {
+                            const clientTag = u.lastClientType === 'PWA' ? 'PWA' : (u.lastClientType === 'BROWSER' ? 'Web' : '');
+                            if (u.active && u.isOnline) {
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:!text-emerald-400"
+                                  title={u.lastSeenAt ? `Online (${clientTag || 'Web'}) • ${formatIstPresenceTime(u.lastSeenAt)}` : 'Currently online'}
+                                >
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                  <span>Online{clientTag ? ` • ${clientTag}` : ''}</span>
+                                </span>
+                              );
+                            }
+                            return (
+                              <span
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-stone-400 dark:!text-stone-500"
+                                title={u.lastSeenAt ? `Last active: ${formatIstPresenceTime(u.lastSeenAt)}` : 'Offline'}
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-stone-300 dark:bg-stone-600" />
+                                <span>Offline</span>
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-center">
-                        {(() => {
-                          const viewMode: 'MODERN' | 'CLASSIC' = u.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
-                          const canToggleView = !isReadOnly && canEdit && rowCaps.canEdit && (
-                            isAdmin
-                            || isSelf
-                            || (u.role !== 'MAIN_ADMIN' && u.role !== 'BRANCH_ADMIN')
-                          );
-                          const nextMode: 'MODERN' | 'CLASSIC' = viewMode === 'CLASSIC' ? 'MODERN' : 'CLASSIC';
-                          return canToggleView ? (
+                        <div className="inline-flex flex-col items-center gap-1">
+                          {u.active && u.isOnline ? (
+                            <span className="text-[10px] font-bold text-emerald-700 dark:!text-emerald-400">
+                              Active now
+                            </span>
+                          ) : u.lastSeenAt ? (
+                            <span
+                              className="text-[10px] font-semibold text-stone-600 dark:!text-stone-300"
+                              title={`Last seen: ${formatIstPresenceTime(u.lastSeenAt)}`}
+                            >
+                              {formatRelativeLastSeen(u.lastSeenAt)}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-medium text-stone-400 dark:!text-stone-500 italic">
+                              Never active
+                            </span>
+                          )}
+                          {u.lastLocation && typeof u.lastLocation.lat === 'number' && typeof u.lastLocation.lng === 'number' ? (
                             <button
                               type="button"
-                              disabled={toggleViewModeMutation.isPending}
-                              onClick={() => toggleViewModeMutation.mutate({ id: u._id, mode: nextMode })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black border transition cursor-pointer disabled:opacity-50 ${
-                                viewMode === 'MODERN'
-                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
-                                  : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700 hover:bg-amber-200'
-                              }`}
-                              title={`Click to switch Collections UI to ${nextMode === 'MODERN' ? 'Modern (Pay Accordion)' : 'Classic (Expanded Tables + Batch Pay)'}`}
+                              onClick={() => {
+                                setCopiedCoords(false);
+                                setLocatingUserId(String(u._id));
+                              }}
+                              className="inline-flex items-center justify-center p-1 rounded-md bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:!text-sky-300 border border-sky-200/80 dark:border-sky-800/60 transition cursor-pointer"
+                              title={`Click to locate coordinates${u.lastLocation.updatedAt ? ` (${formatIstPresenceTime(u.lastLocation.updatedAt)})` : ''}`}
+                              aria-label={`Locate ${u.name}`}
                             >
-                              <span>{toggleViewModeMutation.isPending ? 'Updating...' : viewMode === 'MODERN' ? 'Modern' : 'Classic'}</span>
+                              <MapPin className="w-2.5 h-2.5" />
                             </button>
                           ) : (
-                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                              viewMode === 'MODERN'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : 'bg-amber-50 text-amber-900 border-amber-200'
-                            }`}>
-                              {viewMode === 'MODERN' ? 'Modern' : 'Classic'}
+                            <span className="text-[10px] font-medium text-stone-400 dark:!text-stone-500" title="No GPS coordinates recorded yet">
+                              —
                             </span>
-                          );
-                        })()}
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right">
                         {!hasAnyAction ? (
@@ -1348,7 +1429,18 @@ export const Staff: React.FC = () => {
                   <button
                     type="button"
                     disabled={savePermissionsMutation.isPending}
-                    onClick={() => savePermissionsMutation.mutate()}
+                    onClick={async () => {
+                      const ok = await uiConfirm({
+                        title: applyToAllRole ? `Apply Permissions to All ${permissionsUser.role} Users?` : 'Save Branch Permissions?',
+                        subtitle: `${permissionsUser.name} • ${permissionsUser.role}`,
+                        message: applyToAllRole
+                          ? `Are you sure you want to overwrite permissions and collections UI mode for ALL ${permissionsUser.role} users in this branch scope?`
+                          : `Save updated per-branch permissions for ${permissionsUser.name}?`,
+                        tone: applyToAllRole ? 'warning' : 'info',
+                        confirmLabel: applyToAllRole ? 'Yes, Apply to All' : 'Yes, Save Permissions'
+                      });
+                      if (ok) savePermissionsMutation.mutate();
+                    }}
                     className="px-5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
                   >
                     {savePermissionsMutation.isPending
@@ -1357,6 +1449,130 @@ export const Staff: React.FC = () => {
                       ? `Save & Apply to All ${permissionsUser.role} Users`
                       : 'Save Per-Branch Permissions'}
                   </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {/* LIGHTWEIGHT LIVE / LAST KNOWN COORDINATES MODAL */}
+      {locatingUserId && (() => {
+        const target = users.find((x: any) => String(x._id) === locatingUserId);
+        if (!target) return null;
+        const loc = target.lastLocation;
+        const hasCoords = loc && typeof loc.lat === 'number' && typeof loc.lng === 'number';
+        const coordString = hasCoords ? `${Number(loc.lat).toFixed(6)}, ${Number(loc.lng).toFixed(6)}` : '';
+        const clientTag = target.lastClientType === 'PWA' ? 'PWA' : (target.lastClientType === 'BROWSER' ? 'Web' : '');
+        const locAgeMs = loc?.updatedAt ? Math.max(0, Date.now() - new Date(loc.updatedAt).getTime()) : Infinity;
+        const isLiveGps = Boolean(target.active && target.isOnline && hasCoords && locAgeMs <= 3 * 60 * 1000);
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
+            <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-[#cde0d3] dark:border-[#244733] text-xs">
+              <div className="px-5 py-3.5 bg-[#edf5ef] dark:bg-[#173122] border-b border-[#cde0d3] dark:border-[#244733] flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Crosshair className="w-4 h-4 text-sky-700 dark:text-sky-400" />
+                  <div>
+                    <h3 className="text-sm font-black text-stone-900 dark:text-white">
+                      {isLiveGps ? 'Live User Coordinates' : 'Last Recorded Coordinates'}
+                    </h3>
+                    <p className="text-[11px] font-medium text-stone-600 dark:text-stone-400">
+                      {target.name} • {target.role?.replace('_', ' ')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLocatingUserId(null)}
+                  className="p-1 rounded-lg hover:bg-[#dcebe0] dark:hover:bg-[#1f412e] text-stone-600 dark:text-stone-400 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5">
+                <div className="flex items-center justify-between bg-[#f4f9f6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl px-3.5 py-2.5">
+                  <span className="font-bold text-stone-600 dark:text-stone-400">Presence Status</span>
+                  {target.active && target.isOnline ? (
+                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:!text-emerald-400">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span>Online{clientTag ? ` (${clientTag})` : ''}</span>
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-stone-600 dark:!text-stone-300">
+                      Offline{target.lastSeenAt ? ` • Last seen ${formatIstPresenceTime(target.lastSeenAt)}` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {hasCoords ? (
+                  <div className="bg-[#edf5ef]/70 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                        GPS Coordinates (Lat, Lng)
+                      </span>
+                      {typeof loc.accuracy === 'number' && (
+                        <span className="text-[10px] font-mono font-bold text-sky-700 dark:text-sky-400">
+                          ±{Math.round(loc.accuracy)}m accuracy
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-base font-mono font-black text-stone-900 dark:text-amber-200 select-all">
+                      {coordString}
+                    </p>
+                    <div className="flex items-center justify-between text-[11px] text-stone-500 dark:text-stone-400">
+                      <span>Captured: {loc.updatedAt ? formatIstPresenceTime(loc.updatedAt) : 'Unknown'}</span>
+                      <span className={`font-bold ${isLiveGps ? 'text-emerald-700 dark:!text-emerald-400' : 'text-stone-500 dark:text-stone-400'}`}>
+                        {isLiveGps ? 'Live GPS' : 'GPS Off / Last Saved'}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-stone-50 dark:bg-[#0d1d14] border border-stone-200 dark:border-[#244733] text-center text-stone-500 dark:text-stone-400">
+                    No GPS coordinates recorded for this user yet.
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#cde0d3] dark:border-[#244733]">
+                  <button
+                    type="button"
+                    disabled={isFetching}
+                    onClick={() => void refetch()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl font-bold bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#1f412e] text-stone-800 dark:text-stone-200 border border-[#cde0d3] dark:border-[#244733] cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+                    <span>{isFetching ? 'Refreshing...' : 'Refresh Live'}</span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {hasCoords && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (navigator.clipboard?.writeText) {
+                            void navigator.clipboard.writeText(coordString);
+                            setCopiedCoords(true);
+                            setTimeout(() => setCopiedCoords(false), 2000);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl font-bold bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 text-sky-800 dark:!text-sky-300 border border-sky-200 dark:border-sky-800/60 cursor-pointer"
+                      >
+                        {copiedCoords ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedCoords ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    )}
+                    {hasCoords && (
+                      <a
+                        href={buildGoogleMapsUrl(loc)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Google Maps</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

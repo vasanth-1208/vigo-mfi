@@ -6,6 +6,21 @@ import '../models';
 let mongod: { getUri(): string; stop(): Promise<void> } | null = null;
 let secondaryConn: mongoose.Connection | null = null;
 
+async function ensurePermanentDeletedRecords(conn: mongoose.Connection): Promise<void> {
+  try {
+    const col = conn.collection('deletedrecords');
+    const indexes = await col.indexes().catch(() => []);
+    for (const idx of indexes as any[]) {
+      if (idx?.name && (idx.expireAfterSeconds !== undefined || idx.key?.expiresAt !== undefined)) {
+        await col.dropIndex(idx.name).catch(() => {});
+      }
+    }
+    await col.updateMany({ expiresAt: { $ne: null } }, { $set: { expiresAt: null } }).catch(() => {});
+  } catch {
+    // Non-fatal if collection does not exist yet
+  }
+}
+
 export async function connectDB(): Promise<void> {
   try {
     let uri = ENV.MONGODB_URI;
@@ -26,6 +41,7 @@ export async function connectDB(): Promise<void> {
 
     await mongoose.connect(uri);
     console.log('Primary MongoDB (Punjai Puliyampatti - PP) connected successfully.');
+    void ensurePermanentDeletedRecords(mongoose.connection);
 
     // Dynamically register secondary branch ObjectId(s) matching SECONDARY_BRANCH_CODE (e.g. XX)
     try {
@@ -46,6 +62,7 @@ export async function connectDB(): Promise<void> {
       secondaryConn = await mongoose.createConnection(secUri).asPromise();
       setSecondaryConnection(secondaryConn);
       console.log(`Secondary Branch (${ENV.SECONDARY_BRANCH_CODE || 'XX'}) MongoDB connected successfully.`);
+      void ensurePermanentDeletedRecords(secondaryConn);
     } else {
       console.log('Notice: MONGODB_URI_SECOND not set; running in single-database mode.');
     }

@@ -40,6 +40,307 @@ interface CachedUserAuth {
 const USER_AUTH_CACHE = new Map<string, CachedUserAuth>();
 const AUTH_CACHE_TTL_MS = 30 * 1000;
 
+export type PresenceClientType = 'PWA' | 'BROWSER';
+export type UserPresenceStatus = 'ONLINE' | 'OFFLINE';
+
+export interface UserLocationSnapshot {
+  lat: number;
+  lng: number;
+  accuracy?: number | null;
+  updatedAt: number;
+}
+
+interface MemoryPresenceEntry {
+  lastSeenAt: number;
+  clientType: PresenceClientType;
+  isLoggedOut: boolean;
+  lastPersistedAt: number;
+  lastLocation?: UserLocationSnapshot | null;
+}
+
+const USER_PRESENCE_MAP = new Map<string, MemoryPresenceEntry>();
+export const PRESENCE_ONLINE_WINDOW_MS = 6 * 60 * 1000;
+const PRESENCE_DB_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
+
+function resolveRequestClientType(req: Request): PresenceClientType {
+  const hdr = String(req.headers['x-client-type'] || '').trim().toUpperCase();
+  if (hdr === 'PWA') return 'PWA';
+  if (hdr === 'BROWSER') return 'BROWSER';
+  return 'BROWSER';
+}
+
+export function sanitizeUserLocationInput(raw: any, now = Date.now()): UserLocationSnapshot | null {
+  if (!raw) return null;
+  let latVal: unknown = raw.lat;
+  let lngVal: unknown = raw.lng;
+  let accVal: unknown = raw.accuracy;
+  let capturedVal: unknown = raw.capturedAt ?? raw.updatedAt;
+  if (typeof raw === 'string') {
+    const parts = raw.split(',').map((s) => s.trim());
+    if (parts.length < 2) return null;
+    latVal = parts[0];
+    lngVal = parts[1];
+    accVal = parts[2];
+    capturedVal = parts[3];
+  }
+  const lat = Number(latVal);
+  const lng = Number(lngVal);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) return null;
+  const accNum = Number(accVal);
+  let capturedMs = now;
+  if (capturedVal !== undefined && capturedVal !== null && capturedVal !== '') {
+    const numCaptured = Number(capturedVal);
+    const parsedCaptured = Number.isFinite(numCaptured) && numCaptured > 0
+      ? numCaptured
+      : new Date(String(capturedVal)).getTime();
+    if (Number.isFinite(parsedCaptured) && parsedCaptured > 0) {
+      if (now - parsedCaptured > 10 * 60 * 1000) return null;
+      capturedMs = Math.min(now, parsedCaptured);
+    }
+  }
+  return {
+    lat: Number(lat.toFixed(6)),
+    lng: Number(lng.toFixed(6)),
+    accuracy: Number.isFinite(accNum) && accNum >= 0 ? Math.round(accNum) : null,
+    updatedAt: capturedMs
+  };
+}
+
+function resolveRequestUserLocation(req: Request): UserLocationSnapshot | null {
+  const hdr = req.headers['x-user-location'];
+  if (typeof hdr === 'string' && hdr.trim()) {
+    return sanitizeUserLocationInput(hdr);
+  }
+  return null;
+}
+
+export function recordUserPresence(
+  userId: string,
+  clientType: PresenceClientType,
+  location?: UserLocationSnapshot | null
+): void {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const now = Date.now();
+  const prev = USER_PRESENCE_MAP.get(uid);
+  const lastPersistedAt = prev?.lastPersistedAt || 0;
+  const prevLoc = prev?.lastLocation || null;
+  const isNewerLoc = Boolean(
+    location && (!prevLoc || location.updatedAt > (prevLoc.updatedAt || 0))
+  );
+  const nextLocation = isNewerLoc ? location! : prevLoc;
+  const locationChangedEnough = Boolean(
+    isNewerLoc &&
+      location &&
+      (!prevLoc ||
+        Math.abs(location.lat - prevLoc.lat) >= 0.00025 ||
+        Math.abs(location.lng - prevLoc.lng) >= 0.00025)
+  );
+  const shouldPersist =
+    process.env.NODE_ENV !== 'test' &&
+    (!prev ||
+      prev.isLoggedOut ||
+      prev.clientType !== clientType ||
+      locationChangedEnough ||
+      now - lastPersistedAt >= PRESENCE_DB_PERSIST_INTERVAL_MS);
+
+  USER_PRESENCE_MAP.set(uid, {
+    lastSeenAt: now,
+    clientType,
+    isLoggedOut: false,
+    lastPersistedAt: shouldPersist ? now : lastPersistedAt,
+    lastLocation: nextLocation
+  });
+
+  if (shouldPersist) {
+    const updateSet: Record<string, any> = {
+      lastSeenAt: new Date(now),
+      lastClientType: clientType,
+      isExplicitlyOffline: false
+    };
+    if (isNewerLoc && location) {
+      updateSet.lastLocation = {
+        lat: location.lat,
+        lng: location.lng,
+        accuracy: location.accuracy ?? null,
+        updatedAt: new Date(location.updatedAt)
+      };
+    }
+    void withTenant('PP', () => User.updateOne({ _id: uid }, { $set: updateSet })).catch(() => {});
+  }
+}
+
+export async function markUserLoggedIn(
+  userId: string,
+  clientType: PresenceClientType,
+  location?: UserLocationSnapshot | null
+): Promise<void> {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const now = Date.now();
+  const prev = USER_PRESENCE_MAP.get(uid);
+  const prevLoc = prev?.lastLocation || null;
+  const isNewerLoc = Boolean(location && (!prevLoc || location.updatedAt > (prevLoc.updatedAt || 0)));
+  const nextLocation = isNewerLoc ? location! : prevLoc;
+  USER_PRESENCE_MAP.set(uid, {
+    lastSeenAt: now,
+    clientType,
+    isLoggedOut: false,
+    lastPersistedAt: now,
+    lastLocation: nextLocation
+  });
+  const updateSet: Record<string, any> = {
+    lastSeenAt: new Date(now),
+    lastLoginAt: new Date(now),
+    lastClientType: clientType,
+    isExplicitlyOffline: false
+  };
+  if (isNewerLoc && location) {
+    updateSet.lastLocation = {
+      lat: location.lat,
+      lng: location.lng,
+      accuracy: location.accuracy ?? null,
+      updatedAt: new Date(location.updatedAt)
+    };
+  }
+  await withTenant('PP', () => User.updateOne({ _id: uid }, { $set: updateSet })).catch(() => {});
+}
+
+export async function updateUserLiveLocation(
+  userId: string,
+  clientType: PresenceClientType,
+  location: UserLocationSnapshot
+): Promise<void> {
+  const uid = String(userId || '').trim();
+  if (!uid) return;
+  const now = Date.now();
+  const prev = USER_PRESENCE_MAP.get(uid);
+  const prevLoc = prev?.lastLocation || null;
+  const isNewerLoc = !prevLoc || location.updatedAt > (prevLoc.updatedAt || 0);
+  const nextLocation = isNewerLoc ? location : prevLoc;
+  USER_PRESENCE_MAP.set(uid, {
+    lastSeenAt: now,
+    clientType,
+    isLoggedOut: false,
+    lastPersistedAt: now,
+    lastLocation: nextLocation
+  });
+  const updateSet: Record<string, any> = {
+    lastSeenAt: new Date(now),
+    lastClientType: clientType,
+    isExplicitlyOffline: false
+  };
+  if (isNewerLoc) {
+    updateSet.lastLocation = {
+      lat: location.lat,
+      lng: location.lng,
+      accuracy: location.accuracy ?? null,
+      updatedAt: new Date(location.updatedAt)
+    };
+  }
+  await withTenant('PP', () => User.updateOne({ _id: uid }, { $set: updateSet })).catch(() => {});
+}
+
+export async function markUserOffline(
+  userId?: string,
+  location?: UserLocationSnapshot | null
+): Promise<void> {
+  const now = Date.now();
+  if (userId) {
+    const uid = String(userId).trim();
+    const prev = USER_PRESENCE_MAP.get(uid);
+    const prevLoc = prev?.lastLocation || null;
+    const isNewerLoc = Boolean(location && (!prevLoc || location.updatedAt > (prevLoc.updatedAt || 0)));
+    const nextLocation = isNewerLoc ? location! : prevLoc;
+    USER_PRESENCE_MAP.set(uid, {
+      lastSeenAt: now,
+      clientType: prev?.clientType || 'BROWSER',
+      isLoggedOut: true,
+      lastPersistedAt: now,
+      lastLocation: nextLocation
+    });
+    const updateSet: Record<string, any> = {
+      isExplicitlyOffline: true,
+      lastSeenAt: new Date(now)
+    };
+    if (isNewerLoc && location) {
+      updateSet.lastLocation = {
+        lat: location.lat,
+        lng: location.lng,
+        accuracy: location.accuracy ?? null,
+        updatedAt: new Date(location.updatedAt)
+      };
+    }
+    await withTenant('PP', () => User.updateOne({ _id: uid }, { $set: updateSet })).catch(() => {});
+    return;
+  }
+
+  for (const [uid, entry] of USER_PRESENCE_MAP.entries()) {
+    USER_PRESENCE_MAP.set(uid, { ...entry, isLoggedOut: true, lastPersistedAt: now });
+  }
+  await withTenant('PP', () =>
+    User.updateMany({}, { $set: { isExplicitlyOffline: true } })
+  ).catch(() => {});
+}
+
+export function resolveUserPresence(rawUser: any): {
+  isOnline: boolean;
+  presenceStatus: UserPresenceStatus;
+  lastSeenAt: string | null;
+  lastLoginAt: string | null;
+  lastClientType: PresenceClientType | null;
+  lastLocation: { lat: number; lng: number; accuracy?: number | null; updatedAt: string | null } | null;
+} {
+  const uid = String(rawUser?._id || rawUser?.id || '').trim();
+  const mem = uid ? USER_PRESENCE_MAP.get(uid) : undefined;
+  const dbLastSeen = rawUser?.lastSeenAt ? new Date(rawUser.lastSeenAt).getTime() : 0;
+  const dbLastLogin = rawUser?.lastLoginAt ? new Date(rawUser.lastLoginAt).getTime() : 0;
+  const effectiveLastSeen = Math.max(mem?.lastSeenAt || 0, Number.isFinite(dbLastSeen) ? dbLastSeen : 0);
+  const isExplicitOffline = mem ? mem.isLoggedOut : Boolean(rawUser?.isExplicitlyOffline);
+  const isAccountActive = rawUser?.active !== false;
+  const isOnline =
+    isAccountActive &&
+    !isExplicitOffline &&
+    effectiveLastSeen > 0 &&
+    Date.now() - effectiveLastSeen <= PRESENCE_ONLINE_WINDOW_MS;
+
+  const dbLocRaw = rawUser?.lastLocation;
+  const dbLocValid =
+    dbLocRaw && typeof dbLocRaw.lat === 'number' && typeof dbLocRaw.lng === 'number' &&
+    (Math.abs(dbLocRaw.lat) >= 0.0001 || Math.abs(dbLocRaw.lng) >= 0.0001)
+      ? {
+          lat: Number(dbLocRaw.lat),
+          lng: Number(dbLocRaw.lng),
+          accuracy: typeof dbLocRaw.accuracy === 'number' ? dbLocRaw.accuracy : null,
+          updatedAt: dbLocRaw.updatedAt ? new Date(dbLocRaw.updatedAt).getTime() : 0
+        }
+      : null;
+
+  const memLoc = mem?.lastLocation || null;
+  const chosenLoc =
+    memLoc && dbLocValid
+      ? (memLoc.updatedAt >= dbLocValid.updatedAt ? memLoc : dbLocValid)
+      : (memLoc || dbLocValid);
+
+  return {
+    isOnline,
+    presenceStatus: isOnline ? 'ONLINE' : 'OFFLINE',
+    lastSeenAt: effectiveLastSeen > 0 ? new Date(effectiveLastSeen).toISOString() : null,
+    lastLoginAt: dbLastLogin > 0 ? new Date(dbLastLogin).toISOString() : null,
+    lastClientType: mem?.clientType || rawUser?.lastClientType || null,
+    lastLocation: chosenLoc
+      ? {
+          lat: chosenLoc.lat,
+          lng: chosenLoc.lng,
+          accuracy: chosenLoc.accuracy ?? null,
+          updatedAt: chosenLoc.updatedAt > 0 ? new Date(chosenLoc.updatedAt).toISOString() : null
+        }
+      : null
+  };
+}
+
 export function invalidateUserAuthCache(userId?: string): void {
   if (userId) {
     USER_AUTH_CACHE.delete(String(userId));
@@ -113,6 +414,12 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     }
 
     req.user = decoded;
+
+    // Track live user presence without touching DB on every request (skip when logging out/closing)
+    const cleanUrl = String(req.originalUrl || req.url || '').split('?')[0];
+    if (!cleanUrl.endsWith('/auth/logout') && !cleanUrl.endsWith('/auth/offline')) {
+      recordUserPresence(userId, resolveRequestClientType(req), resolveRequestUserLocation(req));
+    }
 
     // Warm active branches cache on non-test authenticated requests so resolveScopedBranchId is deterministic
     if (process.env.NODE_ENV !== 'test') {

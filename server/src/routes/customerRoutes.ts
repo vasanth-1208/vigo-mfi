@@ -24,7 +24,8 @@ import {
   normalizeGuardianRelation,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { invalidateDashboardCache } from './dashboardRoutes';
@@ -1001,6 +1002,11 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
       res.status(400).json({ success: false, message: panCheck.message });
       return;
     }
+    const voterCheck = validateVoterId(voterIdNumber);
+    if (!voterCheck.ok) {
+      res.status(400).json({ success: false, message: voterCheck.message });
+      return;
+    }
     const cleanPhoneRaw = phoneCheck.value;
 
     // Duplicate check on KYC (Aadhaar / Smart Card) & Phone
@@ -1134,6 +1140,10 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
         const panCheck = validatePan10(panNumber, { existingValue: customer.panNumber });
         if (!panCheck.ok) return { errorStatus: 400, errorMessage: panCheck.message };
         nextPan = panCheck.value;
+      }
+      if (voterIdNumber !== undefined) {
+        const voterCheck = validateVoterId(voterIdNumber, { existingValue: customer.voterIdNumber });
+        if (!voterCheck.ok) return { errorStatus: 400, errorMessage: voterCheck.message };
       }
 
       // Duplicate check on KYC (Aadhaar / Smart Card) & Phone excluding current customer

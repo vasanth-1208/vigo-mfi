@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { User } from '../types';
-import { api, ApiError, isOfflineOrNetworkError } from '../services/api';
+import { api, API_BASE, ApiError, isOfflineOrNetworkError } from '../services/api';
 import { authStorage, isMobilePwa } from '../utils/authStorage';
 import { clearQueryCacheStore, isJwtLocallyValid, refreshOfflineAuthSnapshot } from '../utils/offlineDb';
+import { ensureStaffGpsWatcher, getFreshLiveGps, refreshGpsStatus, stopStaffGpsWatcher } from '../utils/location';
 import { AuthContext } from './appContexts';
 
 const OFFLINE_SESSION_FLAG = 'vigo_offline_session';
@@ -49,6 +50,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isPwaApp = isMobilePwa();
 
   const logout = useCallback(() => {
+    const activeToken = authStorage.getToken();
+    const gps = getFreshLiveGps(2 * 60 * 1000);
+    if (activeToken && typeof navigator !== 'undefined' && navigator.onLine) {
+      fetch(`${API_BASE}/auth/logout`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${activeToken}`,
+          'Content-Type': 'application/json',
+          'X-Client-Type': isMobilePwa() ? 'PWA' : 'BROWSER'
+        },
+        body: JSON.stringify(gps ? { location: gps } : {}),
+        keepalive: true
+      }).catch(() => {});
+    }
+    stopStaffGpsWatcher();
     setToken(null);
     setUser(null);
     setIsOfflineSession(false);
@@ -174,6 +190,91 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.clearInterval(intervalId);
     };
   }, [token, isOnline, refreshUser]);
+
+  // Passive live location sync while online & foreground visible + final closing coords on pagehide/tab close
+  useEffect(() => {
+    if (!token || !user) return;
+    let lastSentLat = 0;
+    let lastSentLng = 0;
+    let lastSentAt = 0;
+    let cancelled = false;
+
+    const tryPushLiveLocation = () => {
+      if (cancelled || !navigator.onLine || document.visibilityState !== 'visible') return;
+      const gps = getFreshLiveGps(2 * 60 * 1000);
+      if (!gps) return;
+      // Only send an extra /auth/location call when user actually moved >= ~30m (stationary users piggyback zero-cost on normal requests)
+      const moved =
+        Math.abs(gps.lat - lastSentLat) >= 0.0003 ||
+        Math.abs(gps.lng - lastSentLng) >= 0.0003;
+      const now = Date.now();
+      if (!moved || now - lastSentAt < 2 * 60 * 1000) return;
+      lastSentLat = gps.lat;
+      lastSentLng = gps.lng;
+      lastSentAt = now;
+      void api.updatePresenceLocation({
+        lat: gps.lat,
+        lng: gps.lng,
+        accuracy: gps.accuracy,
+        capturedAt: gps.capturedAt
+      }).catch(() => {});
+    };
+
+    const startWatcherIfPermitted = async () => {
+      if (user.role === 'COLLECTION_STAFF') {
+        ensureStaffGpsWatcher();
+        await refreshGpsStatus();
+        tryPushLiveLocation();
+        return;
+      }
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        try {
+          const perm = await navigator.permissions.query({ name: 'geolocation' });
+          if (!cancelled && perm.state === 'granted') {
+            await refreshGpsStatus();
+            tryPushLiveLocation();
+          }
+        } catch {
+          // ignore unsupported Permissions API
+        }
+      }
+    };
+
+    void startWatcherIfPermitted();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void startWatcherIfPermitted();
+      }
+    };
+
+    const locInterval = window.setInterval(tryPushLiveLocation, 2 * 60 * 1000);
+
+    const handlePageHide = () => {
+      const activeToken = authStorage.getToken();
+      if (!activeToken || !navigator.onLine) return;
+      const gps = getFreshLiveGps(2 * 60 * 1000);
+      fetch(`${API_BASE}/auth/offline`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${activeToken}`,
+          'Content-Type': 'application/json',
+          'X-Client-Type': isMobilePwa() ? 'PWA' : 'BROWSER'
+        },
+        body: JSON.stringify(gps ? { location: gps } : {}),
+        keepalive: true
+      }).catch(() => {});
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(locInterval);
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [token, user, isOnline]);
 
   const updateUserLocally = (fields: Partial<User>) => {
     setUser(prev => {

@@ -5,6 +5,7 @@ import { api, ApiError, isOfflineOrNetworkError } from '../services/api';
 import { useAuth } from '../context/appContexts';
 import { isMobilePwa, isPwa } from '../utils/authStorage';
 import { saveOfflineAuthCredential, verifyOfflineLogin } from '../utils/offlineDb';
+import { getFreshLiveGps } from '../utils/location';
 
 export const Login: React.FC = () => {
   const [username, setUsername] = useState('');
@@ -69,10 +70,12 @@ export const Login: React.FC = () => {
     let attempts = 0;
     while (attempts < 3) {
       try {
+        const freshLoc = getFreshLiveGps(2 * 60 * 1000);
         const res = await api.login({
           username: cleanUsername,
           password,
-          clientType: isPwaApp ? 'PWA' : 'BROWSER'
+          clientType: isPwaApp ? 'PWA' : 'BROWSER',
+          ...(freshLoc ? { location: freshLoc } : {})
         });
         if (res.success && res.token && res.user) {
           // Persist salted PBKDF2 offline verifier so this user can unlock even without internet later

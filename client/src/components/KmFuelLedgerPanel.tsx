@@ -269,7 +269,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       ? Math.round(selectedTotalKm * parsedRate)
       : 0;
 
-  const handlePaySelected = () => {
+  const handlePaySelected = async () => {
     if (selectedApprovedLogs.length === 0) {
       uiAlert('Select at least one approved KM trip to pay.');
       return;
@@ -278,6 +278,15 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
       uiAlert('Please enter the ₹ / KM rate.');
       return;
     }
+    const ok = await uiConfirm({
+      title: 'Confirm KM & Fuel Payout?',
+      subtitle: `${selectedApprovedLogs.length} trip(s) • ${selectedTotalKm} km @ ₹${parsedRate}/km`,
+      message: `Are you sure you want to pay ₹${previewPayoutAmount.toLocaleString('en-IN')} via ${payoutMethod} on ${payoutDate}?`,
+      details: 'This creates an approved Fuel Expense voucher and posts a Cashbook DEBIT outflow.',
+      tone: 'warning',
+      confirmLabel: 'Yes, Pay Fuel'
+    });
+    if (!ok) return;
     payMutation.mutate({
       logIds: selectedApprovedLogs.map((l: any) => String(l._id)),
       ratePerKm: parsedRate,
@@ -775,7 +784,16 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                               <button
                                 type="button"
                                 disabled={reviewMutation.isPending}
-                                onClick={() => reviewMutation.mutate({ id: lid, action: 'APPROVE' })}
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Approve KM Trip Log?',
+                                    subtitle: `${l.staffName || 'Staff'} • Trip #${l.tripNumber || 1}`,
+                                    message: `Are you sure you want to approve ${l.staffName || 'Staff'}'s ${l.totalKm} km trip on ${l.dateKey || ''}?`,
+                                    tone: 'info',
+                                    confirmLabel: 'Yes, Approve Trip'
+                                  });
+                                  if (ok) reviewMutation.mutate({ id: lid, action: 'APPROVE' });
+                                }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" /> {reviewMutation.isPending ? 'Approving...' : 'Approve'}
@@ -818,7 +836,16 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
                               <button
                                 type="button"
                                 disabled={reviewDeleteMutation.isPending}
-                                onClick={() => reviewDeleteMutation.mutate({ id: lid, action: 'REJECT' })}
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: 'Keep KM Trip (Reject Deletion)?',
+                                    subtitle: `${l.staffName || 'Staff'} • Trip #${l.tripNumber || 1}`,
+                                    message: `Reject staff deletion request and keep ${l.totalKm} km trip pending for approval?`,
+                                    tone: 'info',
+                                    confirmLabel: 'Yes, Keep Trip'
+                                  });
+                                  if (ok) reviewDeleteMutation.mutate({ id: lid, action: 'REJECT' });
+                                }}
                                 className="inline-flex items-center gap-1 px-2 py-1 bg-stone-200 hover:bg-stone-300 disabled:opacity-50 text-stone-800 rounded-lg text-[10px] font-bold cursor-pointer"
                                 title="Reject deletion request and keep trip pending"
                               >

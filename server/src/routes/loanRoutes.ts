@@ -22,7 +22,8 @@ import {
   normalizeGuardianRelation,
   validateAadhaar12,
   validateSmartCard12,
-  validatePan10
+  validatePan10,
+  validateVoterId
 } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
 import { authenticate } from '../middleware/auth';
@@ -49,7 +50,7 @@ import {
   resolveAndValidateLoanNumberInput
 } from '../utils/loanNumberSearch';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
-import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
+import { archiveDeletedRecord, formatAuditFieldValue, recordDbAuditLog } from '../utils/auditLogger';
 import {
   ACTIVE_PORTFOLIO_STATUSES,
   OVERDUE_STATUSES,
@@ -152,6 +153,10 @@ const getLoanMongoSortObj = (sortBy?: string): Record<string, 1 | -1> => {
       return { totalPaid: -1, createdAt: -1 };
     case 'paid_asc':
       return { totalPaid: 1, createdAt: -1 };
+    case 'closedDate_desc':
+      return { closedDate: -1, createdAt: -1 };
+    case 'closedDate_asc':
+      return { closedDate: 1, createdAt: -1 };
     case 'status_asc':
       return { status: 1, createdAt: -1 };
     case 'status_desc':
@@ -218,6 +223,10 @@ const compareMergedLoans = (a: any, b: any, sortBy?: string, closedFirst = false
       return (b.totalPaid || 0) - (a.totalPaid || 0);
     case 'paid_asc':
       return (a.totalPaid || 0) - (b.totalPaid || 0);
+    case 'closedDate_desc':
+      return new Date(b.lastPaymentDate || b.closedDate || 0).getTime() - new Date(a.lastPaymentDate || a.closedDate || 0).getTime();
+    case 'closedDate_asc':
+      return new Date(a.lastPaymentDate || a.closedDate || 0).getTime() - new Date(b.lastPaymentDate || b.closedDate || 0).getTime();
     case 'overdue_desc':
       return (b.overdueAmount || 0) - (a.overdueAmount || 0);
     case 'overdue_asc':
@@ -511,6 +520,34 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
         });
 
         if (sortKey === 'overdue_asc' || sortKey === 'overdue_desc') {
+          loans.sort((a: any, b: any) => compareMergedLoans(a, b, sortKey, useClosedFirstBuckets));
+        }
+      }
+
+      const closedLoanIds = loans
+        .filter((ln: any) => ln.status === 'CLOSED' || ln.status === 'SETTLED')
+        .map((ln: any) => ln._id);
+      if (closedLoanIds.length > 0) {
+        const lastPayAgg = await Payment.aggregate([
+          { $match: { loanId: { $in: closedLoanIds }, isReversed: { $ne: true } } },
+          { $group: { _id: '$loanId', lastPaymentDate: { $max: '$paymentDate' } } }
+        ]);
+        const lastPayMap = new Map<string, any>(lastPayAgg.map((r: any) => [String(r._id), r.lastPaymentDate]));
+        const missingClosedIds = closedLoanIds.filter((id: any) => !lastPayMap.get(String(id)));
+        const instPaidAgg = missingClosedIds.length > 0
+          ? await Installment.aggregate([
+              { $match: { loanId: { $in: missingClosedIds }, paidDate: { $ne: null } } },
+              { $group: { _id: '$loanId', lastPaidDate: { $max: '$paidDate' } } }
+            ])
+          : [];
+        const instPaidMap = new Map<string, any>(instPaidAgg.map((r: any) => [String(r._id), r.lastPaidDate]));
+        for (const ln of loans as any[]) {
+          if (ln.status === 'CLOSED' || ln.status === 'SETTLED') {
+            const k = String(ln._id);
+            ln.lastPaymentDate = lastPayMap.get(k) || instPaidMap.get(k) || ln.closedDate || null;
+          }
+        }
+        if (sortKey === 'closedDate_asc' || sortKey === 'closedDate_desc') {
           loans.sort((a: any, b: any) => compareMergedLoans(a, b, sortKey, useClosedFirstBuckets));
         }
       }
@@ -1009,6 +1046,15 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       cycle
     } = req.body;
 
+    if (customerName !== undefined && !String(customerName || '').trim()) {
+      res.status(400).json({ success: false, message: 'Customer name cannot be empty' });
+      return;
+    }
+    if (cycle !== undefined && (!Number.isFinite(Number(cycle)) || Number(cycle) < 1)) {
+      res.status(400).json({ success: false, message: 'Loan cycle must be at least 1' });
+      return;
+    }
+
     if (customerPhone !== undefined) {
       const custPhCheck = validatePhone10(customerPhone, {
         fieldLabel: 'Customer Phone No',
@@ -1408,6 +1454,11 @@ router.post('/:id/verify', requirePagePermission('loans', 'EDIT'), async (req: R
     const aadharCheck = validateAadhaar12(aadharNumber, { required: true });
     if (!aadharCheck.ok) {
       res.status(400).json({ success: false, message: aadharCheck.message });
+      return;
+    }
+    const voterCheck = validateVoterId(voterIdNumber, { required: true });
+    if (!voterCheck.ok) {
+      res.status(400).json({ success: false, message: voterCheck.message });
       return;
     }
     const panCheck = validatePan10(panNumber, { required: true });
@@ -2092,15 +2143,28 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
       loan.savingsReturnedBy = req.user?.id || null;
       await loan.save();
 
-      await AuditLog.create({
+      await recordDbAuditLog({
         branchId: loan.branchId,
-        action: 'RETURN_SAVINGS',
-        entityType: 'Loan',
-        entityId: loan._id,
-        performedBy: req.user?.id,
-        performedByName: (req.user as any)?.name || (req.user as any)?.username || 'Manager',
-        details: `Returned ₹${refundAmt} savings for loan ${formatShortLoanNumber(loan.loanNumber)} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`
-      }).catch(() => {});
+        logCategory: 'LEDGER',
+        actionType: 'RETURN_SAVINGS',
+        entityType: 'LOAN',
+        recordId: loan._id,
+        entityLabel: formatShortLoanNumber(loan.loanNumber),
+        req,
+        amount: refundAmt,
+        loanId: loan._id,
+        loanNumber: loan.loanNumber,
+        paymentDate: txDate,
+        paymentMethod: cleanMethod,
+        customerId: loan.customerId,
+        customerName: loan.customerName,
+        customerPhone: loan.customerPhone,
+        groupId: (loan.groupId as any)?._id || loan.groupId,
+        groupName: grpName,
+        groupCode: (loan.groupId as any)?.groupCode ?? loan.groupNo ?? null,
+        changesSummary: `Returned ₹${refundAmt.toLocaleString('en-IN')} savings for loan ${formatShortLoanNumber(loan.loanNumber)} via ${cleanMethod}${remarks ? ` (${remarks})` : ''}`,
+        reason: remarks
+      });
 
       await invalidateLedgerCache(loan.branchId, txDate, ['portfolio', 'cashbook']);
       return refundAmt;
@@ -2187,6 +2251,11 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
     if (!String(loanDate || '').trim()) missingFields.push('Loan Date');
     if (!(Number(loanAmount) > 0)) missingFields.push('Loan Amount');
     if (!(Number(noOfWeeks) > 0)) missingFields.push('Tenure Weeks / Months');
+    if (req.body.cycle !== undefined && !(Number(req.body.cycle) >= 1)) missingFields.push('Loan Cycle (≥ 1)');
+    if (documentCharge !== undefined && documentCharge !== '' && (!Number.isFinite(Number(documentCharge)) || Number(documentCharge) < 0)) {
+      res.status(400).json({ success: false, message: 'Document charges cannot be negative.' });
+      return;
+    }
 
     if (missingFields.length > 0) {
       res.status(400).json({

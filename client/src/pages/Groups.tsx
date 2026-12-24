@@ -124,8 +124,14 @@ export const Groups: React.FC = () => {
 
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editGroupForm.name) {
+    const cleanName = String(editGroupForm.name || '').trim();
+    if (!cleanName) {
       setEditGroupError('Group name is required');
+      return;
+    }
+    const codeNum = Number(editGroupForm.groupCode);
+    if (!Number.isFinite(codeNum) || codeNum <= 0) {
+      setEditGroupError('Group code must be a positive number');
       return;
     }
     const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', editingGroup?.headPhone || '');
@@ -135,7 +141,12 @@ export const Groups: React.FC = () => {
     }
     updateGroupMutation.mutate({
       id: editingGroup._id,
-      data: editGroupForm
+      data: {
+        ...editGroupForm,
+        name: cleanName,
+        groupCode: Math.trunc(codeNum),
+        cycle: Math.min(10, Math.max(1, Number(editGroupForm.cycle) || 1))
+      }
     });
   };
 

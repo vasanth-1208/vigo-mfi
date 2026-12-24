@@ -32,7 +32,8 @@ import {
   MapPin,
   Navigation,
   Loader2,
-  ShieldAlert
+  ShieldAlert,
+  Lock
 } from 'lucide-react';
 import { api, isOfflineOrNetworkError } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
@@ -753,7 +754,7 @@ export const Collections: React.FC = () => {
 
   const isPastDenomDate = Boolean(denomDate && denomDate < getTodayDateString());
 
-  const handleSaveStaffSession = (sessNum: 1 | 2, singleStaffKey?: string) => {
+  const handleSaveStaffSession = async (sessNum: 1 | 2, singleStaffKey?: string) => {
     if (isPastDenomDate) {
       uiAlert('Denominations for yesterday and previous days cannot be altered.');
       return;
@@ -810,6 +811,20 @@ export const Collections: React.FC = () => {
       uiAlert(`No eligible Session #${sessNum} handovers to save right now.`);
       return;
     }
+
+    const totalSubmitting = payloadStaffDenoms.reduce((sum, d) => sum + Number(d.total || 0), 0);
+    const staffSummary = payloadStaffDenoms.length === 1
+      ? `${payloadStaffDenoms[0].staffName} (Session #${sessNum})`
+      : `${payloadStaffDenoms.length} Staff (${payloadStaffDenoms.map((d) => d.staffName).join(', ')}) — Session #${sessNum}`;
+    const confirmed = await uiConfirm({
+      title: `Submit Session #${sessNum} Staff Denomination?`,
+      subtitle: `${denomDate} • ${staffSummary}`,
+      message: `Are you sure you want to submit Session #${sessNum} handover denomination totalling ₹${totalSubmitting.toLocaleString('en-IN')}?`,
+      details: 'Please confirm all currency note counts and digital receipts before submitting.',
+      tone: 'warning',
+      confirmLabel: `Yes, Submit S${sessNum}`
+    });
+    if (!confirmed) return;
 
     saveDenomMutation.mutate({
       branchId: selectedBranchId,
@@ -1550,7 +1565,16 @@ export const Collections: React.FC = () => {
     if (recordMutation.isPending || isSubmittingActionRef.current) return;
 
     const parsedAmt = parseFloat(actionAmount);
-    if (!actionMember || isNaN(parsedAmt) || parsedAmt <= 0) return;
+    if (!actionMember) return;
+    if (isNaN(parsedAmt) || parsedAmt <= 0) {
+      uiAlert('Please enter a valid collection amount greater than zero.');
+      return;
+    }
+    const maxCollectible = Number(actionMember.outstandingTotal || 0);
+    if (maxCollectible > 0 && parsedAmt > maxCollectible) {
+      uiAlert(`Amount ₹${parsedAmt.toLocaleString('en-IN')} exceeds remaining loan balance ₹${maxCollectible.toLocaleString('en-IN')}.`);
+      return;
+    }
 
     if (!navigator.onLine) {
       if (!canUseOfflineOutbox) {
@@ -4412,10 +4436,6 @@ export const Collections: React.FC = () => {
                     selectedDate,
                     outboxByLoanId[actionMember.loanId]
                   );
-                  const fullBalanceAmt = orderedUpcoming.reduce(
-                    (s: number, i: any) => s + Number(i.balanceAmount ?? i.expectedAmount ?? 0),
-                    0
-                  );
                   const nextDueInst = orderedUpcoming[0];
                   const todayIst = getIstDateString();
                   const nextDueDateStr = nextDueInst?.dueDate
@@ -4425,25 +4445,15 @@ export const Collections: React.FC = () => {
 
                   return (
                     <div className="space-y-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733]">
-                          <span className="block text-[10px] font-bold uppercase text-stone-500 dark:text-stone-400">
-                            Full Balance ({orderedUpcoming.length} {orderedUpcoming.length === 1 ? actionUnits.singular : actionUnits.plural})
-                          </span>
-                          <span className="text-sm font-black text-rose-700 dark:text-rose-300">
-                            ₹{fullBalanceAmt.toLocaleString('en-IN')}
-                          </span>
-                        </div>
-                        <div className="p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-amber-300 dark:border-amber-800">
-                          <span className="block text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300">
-                            Next Due Installment
-                          </span>
-                          <span className="text-xs font-black text-[#164b29] dark:text-amber-200 block truncate">
-                            {nextDueInst
-                              ? `${actionUnits.singular} ${nextDueInst.installmentNumber} (${nextDueDateStr}) • ₹${nextDueAmt.toLocaleString('en-IN')}`
-                              : '—'}
-                          </span>
-                        </div>
+                      <div className="p-2.5 rounded-xl bg-white dark:bg-[#0d1d14] border border-amber-300 dark:border-amber-800">
+                        <span className="block text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300">
+                          Next Due Installment
+                        </span>
+                        <span className="text-sm font-black text-[#164b29] dark:text-amber-200 block">
+                          {nextDueInst
+                            ? `${actionUnits.singular} ${nextDueInst.installmentNumber} (${nextDueDateStr}) • ₹${nextDueAmt.toLocaleString('en-IN')}`
+                            : '—'}
+                        </span>
                       </div>
 
                       {(() => {
@@ -4841,9 +4851,19 @@ export const Collections: React.FC = () => {
             {/* TAB 3: Request Reverse / Delete Collection Entry */}
             {actionTab === 'REVERSE' && actionMember.lastPaymentId && (
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   if (!reversalReason.trim() || actionMember.reversalPending) return;
+                  const amt = Number(actionMember.lastPaymentAmount || actionMember.todayPaid || 0);
+                  const ok = await uiConfirm({
+                    title: 'Submit Reversal Deletion Request?',
+                    subtitle: `${actionMember.customer?.name || 'Customer'} • ${actionMember.lastReceiptNumber || 'Receipt'}`,
+                    message: `Are you sure you want to request deletion/reversal for receipt ${actionMember.lastReceiptNumber || ''} (₹${amt.toLocaleString('en-IN')})?`,
+                    details: `Reason: ${reversalReason.trim()}`,
+                    tone: 'danger',
+                    confirmLabel: 'Yes, Request Reversal'
+                  });
+                  if (!ok) return;
                   requestReversalMutation.mutate({
                     paymentId: String(actionMember.lastPaymentId),
                     reason: reversalReason.trim()
@@ -5100,28 +5120,6 @@ export const Collections: React.FC = () => {
                     onChange={(e) => setDenomDate(e.target.value)}
                     className="px-2.5 py-1.5 bg-white dark:bg-[#173122] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-xs"
                   />
-                  {canEdit && !isPastDenomDate && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleSaveStaffSession(1)}
-                        disabled={saveDenomMutation.isPending}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-black rounded-xl text-xs shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Session #1'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSaveStaffSession(2)}
-                        disabled={saveDenomMutation.isPending}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white font-black rounded-xl text-xs shadow-md transition cursor-pointer disabled:opacity-50"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Session #2'}</span>
-                      </button>
-                    </div>
-                  )}
                   <button
                     type="button"
                     onClick={() => setIsStaffDenomModalOpen(false)}
@@ -5195,21 +5193,6 @@ export const Collections: React.FC = () => {
                         </span>
                       </h4>
                     </div>
-                    {canEdit && !isPastDenomDate && (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveStaffSession(sessNum)}
-                        disabled={saveDenomMutation.isPending}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-black transition cursor-pointer disabled:opacity-50 ${
-                          sessNum === 1
-                            ? 'bg-[#1f6337] text-white hover:bg-emerald-700'
-                            : 'bg-sky-700 text-white hover:bg-sky-800'
-                        }`}
-                      >
-                        <Save className="w-3 h-3" />
-                        <span>Save Session #{sessNum}</span>
-                      </button>
-                    )}
                   </div>
 
                   <div className={modalStaffTab === 'ALL' && activeStaffList.length > 1 ? "grid grid-cols-1 md:grid-cols-2 gap-4" : "max-w-md mx-auto w-full"}>
@@ -5227,12 +5210,21 @@ export const Collections: React.FC = () => {
                       const expectedCaAmt = Number(expectedSess?.caTotal || 0);
                       const diffAmt = staffTotal - expectedAmt;
 
-                      const findSaved = (snTarget: 1 | 2) => savedList.find((sd: any) => {
-                        const sn = String(sd.staffName || '').toUpperCase().trim();
-                        const snNorm = sn.replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
-                        const sdSess = Number(sd.sessionNumber || 1) === 2 ? 2 : 1;
-                        return (sn === sKey || snNorm === normLookupKey) && sdSess === snTarget;
-                      });
+                      const findSaved = (snTarget: 1 | 2) => {
+                        const candidates = savedList.filter((sd: any) => (Number(sd.sessionNumber || 1) === 2 ? 2 : 1) === snTarget);
+                        const exact = candidates.find((sd: any) => {
+                          const sn = String(sd.staffName || '').toUpperCase().trim();
+                          const snNorm = sn.replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+                          return sn === sKey || snNorm === normLookupKey;
+                        });
+                        if (exact) return exact;
+                        const keyFirst = normLookupKey.split(' ')[0];
+                        const tokenMatches = candidates.filter((sd: any) => {
+                          const snNorm = String(sd.staffName || '').toUpperCase().replace(/[^A-Z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+                          return snNorm && (!snNorm.includes(' ') || !normLookupKey.includes(' ')) && snNorm.split(' ')[0] === keyFirst;
+                        });
+                        return tokenMatches.length === 1 ? tokenMatches[0] : undefined;
+                      };
 
                       const savedS1 = findSaved(1);
                       const savedEntry = findSaved(sessNum);
@@ -5564,8 +5556,18 @@ export const Collections: React.FC = () => {
                               )}
 
                               {isPastDenomDate && expectedAmt > 0 && approvalStatus !== 'APPROVED' && !isSessionLockedByS1 && (
-                                <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-stone-100 dark:bg-[#2c1c12] border border-stone-300 dark:border-[#442a1b] text-stone-700 dark:text-stone-300 font-semibold text-[10px]">
-                                  🔒 Past day locked — unapproved amount rolled forward to next day
+                                <div className="mt-2 flex items-start gap-2 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300/80 dark:border-amber-800/50 text-amber-950 dark:text-amber-200 shadow-2xs">
+                                  <div className="p-1 rounded-lg bg-amber-200/80 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 shrink-0 mt-0.5">
+                                    <Lock className="w-3.5 h-3.5" />
+                                  </div>
+                                  <div className="min-w-0 leading-tight">
+                                    <span className="block text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300">
+                                      Past Day Locked
+                                    </span>
+                                    <span className="block text-[11px] font-semibold text-amber-800/90 dark:text-amber-200/90 mt-0.5">
+                                      {savedEntry ? 'Unapproved' : 'Not submitted'} — rolled forward to next day
+                                    </span>
+                                  </div>
                                 </div>
                               )}
                               {canReviewStaffDenom && !isPastDenomDate && savedEntry && approvalStatus !== 'APPROVED' && (
@@ -5579,15 +5581,24 @@ export const Collections: React.FC = () => {
                                         <button
                                           type="button"
                                           disabled={reviewDenomMutation.isPending}
-                                          onClick={() =>
+                                          onClick={async () => {
+                                            const ok = await uiConfirm({
+                                              title: `Approve ${staffObj.name} (Session #${sessNum})?`,
+                                              subtitle: `${denomDate}`,
+                                              message: `Are you sure you want to approve ${staffObj.name}'s Session #${sessNum} handover denomination (Submitted: ₹${Number(savedEntry.total || staffTotal || 0).toLocaleString('en-IN')} vs Expected: ₹${expectedAmt.toLocaleString('en-IN')})?`,
+                                              details: 'Approving certifies this handover and credits any linked Current Account receipts.',
+                                              tone: 'info',
+                                              confirmLabel: `Yes, Approve S${sessNum}`
+                                            });
+                                            if (!ok) return;
                                             reviewDenomMutation.mutate({
                                               branchId: selectedBranchId,
                                               date: denomDate,
                                               staffName: savedEntry.staffName || staffObj.name,
                                               sessionNumber: sessNum,
                                               action: 'APPROVE'
-                                            })
-                                          }
+                                            });
+                                          }}
                                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black transition cursor-pointer disabled:opacity-50"
                                         >
                                           {reviewDenomMutation.isPending ? 'Approving...' : 'Approve'}
@@ -5667,6 +5678,16 @@ export const Collections: React.FC = () => {
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {!canEdit ? (
+                  <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold">
+                    🔒 Read-Only Mode: Handover saving requires EDIT permission on Collections.
+                  </div>
+                ) : isPastDenomDate ? (
+                  <div className="px-3 py-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 font-bold flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                    <span>Past-date denominations ({denomDate}) are locked and cannot be altered.</span>
+                  </div>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => setIsStaffDenomModalOpen(false)}
@@ -5674,36 +5695,6 @@ export const Collections: React.FC = () => {
                 >
                   Close
                 </button>
-                {!canEdit ? (
-                  <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold">
-                    🔒 Read-Only Mode: Handover saving requires EDIT permission on Collections.
-                  </div>
-                ) : isPastDenomDate ? (
-                  <div className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-300 font-bold">
-                    🔒 Past-date denominations ({denomDate}) are locked and cannot be altered.
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveStaffSession(1)}
-                      disabled={saveDenomMutation.isPending}
-                      className="px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Session #1'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSaveStaffSession(2)}
-                      disabled={saveDenomMutation.isPending}
-                      className="px-3.5 py-2 bg-gradient-to-r from-sky-600 to-indigo-600 hover:from-sky-500 hover:to-indigo-500 text-white rounded-xl text-xs font-black shadow-md transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Session #2'}</span>
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           </div>
