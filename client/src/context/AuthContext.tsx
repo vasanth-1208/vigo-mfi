@@ -140,7 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [queryClient]);
 
-  const logout = useCallback(() => {
+  const logout = useCallback((reason: 'LOGOUT' | 'AUTO_LOGOUT' = 'LOGOUT') => {
     const activeToken = authStorage.getToken();
     const gps = getFreshLiveGps(2 * 60 * 1000);
     if (activeToken && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -151,7 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Content-Type': 'application/json',
           'X-Client-Type': isMobilePwa() ? 'PWA' : 'BROWSER'
         },
-        body: JSON.stringify(gps ? { location: gps } : {}),
+        body: JSON.stringify({ ...(gps ? { location: gps } : {}), reason }),
         keepalive: true
       }).catch(() => {});
     }
@@ -440,6 +440,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       channel.close();
     };
   }, [token, user, isWaitingCrossTab, clearLocalSession]);
+
+  // Per-user inactivity auto-logout timer (configured in User Details)
+  useEffect(() => {
+    const mins = typeof user?.autoLogoutMinutes === 'number' ? user.autoLogoutMinutes : 0;
+    if (!token || !user || mins <= 0) return;
+
+    const timeoutMs = mins * 60 * 1000;
+    let lastActivityAt = Date.now();
+    let loggedOut = false;
+
+    const touchActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityAt > 5000) {
+        lastActivityAt = now;
+      }
+    };
+
+    const checkIdle = () => {
+      if (loggedOut) return;
+      if (Date.now() - lastActivityAt >= timeoutMs) {
+        loggedOut = true;
+        logout('AUTO_LOGOUT');
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdle();
+      }
+    };
+
+    window.addEventListener('pointerdown', touchActivity, { passive: true });
+    window.addEventListener('keydown', touchActivity, { passive: true });
+    window.addEventListener('touchstart', touchActivity, { passive: true });
+    window.addEventListener('scroll', touchActivity, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = window.setInterval(checkIdle, 15 * 1000);
+
+    return () => {
+      window.removeEventListener('pointerdown', touchActivity);
+      window.removeEventListener('keydown', touchActivity);
+      window.removeEventListener('touchstart', touchActivity);
+      window.removeEventListener('scroll', touchActivity);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [token, user, logout]);
 
   const updateUserLocally = (fields: Partial<User>) => {
     setUser(prev => {

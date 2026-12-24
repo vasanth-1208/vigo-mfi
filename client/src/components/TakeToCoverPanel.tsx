@@ -127,14 +127,14 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     queryKey: ['takeToCoverGroups', selectedBranchId],
     queryFn: () => api.getGroups({ branchId: selectedBranchId, limit: 2000 }),
     enabled: !isConsolidated && Boolean(selectedBranchId),
-    staleTime: 3 * 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const { data: customersData, isLoading: isCustomersLoading } = useQuery({
     queryKey: ['takeToCoverCustomers', selectedBranchId],
     queryFn: () => api.getCustomers({ branchId: selectedBranchId, limit: 5000 }),
     enabled: !isConsolidated && Boolean(selectedBranchId),
-    staleTime: 3 * 60 * 1000
+    staleTime: 5 * 60 * 1000
   });
 
   const groups = useMemo(() => (groupsData?.groups || []) as any[], [groupsData]);

@@ -25,11 +25,16 @@ export const Logs: React.FC = () => {
   const { selectedBranchId, isReadOnlyBranch } = useBranch();
   const queryClient = useQueryClient();
 
-  const [reqStatusFilter, setReqStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' | 'DB_LOGS' | 'DELETED_7D'>('PENDING');
+  const [reqStatusFilter, setReqStatusFilter] = useState<'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' | 'DB_LOGS' | 'DELETED_7D' | 'SECURITY_7D'>('PENDING');
   const [dbSubFilter, setDbSubFilter] = useState<'ALL' | 'EDITS' | 'DELETES'>('ALL');
+  const [secEventFilter, setSecEventFilter] = useState<string>('ALL');
+  const [secSearch, setSecSearch] = useState('');
+  const debouncedSecSearch = useDebounce(secSearch, 300);
+  const [secPage, setSecPage] = useState(1);
   const isDbLogsMode = reqStatusFilter === 'DB_LOGS';
   const isDeleted7dMode = reqStatusFilter === 'DELETED_7D';
-  const isReversalMode = !isDbLogsMode && !isDeleted7dMode;
+  const isSecurity7dMode = reqStatusFilter === 'SECURITY_7D';
+  const isReversalMode = !isDbLogsMode && !isDeleted7dMode && !isSecurity7dMode;
   const [logSearch, setLogSearch] = useState('');
   const debouncedLogSearch = useDebounce(logSearch, 300);
   const [delSourceFilter, setDelSourceFilter] = useState('ALL');
@@ -79,6 +84,10 @@ export const Logs: React.FC = () => {
     setDelPage(1);
   }, [selectedBranchId, delSourceFilter, debouncedDelSearch]);
 
+  useEffect(() => {
+    setSecPage(1);
+  }, [secEventFilter, debouncedSecSearch]);
+
   const { data: logsData, isLoading: logsLoading } = useQuery({
     queryKey: ['auditLogs', selectedBranchId, debouncedLogSearch.trim(), logPage, logLimit, isDbLogsMode ? 'DB_LOGS' : 'REVERSAL', dbSubFilter],
     queryFn: () =>
@@ -90,9 +99,25 @@ export const Logs: React.FC = () => {
         page: logPage,
         limit: logLimit
       }),
-    enabled: !isDeleted7dMode,
+    enabled: !isDeleted7dMode && !isSecurity7dMode,
     refetchInterval: 5 * 60 * 1000
   });
+
+  const { data: securityLogsData, isLoading: securityLogsLoading } = useQuery({
+    queryKey: ['securityAuditLogs', secEventFilter, debouncedSecSearch.trim(), secPage],
+    queryFn: () =>
+      api.getSecurityLogs({
+        eventType: secEventFilter !== 'ALL' ? secEventFilter : undefined,
+        search: debouncedSecSearch.trim() || undefined,
+        page: secPage,
+        limit: 50
+      }),
+    enabled: isSecurity7dMode && isMainAdmin,
+    refetchInterval: 5 * 60 * 1000
+  });
+
+  const securityLogsList: any[] = securityLogsData?.logs || [];
+  const secPagination = securityLogsData?.pagination || { page: 1, limit: 50, total: securityLogsList.length, pages: 1 };
 
   const { data: deletedData, isLoading: deletedLoading } = useQuery({
     queryKey: ['deletedRecords7d', selectedBranchId, delSourceFilter, debouncedDelSearch.trim(), delPage],
@@ -266,7 +291,15 @@ export const Logs: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1 bg-[#edf5ef] dark:bg-[#163322] p-1 rounded-xl border border-[#cde0d3] dark:border-[#244733] self-start sm:self-auto flex-wrap">
-            {(['PENDING', 'APPROVED', 'REJECTED', 'ALL', 'DB_LOGS', 'DELETED_7D'] as const).map((st) => (
+            {([
+              'PENDING',
+              'APPROVED',
+              'REJECTED',
+              'ALL',
+              'DB_LOGS',
+              'DELETED_7D',
+              ...(isMainAdmin ? (['SECURITY_7D'] as const) : [])
+            ] as const).map((st) => (
               <button
                 key={st}
                 type="button"
@@ -277,15 +310,19 @@ export const Logs: React.FC = () => {
                       ? 'bg-sky-700 text-white shadow-xs'
                       : st === 'DELETED_7D'
                         ? 'bg-rose-700 text-white shadow-xs'
-                        : 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
+                        : st === 'SECURITY_7D'
+                          ? 'bg-indigo-700 text-white shadow-xs'
+                          : 'bg-[#1f6337] dark:bg-emerald-600/35 text-white dark:!text-[#ecc26a] border border-transparent dark:border-[#ecc26a]/40 shadow-xs'
                     : st === 'DB_LOGS'
                       ? 'text-sky-800 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40'
                       : st === 'DELETED_7D'
                         ? 'text-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                        : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
+                        : st === 'SECURITY_7D'
+                          ? 'text-indigo-800 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                          : 'text-stone-700 dark:text-stone-300 hover:bg-white/60 dark:hover:bg-[#1c3b29]'
                 }`}
               >
-                {st === 'DB_LOGS' ? 'DB LOGS' : st === 'DELETED_7D' ? 'DELETED ARCHIVE' : st}
+                {st === 'DB_LOGS' ? 'DB LOGS' : st === 'DELETED_7D' ? 'DELETED ARCHIVE' : st === 'SECURITY_7D' ? 'SECURITY (7D)' : st}
               </button>
             ))}
           </div>
@@ -606,6 +643,147 @@ export const Logs: React.FC = () => {
                   type="button"
                   disabled={delPage >= delPagination.pages}
                   onClick={() => setDelPage((p) => Math.min(delPagination.pages, p + 1))}
+                  className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : isSecurity7dMode && isMainAdmin ? (
+        <div className="bg-white/90 dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-2xl shadow-xs p-4 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#cde0d3] dark:border-[#244733] pb-3">
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-stone-900 dark:text-amber-100 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Auth &amp; Security Audit Trail (7-Day Auto-Expire • {secPagination.total})</span>
+              </h2>
+              <p className="text-[11px] text-stone-500 dark:text-stone-400 mt-0.5">
+                Main Admin only: tracks logins, failed attempts, force/auto-logouts, password resets &amp; permission edits. Automatically removed after 7 days.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={secEventFilter}
+                onChange={(e) => setSecEventFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-800 dark:text-stone-100"
+              >
+                <option value="ALL">All Events</option>
+                <option value="LOGIN_SUCCESS">Login Success</option>
+                <option value="LOGIN_FAILED">Login Failed</option>
+                <option value="LOGOUT">Logout</option>
+                <option value="AUTO_LOGOUT">Auto-Logout</option>
+                <option value="FORCE_LOGOUT_USER">Force Logout User</option>
+                <option value="FORCE_LOGOUT_ALL">Force Logout All</option>
+                <option value="PASSWORD_CHANGE_REQUESTED">Password Change Requested</option>
+                <option value="PASSWORD_CHANGED">Password Changed</option>
+                <option value="PASSWORD_CHANGE_REJECTED">Password Change Rejected</option>
+                <option value="PASSWORD_RESET">Password Reset</option>
+                <option value="PERMISSION_CHANGED">Permission Changed</option>
+                <option value="USER_CREATED">User Created</option>
+                <option value="USER_DELETED">User Deleted</option>
+              </select>
+              <div className="relative w-52">
+                <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={secSearch}
+                  onChange={(e) => setSecSearch(e.target.value)}
+                  placeholder="Search user, IP, device..."
+                  className="w-full pl-8 pr-3 py-1.5 bg-[#edf5ef] dark:bg-[#163322] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-medium text-stone-800 dark:text-stone-100 focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+          </div>
+
+          {securityLogsLoading ? (
+            <div className="py-8 text-center text-xs text-stone-500">Loading security logs...</div>
+          ) : securityLogsList.length === 0 ? (
+            <div className="py-8 text-center text-xs text-stone-500 dark:text-stone-400">
+              No security events recorded in the last 7 days matching the filter.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#edf5ef] dark:bg-[#163322] text-[#164b29] dark:text-amber-200 font-bold uppercase tracking-wider border-b border-[#cde0d3] dark:border-[#244733]">
+                  <tr>
+                    <th className="px-3 py-2.5">Timestamp (IST)</th>
+                    <th className="px-3 py-2.5">Event</th>
+                    <th className="px-3 py-2.5">Target User</th>
+                    <th className="px-3 py-2.5">Device / Client</th>
+                    <th className="px-3 py-2.5">IP Address</th>
+                    <th className="px-3 py-2.5">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#cde0d3] dark:divide-[#244733]">
+                  {securityLogsList.map((s: any) => (
+                    <tr key={s._id} className="hover:bg-[#f4fbf6] dark:hover:bg-[#173122]">
+                      <td className="px-3 py-2 whitespace-nowrap text-stone-700 dark:text-stone-300">
+                        {new Date(s.createdAt).toLocaleString('en-IN', {
+                          timeZone: 'Asia/Kolkata',
+                          day: '2-digit',
+                          month: 'short',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: true
+                        })}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            s.eventType === 'LOGIN_FAILED' || s.eventType === 'FORCE_LOGOUT_USER' || s.eventType === 'FORCE_LOGOUT_ALL' || s.eventType === 'USER_DELETED' || s.eventType === 'PASSWORD_CHANGE_REJECTED'
+                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                              : s.eventType === 'LOGIN_SUCCESS' || s.eventType === 'PASSWORD_CHANGED'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                              : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                          }`}
+                        >
+                          {String(s.eventType || '').replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-bold text-stone-900 dark:text-stone-100">{s.targetName || s.targetUsername || '—'}</div>
+                        {s.targetUsername && <div className="text-[10px] font-mono text-stone-500">@{s.targetUsername}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-stone-700 dark:text-stone-300">
+                        <div className="font-semibold">{s.deviceModel || '—'}</div>
+                        {s.clientType && <div className="text-[10px] font-mono text-stone-500">{s.clientType}</div>}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-stone-700 dark:text-[#ecc26a] whitespace-nowrap">
+                        {s.ipAddress || '—'}
+                      </td>
+                      <td className="px-3 py-2 text-stone-600 dark:text-stone-300">
+                        <div>{s.details || '—'}</div>
+                        {s.actorName && s.actorUsername !== s.targetUsername && (
+                          <div className="text-[10px] text-stone-400">By: {s.actorName} (@{s.actorUsername})</div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {secPagination.pages > 1 && (
+            <div className="flex items-center justify-between pt-2 border-t border-[#cde0d3] dark:border-[#244733] text-xs">
+              <span className="text-stone-500">
+                Page {secPagination.page} of {secPagination.pages} ({secPagination.total} events)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={secPage <= 1}
+                  onClick={() => setSecPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={secPage >= secPagination.pages}
+                  onClick={() => setSecPage((p) => Math.min(secPagination.pages, p + 1))}
                   className="px-2.5 py-1 rounded-lg border border-[#cde0d3] dark:border-[#244733] bg-white dark:bg-[#112419] font-bold text-stone-700 dark:text-stone-200 disabled:opacity-40 cursor-pointer"
                 >
                   Next

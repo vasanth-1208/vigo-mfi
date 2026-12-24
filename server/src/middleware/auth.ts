@@ -175,7 +175,8 @@ export function recordUserPresence(
 export async function markUserLoggedIn(
   userId: string,
   clientType: PresenceClientType,
-  location?: UserLocationSnapshot | null
+  location?: UserLocationSnapshot | null,
+  deviceMeta?: { deviceModel?: string; ipAddress?: string; tokenVersion?: number }
 ): Promise<void> {
   const uid = String(userId || '').trim();
   if (!uid) return;
@@ -197,6 +198,15 @@ export async function markUserLoggedIn(
     lastClientType: clientType,
     isExplicitlyOffline: false
   };
+  if (typeof deviceMeta?.tokenVersion === 'number') {
+    updateSet.tokenVersion = deviceMeta.tokenVersion;
+  }
+  if (deviceMeta?.deviceModel) {
+    updateSet.lastDevice = String(deviceMeta.deviceModel).slice(0, 90);
+  }
+  if (deviceMeta?.ipAddress) {
+    updateSet.lastLoginIp = String(deviceMeta.ipAddress).slice(0, 64);
+  }
   if (isNewerLoc && location) {
     updateSet.lastLocation = {
       lat: location.lat,
@@ -291,6 +301,11 @@ export function resolveUserPresence(rawUser: any): {
   lastSeenAt: string | null;
   lastLoginAt: string | null;
   lastClientType: PresenceClientType | null;
+  lastDevice: string | null;
+  lastLoginIp: string | null;
+  autoLogoutMinutes: number;
+  forcePasswordChange: boolean;
+  pendingPasswordChange: { requestedAt: string; deviceModel?: string; ipAddress?: string } | null;
   lastLocation: { lat: number; lng: number; accuracy?: number | null; updatedAt: string | null } | null;
 } {
   const uid = String(rawUser?._id || rawUser?.id || '').trim();
@@ -324,12 +339,27 @@ export function resolveUserPresence(rawUser: any): {
       ? (memLoc.updatedAt >= dbLocValid.updatedAt ? memLoc : dbLocValid)
       : (memLoc || dbLocValid);
 
+  const pendingPwdReq = rawUser?.pendingPasswordChange;
+  const pendingPwdMeta =
+    pendingPwdReq && pendingPwdReq.requestedAt
+      ? {
+          requestedAt: new Date(pendingPwdReq.requestedAt).toISOString(),
+          deviceModel: String(pendingPwdReq.deviceModel || ''),
+          ipAddress: String(pendingPwdReq.ipAddress || '')
+        }
+      : null;
+
   return {
     isOnline,
     presenceStatus: isOnline ? 'ONLINE' : 'OFFLINE',
     lastSeenAt: effectiveLastSeen > 0 ? new Date(effectiveLastSeen).toISOString() : null,
     lastLoginAt: dbLastLogin > 0 ? new Date(dbLastLogin).toISOString() : null,
     lastClientType: mem?.clientType || rawUser?.lastClientType || null,
+    lastDevice: rawUser?.lastDevice || null,
+    lastLoginIp: rawUser?.lastLoginIp || null,
+    autoLogoutMinutes: typeof rawUser?.autoLogoutMinutes === 'number' ? rawUser.autoLogoutMinutes : 0,
+    forcePasswordChange: Boolean(rawUser?.forcePasswordChange),
+    pendingPasswordChange: pendingPwdMeta,
     lastLocation: chosenLoc
       ? {
           lat: chosenLoc.lat,

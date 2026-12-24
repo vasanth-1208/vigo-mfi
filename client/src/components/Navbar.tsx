@@ -19,7 +19,9 @@ import {
   MoreVertical,
   CheckCheck,
   ExternalLink,
-  Trash2
+  Trash2,
+  KeyRound,
+  X
 } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth, useBranch, useSidebar, useTheme } from '../context/appContexts';
@@ -28,12 +30,14 @@ import { syncOfflineOutbox } from '../utils/offlineSync';
 import { api, withForceRefresh } from '../services/api';
 import { getPageCapabilities, getRoutePageKey } from '../utils/permissions';
 import { useScopedState } from '../hooks/useScopedState';
-import { uiConfirm } from '../utils/uiConfirm';
+import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import { isMobilePwa } from '../utils/authStorage';
+import { getDeviceModelLabel } from '../utils/deviceInfo';
 
 export const Navbar: React.FC = () => {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { user, logout, isOnline, refreshUser } = useAuth();
+  const { user, login, logout, isOnline, refreshUser, updateUserLocally } = useAuth();
   const {
     accessibleBranches,
     selectedBranchId,
@@ -52,6 +56,8 @@ export const Navbar: React.FC = () => {
   const [outboxCounts, setOutboxCounts] = useState<{ pending: number; conflict: number }>({ pending: 0, conflict: 0 });
   const [isNotifOpen, setIsNotifOpen] = useScopedState<boolean>(false, location.pathname);
   const [isActionsOpen, setIsActionsOpen] = useScopedState<boolean>(false, location.pathname);
+  const [isChangePwdOpen, setIsChangePwdOpen] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const actionsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -103,6 +109,33 @@ export const Navbar: React.FC = () => {
   });
 
   const isMainAdmin = user?.role === 'MAIN_ADMIN';
+
+  const changePwdMutation = useMutation({
+    mutationFn: async () => {
+      const deviceLabel = await getDeviceModelLabel();
+      return api.changePassword({
+        currentPassword: pwdForm.currentPassword,
+        newPassword: pwdForm.newPassword.trim(),
+        clientType: isMobilePwa() ? 'PWA' : 'BROWSER',
+        ...(deviceLabel ? { deviceLabel } : {})
+      });
+    },
+    onSuccess: (res: any) => {
+      if (res?.pendingApproval && user) {
+        updateUserLocally({ pendingPasswordChange: res.pendingPasswordChange || { requestedAt: new Date().toISOString() } });
+      } else if (res?.token && user) {
+        const updatedUser = { ...user, forcePasswordChange: false, pendingPasswordChange: null };
+        login(res.token, updatedUser, isMobilePwa(), false);
+        updateUserLocally({ forcePasswordChange: false, pendingPasswordChange: null });
+      }
+      setIsChangePwdOpen(false);
+      setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      void uiAlert(res?.message || 'Password request updated.');
+    },
+    onError: (err: any) => {
+      void uiAlert(err?.message || 'Failed to change password');
+    }
+  });
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -597,6 +630,21 @@ export const Navbar: React.FC = () => {
                 </span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => {
+                  setIsActionsOpen(false);
+                  setIsChangePwdOpen(true);
+                }}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold text-[#102418] dark:text-emerald-50 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <KeyRound className="w-4 h-4 text-[#1f6337] dark:text-[#ecc26a]" />
+                  <span>Change Password</span>
+                </span>
+                {user?.forcePasswordChange && <span className="w-2 h-2 rounded-full bg-amber-500" />}
+              </button>
+
               <div className="my-1 border-t border-[#d9e8de] dark:border-[#244733]" />
 
               <button
@@ -614,8 +662,13 @@ export const Navbar: React.FC = () => {
           )}
         </div>
 
-        {/* User Info (Name, Role, Avatar) */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
+        {/* User Info (Name, Role, Avatar) — Click to Change Password */}
+        <button
+          type="button"
+          onClick={() => setIsChangePwdOpen(true)}
+          title={user?.forcePasswordChange ? 'Password change recommended — click to change password' : 'Account / Change Password'}
+          className="relative flex items-center gap-2 sm:gap-2.5 text-left rounded-xl px-1.5 py-1 hover:bg-[#edf5ef] dark:hover:bg-[#173122] transition cursor-pointer"
+        >
           <div className="text-right hidden md:block">
             <p className="text-xs font-bold text-[#102418] dark:text-emerald-50">{user?.name}</p>
             <div className="flex items-center gap-1.5 justify-end">
@@ -625,12 +678,125 @@ export const Navbar: React.FC = () => {
               </span>
             </div>
           </div>
-          <div className="w-8 sm:w-9 h-8 sm:h-9 rounded-xl bg-gradient-to-tr from-[#1f6337] via-emerald-600 to-[#ecc26a] flex items-center justify-center text-white text-xs sm:text-sm font-black shadow-sm border border-[#ecc26a]/45 shrink-0">
+          <div className="relative w-8 sm:w-9 h-8 sm:h-9 rounded-xl bg-gradient-to-tr from-[#1f6337] via-emerald-600 to-[#ecc26a] flex items-center justify-center text-white text-xs sm:text-sm font-black shadow-sm border border-[#ecc26a]/45 shrink-0">
             {user?.name?.charAt(0) || <UserIcon className="w-4 h-4" />}
+            {user?.forcePasswordChange && (
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-600 border-2 border-[#ffffff] dark:border-[#0d1d14]" />
+            )}
+          </div>
+        </button>
+      </div>
+      </div>
+
+      {/* Change Password Modal */}
+      {isChangePwdOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] text-xs">
+            <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-2.5">
+              <h3 className="text-sm font-black text-[#102418] dark:text-emerald-50 flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#1f6337] dark:text-[#ecc26a]" />
+                <span>Change Password ({user?.username})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsChangePwdOpen(false)}
+                className="p-1 rounded-lg text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {user?.forcePasswordChange && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-[#ecc26a] text-[11px] font-semibold">
+                Your administrator recommended updating your password.
+              </div>
+            )}
+            {user?.pendingPasswordChange?.requestedAt && (
+              <div className="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-300 dark:border-sky-800 text-sky-900 dark:text-sky-200 text-[11px] font-semibold">
+                Password change request pending Admin approval (submitted{' '}
+                {new Date(user.pendingPasswordChange.requestedAt).toLocaleString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true
+                })}). Submitting again replaces your pending request.
+              </div>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!pwdForm.newPassword || pwdForm.newPassword.trim().length < 6) {
+                  void uiAlert('New password must be at least 6 characters.');
+                  return;
+                }
+                if (pwdForm.newPassword !== pwdForm.confirmPassword) {
+                  void uiAlert('New password and confirm password do not match.');
+                  return;
+                }
+                changePwdMutation.mutate();
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Current Password *</label>
+                <input
+                  type="password"
+                  required
+                  value={pwdForm.currentPassword}
+                  onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">New Password (min 6 chars) *</label>
+                <input
+                  type="password"
+                  required
+                  value={pwdForm.newPassword}
+                  onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">Confirm New Password *</label>
+                <input
+                  type="password"
+                  required
+                  value={pwdForm.confirmPassword}
+                  onChange={(e) => setPwdForm({ ...pwdForm, confirmPassword: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <p className="text-[10px] text-stone-500 dark:text-stone-400">
+                {isMainAdmin
+                  ? 'Updating your password automatically signs out older sessions on other devices.'
+                  : 'Your password change request will be sent to an Administrator (Main Admin / Branch Admin) for approval before taking effect.'}
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#cde0d3] dark:border-[#244733]">
+                <button
+                  type="button"
+                  onClick={() => setIsChangePwdOpen(false)}
+                  className="px-3.5 py-2 border border-[#cde0d3] dark:border-[#244733] rounded-xl font-semibold text-stone-600 dark:text-stone-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={changePwdMutation.isPending}
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                >
+                  {changePwdMutation.isPending
+                    ? 'Submitting...'
+                    : isMainAdmin
+                    ? 'Update Password'
+                    : 'Request Password Change'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
-      </div>
-      </div>
+      )}
     </header>
   );
 };

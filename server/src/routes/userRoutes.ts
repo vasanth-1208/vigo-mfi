@@ -6,12 +6,14 @@ import { Group } from '../models/Group';
 import { Loan } from '../models/Loan';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
-import { authenticate, invalidateUserAuthCache, resolveUserPresence } from '../middleware/auth';
+import { Notification } from '../models/Notification';
+import { authenticate, invalidateUserAuthCache, markUserOffline, resolveUserPresence } from '../middleware/auth';
 import {
   assertBranchActionPermission,
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
+import { AuthSecurityLog } from '../models/AuthSecurityLog';
 import { getSecondaryConnection, withTenant } from '../config/tenantContext';
 import { validatePhone10 } from '../utils/phoneValidation';
 import {
@@ -24,6 +26,7 @@ import {
 } from '../utils/permissions';
 import { resolveScopedBranchId } from '../utils/branchScope';
 import { archiveDeletedRecord } from '../utils/auditLogger';
+import { recordSecurityEvent } from '../utils/securityLogger';
 
 const router = Router();
 
@@ -59,7 +62,7 @@ router.get('/', async (req: Request, res: Response) => {
     }
 
     const users = await withTenant('PP', () =>
-      User.find(query).select('-passwordHash').populate('branchId').sort({ name: 1 }).lean()
+      User.find(query).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId').sort({ name: 1 }).lean()
     );
     const enrichedUsers = users.map((u: any) => ({
       ...u,
@@ -71,9 +74,41 @@ router.get('/', async (req: Request, res: Response) => {
   }
 });
 
+// Single user detail (with live/last presence, device, IP & 7-day security logs for MAIN_ADMIN)
+router.get('/:id', requirePagePermission('staff', 'VIEW'), async (req: Request, res: Response) => {
+  try {
+    const userDoc = await withTenant('PP', () =>
+      User.findById(req.params.id).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId').lean()
+    );
+    if (!userDoc) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+    if (userDoc.branchId && !assertBranchActionPermission(req, res, 'staff', 'VIEW', (userDoc.branchId as any)?._id || userDoc.branchId)) {
+      return;
+    }
+    const enrichedUser = {
+      ...userDoc,
+      ...resolveUserPresence(userDoc)
+    };
+    let securityLogs: any[] = [];
+    if (req.user?.role === 'MAIN_ADMIN') {
+      securityLogs = await withTenant('PP', () =>
+        AuthSecurityLog.find({ targetUserId: userDoc._id })
+          .sort({ createdAt: -1 })
+          .limit(30)
+          .lean()
+      );
+    }
+    res.json({ success: true, user: enrichedUser, securityLogs });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode } = req.body;
+    const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode, autoLogoutMinutes, forcePasswordChange } = req.body;
     const cleanUsername = String(username || '').trim().toLowerCase();
     const cleanName = String(name || '').trim();
     const cleanPassword = String(password || '');
@@ -143,6 +178,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
     const passwordHash = await bcrypt.hash(password, salt);
 
     const resolvedViewMode = collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+    const parsedAutoLogout = Math.min(480, Math.max(0, Math.round(Number(autoLogoutMinutes || 0)) || 0));
 
     const user = await withTenant('PP', () =>
       User.create({
@@ -153,9 +189,22 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         branchId: effectiveBranchId,
         phone: phoneCheck.value,
         collectionsViewMode: resolvedViewMode,
+        autoLogoutMinutes: parsedAutoLogout,
+        forcePasswordChange: Boolean(forcePasswordChange),
         ...(sanitizedBp ? { branchPermissions: sanitizedBp, allowedPages: syncedAllowedPages } : {})
       })
     );
+
+    void recordSecurityEvent({
+      eventType: 'USER_CREATED',
+      req,
+      targetUserId: user._id,
+      targetUsername: user.username,
+      targetName: user.name,
+      targetRole: user.role,
+      branchId: effectiveBranchId,
+      details: `Created account (${user.role})`
+    });
 
     res.status(201).json({
       success: true,
@@ -168,7 +217,9 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         phone: user.phone,
         allowedPages: user.allowedPages || [],
         branchPermissions: user.branchPermissions || {},
-        collectionsViewMode: user.collectionsViewMode || 'MODERN'
+        collectionsViewMode: user.collectionsViewMode || 'MODERN',
+        autoLogoutMinutes: user.autoLogoutMinutes || 0,
+        forcePasswordChange: Boolean(user.forcePasswordChange)
       }
     });
   } catch (error: any) {
@@ -292,6 +343,13 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
     }
 
     invalidateUserAuthCache();
+    void recordSecurityEvent({
+      eventType: 'PERMISSION_CHANGED',
+      req,
+      targetRole: role,
+      branchId: scopeBranch && scopeBranch !== 'ALL' ? scopeBranch : null,
+      details: `Bulk permission update for role ${role} (${modifiedCount} user(s))`
+    });
     res.json({
       success: true,
       modifiedCount,
@@ -327,7 +385,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions, collectionsViewMode } = req.body;
+    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions, collectionsViewMode, autoLogoutMinutes, forcePasswordChange } = req.body;
     const updates: any = {};
 
     if (username !== undefined) {
@@ -396,6 +454,12 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
     if (collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN') {
       updates.collectionsViewMode = collectionsViewMode;
     }
+    if (autoLogoutMinutes !== undefined && (req.user?.role === 'MAIN_ADMIN' || !isSelf)) {
+      updates.autoLogoutMinutes = Math.min(480, Math.max(0, Math.round(Number(autoLogoutMinutes || 0)) || 0));
+    }
+    if (forcePasswordChange !== undefined && (req.user?.role === 'MAIN_ADMIN' || !isSelf)) {
+      updates.forcePasswordChange = Boolean(forcePasswordChange);
+    }
 
     if (branchPermissions && typeof branchPermissions === 'object' && !Array.isArray(branchPermissions)) {
       if (req.user?.role === 'MAIN_ADMIN' || !isSelf) {
@@ -428,6 +492,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
+    let hasPasswordReset = false;
     if (password !== undefined && String(password).length > 0) {
       const trimmedPwd = String(password).trim();
       if (trimmedPwd.length < 6) {
@@ -436,12 +501,58 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
       const salt = await bcrypt.genSalt(10);
       updates.passwordHash = await bcrypt.hash(trimmedPwd, salt);
+      updates.pendingPasswordChange = null;
+      updates.forcePasswordChange = false;
+      updates.tokenVersion = (typeof existing.tokenVersion === 'number' ? existing.tokenVersion : 1) + 1;
+      updates.isExplicitlyOffline = true;
+      hasPasswordReset = true;
     }
 
     const user = await withTenant('PP', () =>
-      User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-passwordHash').populate('branchId')
+      User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId')
     );
     invalidateUserAuthCache(String(req.params.id));
+
+    if (hasPasswordReset) {
+      void recordSecurityEvent({
+        eventType: 'PASSWORD_RESET',
+        req,
+        targetUserId: existing._id,
+        targetUsername: updates.username || existing.username,
+        targetName: updates.name || existing.name,
+        targetRole: updates.role || existing.role,
+        branchId: effectiveBranchId,
+        details: 'Admin/Manager reset user password and invalidated active sessions'
+      });
+    }
+    if (updates.branchPermissions || updates.allowedPages || updates.role) {
+      void recordSecurityEvent({
+        eventType: 'PERMISSION_CHANGED',
+        req,
+        targetUserId: existing._id,
+        targetUsername: updates.username || existing.username,
+        targetName: updates.name || existing.name,
+        targetRole: updates.role || existing.role,
+        branchId: effectiveBranchId,
+        details: updates.role && updates.role !== existing.role
+          ? `Role changed (${existing.role} -> ${updates.role}) & permissions updated`
+          : 'Updated per-branch user permissions'
+      });
+    } else if (!hasPasswordReset) {
+      const changedKeys = Object.keys(updates).filter((k) => k !== 'passwordHash');
+      if (changedKeys.length > 0) {
+        void recordSecurityEvent({
+          eventType: 'USER_UPDATED',
+          req,
+          targetUserId: existing._id,
+          targetUsername: updates.username || existing.username,
+          targetName: updates.name || existing.name,
+          targetRole: updates.role || existing.role,
+          branchId: effectiveBranchId,
+          details: `Updated: ${changedKeys.join(', ')}`
+        });
+      }
+    }
 
     // Propagate staff display name renames to denormalized Group, Loan, Expense & FollowUp records
     if (updates.name && updates.name !== existing.name) {
@@ -468,15 +579,207 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    res.json({ success: true, user, message: 'Staff profile updated successfully' });
+    const enrichedUser = user ? { ...(user.toObject ? user.toObject() : user), ...resolveUserPresence(user) } : user;
+    res.json({ success: true, user: enrichedUser, message: 'Staff profile updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
 });
 
-// Delete user (Requires DELETE permission on 'staff')
+// Force-logout a single user across all browsers & PWAs (MAIN_ADMIN only)
+router.post('/:id/force-logout', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can force-logout a user session' });
+      return;
+    }
+    const target = await withTenant('PP', () => User.findById(req.params.id));
+    if (!target) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+    await withTenant('PP', () =>
+      User.updateOne(
+        { _id: target._id },
+        { $inc: { tokenVersion: 1 }, $set: { isExplicitlyOffline: true } }
+      )
+    );
+    await markUserOffline(String(target._id));
+    invalidateUserAuthCache(String(target._id));
+    void recordSecurityEvent({
+      eventType: 'FORCE_LOGOUT_USER',
+      req,
+      targetUserId: target._id,
+      targetUsername: target.username,
+      targetName: target.name,
+      targetRole: target.role,
+      branchId: target.branchId || null,
+      details: 'Main Admin terminated active sessions for this user'
+    });
+    res.json({
+      success: true,
+      message: `${target.name} has been logged out from all active devices and must sign in again.`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Approve a user's pending password change request (Admin-only: MAIN_ADMIN or BRANCH_ADMIN)
+router.post('/:id/approve-password-change', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Administrators can approve password change requests' });
+      return;
+    }
+    const target = await withTenant('PP', () => User.findById(req.params.id));
+    if (!target) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+    if (!target.pendingPasswordChange?.passwordHash) {
+      res.status(400).json({ success: false, message: 'No pending password change request for this user' });
+      return;
+    }
+    if (String(target._id) === String(req.user?.id || req.user?._id)) {
+      res.status(403).json({ success: false, message: 'Forbidden: You cannot approve your own password change request' });
+      return;
+    }
+    if (target.branchId && !assertBranchActionPermission(req, res, 'staff', 'EDIT', target.branchId)) {
+      return;
+    }
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      if (target.role === 'MAIN_ADMIN' || target.role === 'BRANCH_ADMIN') {
+        res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can approve administrator password changes' });
+        return;
+      }
+    }
+
+    const nextTokenVersion = (typeof target.tokenVersion === 'number' ? target.tokenVersion : 1) + 1;
+    await withTenant('PP', () =>
+      User.updateOne(
+        { _id: target._id },
+        {
+          $set: {
+            passwordHash: target.pendingPasswordChange!.passwordHash,
+            pendingPasswordChange: null,
+            forcePasswordChange: false,
+            tokenVersion: nextTokenVersion,
+            isExplicitlyOffline: true
+          }
+        }
+      )
+    );
+    await markUserOffline(String(target._id));
+    invalidateUserAuthCache(String(target._id));
+
+    await withTenant('PP', () =>
+      Notification.create({
+        recipientUserId: target._id,
+        recipientRoles: [],
+        type: 'SYSTEM',
+        title: 'Password Change Approved',
+        message: `Your password change request was approved by ${req.user?.name || 'Manager'}. Please sign in with your new password.`,
+        link: '/login',
+        actorId: req.user?.id ? new mongoose.Types.ObjectId(String(req.user.id)) : null,
+        actorName: req.user?.name || ''
+      })
+    ).catch(() => {});
+
+    void recordSecurityEvent({
+      eventType: 'PASSWORD_CHANGED',
+      req,
+      targetUserId: target._id,
+      targetUsername: target.username,
+      targetName: target.name,
+      targetRole: target.role,
+      branchId: target.branchId || null,
+      details: `Admin (${req.user?.name || 'Admin'}) approved user password change request`
+    });
+
+    res.json({
+      success: true,
+      message: `Password change approved for ${target.name}. Their existing sessions have been signed out.`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Reject a user's pending password change request (Admin-only: MAIN_ADMIN or BRANCH_ADMIN)
+router.post('/:id/reject-password-change', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Administrators can review password change requests' });
+      return;
+    }
+    const target = await withTenant('PP', () => User.findById(req.params.id));
+    if (!target) {
+      res.status(404).json({ success: false, message: 'User not found' });
+      return;
+    }
+    if (!target.pendingPasswordChange?.requestedAt) {
+      res.status(400).json({ success: false, message: 'No pending password change request for this user' });
+      return;
+    }
+    if (String(target._id) === String(req.user?.id || req.user?._id)) {
+      res.status(403).json({ success: false, message: 'Forbidden: You cannot reject your own password change request' });
+      return;
+    }
+    if (target.branchId && !assertBranchActionPermission(req, res, 'staff', 'EDIT', target.branchId)) {
+      return;
+    }
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      if (target.role === 'MAIN_ADMIN' || target.role === 'BRANCH_ADMIN') {
+        res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can review administrator password changes' });
+        return;
+      }
+    }
+
+    await withTenant('PP', () =>
+      User.updateOne({ _id: target._id }, { $set: { pendingPasswordChange: null } })
+    );
+
+    await withTenant('PP', () =>
+      Notification.create({
+        recipientUserId: target._id,
+        recipientRoles: [],
+        type: 'SYSTEM',
+        title: 'Password Change Request Rejected',
+        message: `Your password change request was rejected by ${req.user?.name || 'Manager'}. Your previous password remains active.`,
+        link: '/',
+        actorId: req.user?.id ? new mongoose.Types.ObjectId(String(req.user.id)) : null,
+        actorName: req.user?.name || ''
+      })
+    ).catch(() => {});
+
+    void recordSecurityEvent({
+      eventType: 'PASSWORD_CHANGE_REJECTED',
+      req,
+      targetUserId: target._id,
+      targetUsername: target.username,
+      targetName: target.name,
+      targetRole: target.role,
+      branchId: target.branchId || null,
+      details: `Admin (${req.user?.name || 'Admin'}) rejected password change request`
+    });
+
+    res.json({
+      success: true,
+      message: `Password change request rejected for ${target.name}.`
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Delete user (Strictly MAIN_ADMIN only + DELETE permission on 'staff')
 router.delete('/:id', requirePagePermission('staff', 'DELETE'), async (req: Request, res: Response) => {
   try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can delete user accounts' });
+      return;
+    }
     const user = await withTenant('PP', () => User.findById(req.params.id));
     if (!user) {
       res.status(404).json({ success: false, message: 'User not found' });
@@ -517,6 +820,16 @@ router.delete('/:id', requirePagePermission('staff', 'DELETE'), async (req: Requ
         user.phone ? `Phone: ${user.phone}` : ''
       ],
       snapshot: { ...user.toObject(), passwordHash: '[REDACTED]', password: '[REDACTED]' }
+    });
+    void recordSecurityEvent({
+      eventType: 'USER_DELETED',
+      req,
+      targetUserId: user._id,
+      targetUsername: user.username,
+      targetName: user.name,
+      targetRole: user.role,
+      branchId: user.branchId || null,
+      details: 'User account permanently deleted by Main Admin'
     });
     res.json({ success: true, message: `Staff member ${user.name} deleted successfully` });
   } catch (error: any) {

@@ -47,6 +47,7 @@ const Logs = lazy(() => import('./pages/Logs').then((m) => ({ default: m.Logs })
 const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
 const Branches = lazy(() => import('./pages/Branches').then((m) => ({ default: m.Branches })));
 const Staff = lazy(() => import('./pages/Staff').then((m) => ({ default: m.Staff })));
+const UserDetail = lazy(() => import('./pages/UserDetail').then((m) => ({ default: m.UserDetail })));
 const KmTracker = lazy(() => import('./pages/KmTracker').then((m) => ({ default: m.KmTracker })));
 
 const RouteFallback: React.FC = () => (
@@ -396,7 +397,9 @@ export const App: React.FC = () => {
                 <Route path="reports/:subtab" element={<PermissionRoute pageKey="reports"><Reports /></PermissionRoute>} />
                 <Route path="branches" element={<PermissionRoute pageKey="branches"><Branches /></PermissionRoute>} />
                 <Route path="staff" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />
+                <Route path="staff/:id" element={<PermissionRoute pageKey="staff"><UserDetail /></PermissionRoute>} />
                 <Route path="users" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />
+                <Route path="users/:id" element={<PermissionRoute pageKey="staff"><UserDetail /></PermissionRoute>} />
                 <Route path="settings" element={<Navigate to="/" replace />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>

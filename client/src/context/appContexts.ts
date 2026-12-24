@@ -8,7 +8,7 @@ export interface AuthContextType {
   isOnline: boolean;
   isOfflineSession: boolean;
   login: (token: string, user: User, isPwaClient?: boolean, offlineUnlock?: boolean) => void;
-  logout: () => void;
+  logout: (reason?: 'LOGOUT' | 'AUTO_LOGOUT') => void;
   refreshUser: () => Promise<void>;
   updateUserLocally: (fields: Partial<User>) => void;
   isAdmin: boolean;

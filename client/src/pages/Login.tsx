@@ -6,6 +6,7 @@ import { useAuth } from '../context/appContexts';
 import { isMobilePwa, isPwa } from '../utils/authStorage';
 import { saveOfflineAuthCredential, verifyOfflineLogin } from '../utils/offlineDb';
 import { getFreshLiveGps } from '../utils/location';
+import { getDeviceModelLabel } from '../utils/deviceInfo';
 
 export const Login: React.FC = () => {
   const [username, setUsername] = useState('');
@@ -71,10 +72,12 @@ export const Login: React.FC = () => {
     while (attempts < 3) {
       try {
         const freshLoc = getFreshLiveGps(2 * 60 * 1000);
+        const deviceLabel = await getDeviceModelLabel();
         const res = await api.login({
           username: cleanUsername,
           password,
           clientType: isPwaApp ? 'PWA' : 'BROWSER',
+          ...(deviceLabel ? { deviceLabel } : {}),
           ...(freshLoc ? { location: freshLoc } : {})
         });
         if (res.success && res.token && res.user) {
@@ -94,9 +97,9 @@ export const Login: React.FC = () => {
           return;
         }
       } catch (err: any) {
-        // Never fallback to offline login if the server explicitly rejected with 401
-        if (err instanceof ApiError && err.status === 401) {
-          setError('Invalid username or password');
+        // Never fallback to offline login if the server explicitly rejected with 401 or 429 lockout
+        if (err instanceof ApiError && (err.status === 401 || err.status === 429)) {
+          setError(err.status === 429 ? err.message : 'Invalid username or password');
           setLoading(false);
           return;
         }

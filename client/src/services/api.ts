@@ -243,6 +243,9 @@ export const api = {
   setupInitialAdmin: (data: any) => apiRequest('/auth/setup-initial', { method: 'POST', body: JSON.stringify(data) }),
   login: (credentials: any) => apiRequest('/auth/login', { method: 'POST', body: JSON.stringify(credentials) }),
   logout: () => apiRequest('/auth/logout', { method: 'POST', keepalive: true }),
+  logoutAll: () => apiRequest('/auth/logout-all', { method: 'POST' }),
+  changePassword: (data: { currentPassword: string; newPassword: string; clientType?: string; deviceLabel?: string }) =>
+    apiRequest('/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
   updatePresenceLocation: (loc: { lat: number; lng: number; accuracy?: number; capturedAt?: string }) =>
     apiRequest('/auth/location', { method: 'POST', body: JSON.stringify(loc) }),
   getMe: () => apiRequest('/auth/me'),
@@ -255,9 +258,13 @@ export const api = {
 
   // Users
   getUsers: (params?: any) => apiRequest(`/users${cleanQuery(params)}`),
+  getUser: (id: string) => apiRequest(`/users/${id}`),
   createUser: (data: any) => apiRequest('/users', { method: 'POST', body: JSON.stringify(data) }),
   updateUser: (id: string, data: any) => apiRequest(`/users/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   updateRolePermissions: (data: any) => apiRequest('/users/role-permissions', { method: 'PUT', body: JSON.stringify(data) }),
+  forceLogoutUser: (id: string) => apiRequest(`/users/${id}/force-logout`, { method: 'POST' }),
+  approvePasswordChange: (id: string) => apiRequest(`/users/${id}/approve-password-change`, { method: 'POST' }),
+  rejectPasswordChange: (id: string) => apiRequest(`/users/${id}/reject-password-change`, { method: 'POST' }),
   deleteUser: (id: string) => apiRequest(`/users/${id}`, { method: 'DELETE' }),
 
   // Customers
@@ -422,6 +429,7 @@ export const api = {
 
   // Audit Logs (Collection deletion logs - view by Manager/Admin, delete ONLY Admin)
   getLogs: (params?: any) => apiRequest(`/logs${cleanQuery(params)}`),
+  getSecurityLogs: (params?: any) => apiRequest(`/logs/security${cleanQuery(params)}`),
   getDeletedRecords: (params?: any) => apiRequest(`/logs/deleted-records${cleanQuery(params)}`),
   deleteLog: (id: string) => apiRequest(`/logs/${id}`, { method: 'DELETE' }),
 

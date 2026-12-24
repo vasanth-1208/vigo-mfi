@@ -20,6 +20,13 @@ export interface User {
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
   collectionsViewMode?: 'MODERN' | 'CLASSIC';
+  autoLogoutMinutes?: number;
+  forcePasswordChange?: boolean;
+  pendingPasswordChange?: {
+    requestedAt: string;
+    deviceModel?: string;
+    ipAddress?: string;
+  } | null;
 }
 
 export interface BranchCurrentAccount {

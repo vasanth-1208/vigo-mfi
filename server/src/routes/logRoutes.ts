@@ -6,6 +6,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { AuditLog } from '../models/AuditLog';
+import { AuthSecurityLog } from '../models/AuthSecurityLog';
 import { DeletedRecord } from '../models/DeletedRecord';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { withTenant } from '../config/tenantContext';
@@ -17,6 +18,67 @@ const router = Router();
 
 router.use(authenticate);
 router.use(enforceBranchScope);
+
+// View 7-day Auth & Security Audit Trail (Strictly MAIN_ADMIN only)
+router.get('/security', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can view security audit logs' });
+      return;
+    }
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(200, Math.max(10, parseInt(String(req.query.limit || '50'), 10) || 50));
+    const skip = (page - 1) * limit;
+    const eventType = String(req.query.eventType || '').trim().toUpperCase();
+    const userId = String(req.query.userId || '').trim();
+    const search = String(req.query.search || '').trim();
+
+    const query: any = {};
+    if (eventType && eventType !== 'ALL') {
+      query.eventType = eventType;
+    }
+    if (userId) {
+      query.targetUserId = userId;
+    }
+    if (search) {
+      const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      query.$or = [
+        { targetUsername: regex },
+        { targetName: regex },
+        { actorUsername: regex },
+        { actorName: regex },
+        { ipAddress: regex },
+        { deviceModel: regex },
+        { details: regex },
+        { eventType: regex }
+      ];
+    }
+
+    const [total, logs] = await withTenant('PP', () =>
+      Promise.all([
+        AuthSecurityLog.countDocuments(query),
+        AuthSecurityLog.find(query)
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .lean()
+      ])
+    );
+
+    res.json({
+      success: true,
+      logs,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
 
 // View Audit Logs (Manager, Branch Admin, Main Admin — never editable by anyone)
 router.get('/', requirePagePermission('logs', 'VIEW'), async (req: Request, res: Response) => {
