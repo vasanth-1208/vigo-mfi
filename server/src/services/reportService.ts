@@ -25,7 +25,7 @@ import {
   isActivePortfolioStatus,
   isOverdueLoanStatus
 } from '../utils/loanStatus';
-import { formatShortCustomerId, formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { formatShortCustomerId, formatShortGroupCode, formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 const DISBURSED_LOAN_STATUSES = [...CANONICAL_DISBURSED_STATUSES];
 const NON_DIGITAL_PAYMENT_METHODS = new Set(['CASH', 'DISCOUNT', 'SETTLEMENT', 'WAIVED']);
@@ -2416,7 +2416,7 @@ export class ReportService {
           'Day': d.day,
           'Date': d.dateKey,
           'Branch': g.branchName || '',
-          'Group No': g.groupCode,
+          'Group No': formatShortGroupCode(g.groupCode) || g.groupCode,
           'Group Name': g.groupName,
           'Area': g.area || '',
           'Collector': g.collector || '',
@@ -4354,7 +4354,7 @@ export class ReportService {
         idx + 1,
         formatShortLoanNumber(row.loanNo || '') || '-',
         row.branchName || '',
-        row.groupCode || '',
+        formatShortGroupCode(row.groupCode) || '',
         row.customerName || '',
         row.groupName || '',
         row.staffName || '',

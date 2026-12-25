@@ -35,7 +35,7 @@ import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
-import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesCustomerIdSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesCustomerIdSearch, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 
@@ -1267,7 +1267,7 @@ export const Cashbook: React.FC = () => {
                 const bName = (p.customerId?.name || '').toLowerCase();
                 const bPhone = (p.customerId?.phone || '').toLowerCase();
                 const gName = (p.groupId?.name || '').toLowerCase();
-                const gCode = String(p.groupId?.groupCode || '').toLowerCase();
+                const matchesGrpCode = matchesGroupCodeSearch(p.groupId?.groupCode, q);
                 const staff = (p.collectorId?.name || p.collectorName || p.loanId?.assignedStaffName || p.groupId?.staffName || '').toLowerCase();
                 const rem = (p.remarks || '').toLowerCase();
                 const refNo = (p.referenceNo || '').toLowerCase();
@@ -1278,7 +1278,7 @@ export const Cashbook: React.FC = () => {
                   bPhone.includes(q) ||
                   matchesCustomerIdSearch(p.customerId?.customerId, q) ||
                   gName.includes(q) ||
-                  gCode.includes(q) ||
+                  matchesGrpCode ||
                   staff.includes(q) ||
                   rem.includes(q) ||
                   refNo.includes(q) ||
@@ -1493,9 +1493,8 @@ export const Cashbook: React.FC = () => {
                 const bName = (d.customerId?.name || '').toLowerCase();
                 const bPhone = (d.customerId?.phone || '').toLowerCase();
                 const gName = (d.groupId?.name || '').toLowerCase();
-                const gCode = String(d.groupId?.groupCode || '').toLowerCase();
                 const amtStr = String(d.principal ?? '');
-                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || matchesCustomerIdSearch(d.customerId?.customerId, q) || gName.includes(q) || gCode.includes(q) || amtStr.includes(q);
+                return matchesLoanNumberSearch(d.loanNumber, q) || bName.includes(q) || bPhone.includes(q) || matchesCustomerIdSearch(d.customerId?.customerId, q) || gName.includes(q) || matchesGroupCodeSearch(d.groupId?.groupCode, q) || amtStr.includes(q);
               });
               const disbSort = ledgerSorts.disbursements || null;
               const sortedDisbursements = sortRowsByKey(disbursements, disbSort, {

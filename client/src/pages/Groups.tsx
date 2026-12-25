@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { getRestoredNavFilters, saveEntityNavContext, toGroupNavItems, LoanNavContext } from '../utils/loanNavQueue';
 import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
@@ -10,6 +11,7 @@ import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { formatShortGroupCode, validateShortOrCanonicalGroupCode } from '../utils/loanNumber';
 
 const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 
@@ -19,10 +21,12 @@ export const Groups: React.FC = () => {
   const isConsolidated = selectedBranchId === 'ALL' || isReadOnlyBranch;
   const { canCreate } = usePagePermission('groups');
   const queryClient = useQueryClient();
-  const [selectedDay, setSelectedDay] = useState('ALL');
-  const [search, setSearch] = useState('');
-  const [staffFilter, setStaffFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState<'LIVE' | 'OVERDUE' | 'CLOSED' | 'ALL'>('LIVE');
+  const location = useLocation();
+  const initialNavFilters = getRestoredNavFilters('group', location.state);
+  const [selectedDay, setSelectedDay] = useState<string>(() => String(initialNavFilters?.selectedDay ?? 'ALL'));
+  const [search, setSearch] = useState<string>(() => String(initialNavFilters?.search ?? ''));
+  const [staffFilter, setStaffFilter] = useState<string>(() => String(initialNavFilters?.staffFilter ?? 'ALL'));
+  const [statusFilter, setStatusFilter] = useState<'LIVE' | 'OVERDUE' | 'CLOSED' | 'ALL'>(() => initialNavFilters?.statusFilter ?? 'LIVE');
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -40,7 +44,7 @@ export const Groups: React.FC = () => {
   const [editingGroup, setEditingGroup] = useState<any | null>(null);
   const [editGroupForm, setEditGroupForm] = useState({
     name: '',
-    groupCode: 1,
+    groupCode: '',
     collectionDay: 'MONDAY',
     headName: '',
     headPhone: '',
@@ -109,7 +113,7 @@ export const Groups: React.FC = () => {
       : null;
     setEditGroupForm({
       name: g.name || '',
-      groupCode: g.groupCode || 1,
+      groupCode: formatShortGroupCode(g.groupCode) || '',
       collectionDay: g.collectionDay || 'MONDAY',
       headName: g.headName || '',
       headPhone: g.headPhone || '',
@@ -129,9 +133,9 @@ export const Groups: React.FC = () => {
       setEditGroupError('Group name is required');
       return;
     }
-    const codeNum = Number(editGroupForm.groupCode);
-    if (!Number.isFinite(codeNum) || codeNum <= 0) {
-      setEditGroupError('Group code must be a positive number');
+    const codeCheck = validateShortOrCanonicalGroupCode(editGroupForm.groupCode);
+    if (!codeCheck.ok) {
+      setEditGroupError(codeCheck.message);
       return;
     }
     const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', editingGroup?.headPhone || '');
@@ -144,7 +148,7 @@ export const Groups: React.FC = () => {
       data: {
         ...editGroupForm,
         name: cleanName,
-        groupCode: Math.trunc(codeNum),
+        groupCode: codeCheck.groupCode,
         cycle: Math.min(10, Math.max(1, Number(editGroupForm.cycle) || 1))
       }
     });
@@ -207,6 +211,25 @@ export const Groups: React.FC = () => {
 
   const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
   const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
+
+  const groupReturnFilters = useMemo(() => ({
+    selectedDay,
+    search,
+    staffFilter,
+    statusFilter
+  }), [selectedDay, search, staffFilter, statusFilter]);
+
+  const groupNavContext: LoanNavContext = useMemo(() => {
+    const items = toGroupNavItems(groups);
+    return {
+      items,
+      page: 1,
+      totalPages: 1,
+      total: items.length,
+      queryParams: null,
+      returnFilters: groupReturnFilters
+    };
+  }, [groups, groupReturnFilters]);
 
   const getMasonryCols = () => {
     if (typeof window === 'undefined') return 3;
@@ -409,7 +432,6 @@ export const Groups: React.FC = () => {
             <div key={`grp-col-${colIdx}`} className="flex flex-col gap-4">
               {colGroups.map((g: any) => {
             const isBusinessLoanGroup = Number(g.groupCode) >= 9000;
-            const grpBranchCode = (g.branchId?.code || selectedBranch?.code || '').toUpperCase();
             const isExpanded = Boolean(expandedGroupIds[g._id]);
             return (
             <div
@@ -428,9 +450,7 @@ export const Groups: React.FC = () => {
                     className="font-mono text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs inline-flex items-center gap-1.5 flex-wrap"
                   >
                     <span>
-                      {isBusinessLoanGroup
-                        ? `${grpBranchCode ? `VIGO-${grpBranchCode}-` : ''}BL-${g.groupCode ?? ''}`
-                        : `${grpBranchCode ? `VIGO-${grpBranchCode}-` : ''}GRP-${String(g.groupCode ?? 0).padStart(3, '0')}`}
+                      {formatShortGroupCode(g.groupCode) || 'GRP-?'}
                     </span>
                     <span className="text-amber-300 dark:!text-amber-300">•</span>
                     <span className="text-amber-200 dark:!text-amber-200">
@@ -538,6 +558,8 @@ export const Groups: React.FC = () => {
                     <div className="flex items-center gap-1.5 flex-wrap justify-end">
                       <Link
                         to={`/groups/${g._id}`}
+                        state={{ navContext: groupNavContext }}
+                        onClick={() => saveEntityNavContext('group', groupNavContext)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-xs border border-[#cde0d3] transition cursor-pointer"
                         title="View details"
                       >
@@ -737,7 +759,7 @@ export const Groups: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <FolderTree className="w-5 h-5 text-amber-700" />
-                  <span>Edit Group {editingGroup.groupCode}: {editingGroup.name}</span>
+                  <span>Edit {formatShortGroupCode(editingGroup.groupCode) || `Group ${editingGroup.groupCode}`}: {editingGroup.name}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update group details, route day, area, staff collector, head details, and status.
@@ -774,14 +796,11 @@ export const Groups: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Group Code / Number *</label>
                   <input
-                    type="number"
+                    type="text"
                     required
-                    min={1}
-                    value={editGroupForm.groupCode || ''}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10);
-                      setEditGroupForm({ ...editGroupForm, groupCode: Number.isNaN(v) ? 0 : v });
-                    }}
+                    placeholder="e.g. GRP-106"
+                    value={editGroupForm.groupCode}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, groupCode: e.target.value.toUpperCase() })}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>

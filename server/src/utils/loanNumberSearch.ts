@@ -180,3 +180,68 @@ export function resolveAndValidateLoanNumberInput(
     errorMessage: 'Invalid Loan Account format. Use short format LN-26-C0042 (or LN-26-C0042-2).'
   };
 }
+
+const CANONICAL_GROUP_CODE_RE = /^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?(?:GRP|BL)-0*([1-9]\d*)$/i;
+
+/** Formats a numeric or canonical group code (e.g. 106 -> GRP-106). */
+export function formatShortGroupCode(groupCode?: number | string | null): string {
+  if (groupCode === null || groupCode === undefined) return '';
+  const raw = String(groupCode).trim();
+  if (!raw || raw === '-') return '';
+  const canon = raw.match(/^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?(?:GRP|BL)-0*(\d+)$/i);
+  if (canon) {
+    const n = parseInt(canon[1], 10);
+    return Number.isFinite(n) && n > 0 ? `GRP-${n}` : '';
+  }
+  const pureDigits = raw.match(/^#?0*(\d+)$/);
+  if (pureDigits) {
+    const n = parseInt(pureDigits[1], 10);
+    return Number.isFinite(n) && n > 0 ? `GRP-${n}` : '';
+  }
+  return raw.toUpperCase();
+}
+
+/** Parses search tokens like "106", "GRP-106", "GRP-095", "G106", "#106", "VIGO-PP-GRP-106" to groupCode integer. */
+export function parseGroupCodeSearchNumber(rawSearch: string): number | null {
+  const s = String(rawSearch || '').trim();
+  if (!s) return null;
+  const match = s.match(/^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?(?:GRP-|BL-|GRP|G|#)?-?0*(\d+)$/i);
+  if (!match) return null;
+  const n = parseInt(match[1], 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Validates and resolves numeric (106), short ("GRP-106"), or canonical ("VIGO-PP-GRP-106")
+ * groupCode inputs into a positive integer for MongoDB storage.
+ */
+export function resolveAndValidateGroupCodeInput(
+  rawInput: unknown
+): { ok: true; groupCode: number } | { ok: false; errorStatus: number; errorMessage: string } {
+  if (typeof rawInput === 'number') {
+    if (!Number.isFinite(rawInput) || rawInput <= 0) {
+      return { ok: false, errorStatus: 400, errorMessage: 'Group code must be a positive number' };
+    }
+    return { ok: true, groupCode: Math.trunc(rawInput) };
+  }
+  const clean = String(rawInput ?? '').trim().toUpperCase();
+  if (!clean) {
+    return { ok: false, errorStatus: 400, errorMessage: 'Group code must be a positive number' };
+  }
+  if (/^\d+$/.test(clean)) {
+    const num = parseInt(clean, 10);
+    if (!Number.isFinite(num) || num <= 0) {
+      return { ok: false, errorStatus: 400, errorMessage: 'Group code must be a positive number' };
+    }
+    return { ok: true, groupCode: num };
+  }
+  const m = clean.match(CANONICAL_GROUP_CODE_RE);
+  if (!m) {
+    return {
+      ok: false,
+      errorStatus: 400,
+      errorMessage: 'Invalid Group Number format. Use short format GRP-106 (GRP- followed by positive numbers).'
+    };
+  }
+  return { ok: true, groupCode: parseInt(m[1], 10) };
+}

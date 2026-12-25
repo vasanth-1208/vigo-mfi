@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -28,6 +28,8 @@ import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/lo
 import { formatShortCustomerId, formatShortLoanNumber, formatProductTierName, validateShortOrCanonicalCustomerId } from '../utils/loanNumber';
 import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
+import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
+import { toCustomerNavItems } from '../utils/loanNavQueue';
 import {
   sanitizePhoneInput,
   validateOptionalPhone10,
@@ -74,6 +76,13 @@ export const CustomerDetail: React.FC = () => {
 
   const [selectedLoanId, setSelectedLoanId] = useScopedState<string | null>(null, id || '');
   const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setIsLocationModalOpen(false);
+    setIsEditModalOpen(false);
+    setCollapsedRows({});
+    setEditFormError('');
+  }, [id]);
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customer', id],
@@ -332,7 +341,7 @@ export const CustomerDetail: React.FC = () => {
         <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
         <h3 className="text-base font-bold text-stone-800 dark:text-white">Failed to load customer profile</h3>
         <p className="text-xs text-stone-500">{(error as any)?.message || 'Please check your connection and try again.'}</p>
-        <Link to="/customers" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
+        <Link to="/customers" state={{ restoreNavFilters: true }} className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
           &larr; Back to customer directory
         </Link>
       </div>
@@ -344,7 +353,7 @@ export const CustomerDetail: React.FC = () => {
       <div className="glass-card p-8 rounded-2xl text-center space-y-3">
         <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
         <h3 className="text-base font-bold text-stone-800 dark:text-white">Customer Not Found</h3>
-        <Link to="/customers" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
+        <Link to="/customers" state={{ restoreNavFilters: true }} className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
           &larr; Back to customer directory
         </Link>
       </div>
@@ -355,13 +364,30 @@ export const CustomerDetail: React.FC = () => {
     <div className="space-y-6">
       {/* Top Navigation & Action Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <Link
-          to="/customers"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Customers</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/customers"
+            state={{ restoreNavFilters: true }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Customers</span>
+          </Link>
+
+          <DetailPrevNextNav
+            entityKey="customer"
+            currentId={id}
+            basePath="/customers"
+            fetchPage={async (qp, p) => {
+              const res = await api.getCustomers({ ...qp, page: p });
+              return {
+                items: toCustomerNavItems(res?.customers || []),
+                totalPages: Number(res?.pagination?.pages ?? 1),
+                total: Number(res?.pagination?.total ?? 0)
+              };
+            }}
+          />
+        </div>
 
         <div className="flex items-center gap-2">
           {canEditCustomer && (
@@ -656,11 +682,18 @@ export const CustomerDetail: React.FC = () => {
                   </div>
                 </div>
                 <p className="text-xs text-stone-500">Cycle {l.cycle} &bull; {formatProductTierName(l.productType, l.principal, l.tenureWeeks, dbTiers, l.interestAmount)}</p>
-                {(l.groupId?.collectionDay || l.collectionDay) && (
+                {(l.groupId?.collectionDay || l.collectionDay || l.groupId?.name || l.groupName) && (
                   <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
-                      {l.groupId?.collectionDay || l.collectionDay}
-                    </span>
+                    {(l.groupId?.collectionDay || l.collectionDay) && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                        {l.groupId?.collectionDay || l.collectionDay}
+                      </span>
+                    )}
+                    {(l.groupId?.name || l.groupName) && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-stone-100 text-stone-800 border border-stone-300">
+                        {l.groupId?.name || l.groupName}
+                      </span>
+                    )}
                     {getLoanMonthlyScheduleLabel(l) && (
                       <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-100 text-indigo-800 border border-indigo-300">
                         {getLoanMonthlyScheduleLabel(l)}

@@ -1759,9 +1759,32 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         postCloseVaultNet = delta.postCloseVaultNet;
       }
 
+      let effectiveCaAcc = denomDoc ? Number((denomDoc as any).caAcc || 0) : 0;
+      if (dateKey >= todayDateKey) {
+        const caUpdatedAt = (branchDoc as any)?.caUpdatedAt ? new Date((branchDoc as any).caUpdatedAt) : null;
+        const manualCaUpdatedAt = (branchDoc as any)?.manualCaUpdatedAt ? new Date((branchDoc as any).manualCaUpdatedAt) : null;
+        const docUpdatedAt = (denomDoc as any)?.updatedAt ? new Date((denomDoc as any).updatedAt) : null;
+        const docVaultClosedAt = (denomDoc as any)?.vaultClosedAt ? new Date((denomDoc as any).vaultClosedAt) : null;
+
+        if (!denomDoc) {
+          effectiveCaAcc = liveBranchCaBalance;
+        } else if (!docVaultClosedAt) {
+          if (
+            (caUpdatedAt && (!docUpdatedAt || caUpdatedAt.getTime() >= docUpdatedAt.getTime()) && effectiveCaAcc !== liveBranchCaBalance) ||
+            (effectiveCaAcc === 0 && liveBranchCaBalance > 0)
+          ) {
+            effectiveCaAcc = liveBranchCaBalance;
+          }
+        } else if (manualCaUpdatedAt && manualCaUpdatedAt.getTime() > docVaultClosedAt.getTime()) {
+          effectiveCaAcc = liveBranchCaBalance;
+        }
+      }
+
       let pendingStaffCaTotal = 0;
       const savedStaffDenoms = Array.isArray((denomDoc as any)?.staffDenominations) ? (denomDoc as any).staffDenominations : [];
       const staffHandovers: any[] = [];
+      const unapprovedStaffSessions: any[] = [];
+      const isPastExportDate = dateKey < todayDateKey;
       for (const [staffK, info] of Object.entries(breakdown?.staffTotals || {})) {
         for (const sNum of [1, 2] as const) {
           const sessInfo: any = sNum === 2 ? info.session2 : info.session1;
@@ -1775,11 +1798,19 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
           if (sessCa > 0 && savedEntry?.approvalStatus !== 'APPROVED') {
             pendingStaffCaTotal += sessCa;
           }
+          if (sessExpected > 0 && savedEntry?.approvalStatus !== 'APPROVED') {
+            unapprovedStaffSessions.push({
+              staffName: info.staffName,
+              sessionNumber: sNum,
+              label: `${info.staffName} (S${sNum})`,
+              amount: sessExpected,
+              status: savedEntry?.approvalStatus || (isPastExportDate ? 'UNAPPROVED (NOT SUBMITTED)' : 'NOT SUBMITTED')
+            });
+          }
           const sessClosedAt = sessInfo?.closedAt || (sNum === 1 ? info.s1ClosedAt : info.s2ClosedAt) || savedEntry?.closedAt || null;
-          const isPastExportDate = dateKey < todayDateKey;
           const exportStatus = savedEntry?.approvalStatus
             ? (isPastExportDate && sessExpected > 0 && savedEntry.approvalStatus !== 'APPROVED'
-                ? `UNAPPROVED (${savedEntry.approvalStatus})`
+                ? (savedEntry.approvalStatus === 'REJECTED' ? 'REJECTED • UNAPPROVED' : 'UNAPPROVED')
                 : savedEntry.approvalStatus)
             : (sNum === 2 && !info.s1ClosedAt
                 ? 'WAIT FOR S1'
@@ -1789,10 +1820,12 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
             staffName: info.staffName,
             sessionNumber: sNum,
             approvalStatus: exportStatus,
+            isPastDayLocked: isPastExportDate && sessExpected > 0 && savedEntry?.approvalStatus !== 'APPROVED',
             expectedTotal: sessExpected,
             grossTotal: Number(sessInfo?.grossTotal ?? sessExpected),
             savingsRefundDeduction: Number(sessInfo?.savingsRefundDeduction || 0),
             carriedForwardTotal: sNum === 1 ? Number(info.carriedForwardTotal || 0) : 0,
+            postCloseNextDayTotal: sNum === 2 ? Number(info.postCloseNextDayTotal || 0) : 0,
             submittedTotal: Number(savedEntry?.total || 0),
             caExpected: sessCa,
             caSubmitted: Number(savedEntry?.caAcc || 0),
@@ -1807,7 +1840,12 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
       for (const bp of breakdown?.collectionBreakdown?.payments || []) {
         if (bp.id) breakdownPaymentsMap.set(String(bp.id), bp);
       }
+      const carriedInPayments = (breakdown?.collectionBreakdown?.carriedInPayments || []).map((cp: any) => ({
+        ...cp,
+        branchName: branch?.name || ''
+      }));
 
+      const cbPayments = breakdown?.collectionBreakdown?.payments || [];
       return {
         denomDoc,
         disbursements,
@@ -1815,11 +1853,20 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         vaultClosedAt: effectiveVaultClosedAt,
         vaultClosedByName: (denomDoc as any)?.vaultClosedByName || breakdown?.collectionBreakdown?.vaultClosedByName || '',
         liveBranchCaBalance,
+        effectiveCaAcc,
         pendingStaffCaTotal,
         postCloseVaultNet,
-        afterAnyCloseTotal: Number(breakdown?.collectionBreakdown?.afterAnyCloseTotal || 0),
+        afterAnyCloseTotal: cbPayments.filter((p: any) => p.isAfterAnyClose).reduce((s: number, p: any) => s + Number(p.amount || 0), 0),
+        beforeCloseTotal: cbPayments.filter((p: any) => !p.isAfterAnyClose && !p.unapprovedRolledOut).reduce((s: number, p: any) => s + Number(p.amount || 0), 0),
+        unapprovedRolloutTotal: cbPayments.filter((p: any) => Boolean(p.unapprovedRolledOut)).reduce((s: number, p: any) => s + Number(p.amount || 0), 0),
+        carriedInTotal: Number(breakdown?.collectionBreakdown?.carriedInTotal || 0),
+        directOfficeCaTotal: cbPayments.filter((p: any) => Boolean(p.directToOfficeCa)).reduce((s: number, p: any) => s + Number(p.amount || 0), 0),
+        directOfficeCaCount: cbPayments.filter((p: any) => Boolean(p.directToOfficeCa)).length,
+        totalDayCollected: cbPayments.reduce((s: number, p: any) => s + Number(p.amount || 0), 0),
         staffHandovers,
-        breakdownPaymentsMap
+        unapprovedStaffSessions,
+        breakdownPaymentsMap,
+        carriedInPayments
       };
     });
 
@@ -1827,29 +1874,39 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
     const denomDocs = perBranchDetails.map(d => d.denomDoc).filter(Boolean) as any[];
     const totalPostCloseVaultNet = perBranchDetails.reduce((s, d) => s + (d.postCloseVaultNet || 0), 0);
     const totalLiveBranchCaBalance = perBranchDetails.reduce((s, d) => s + (d.liveBranchCaBalance || 0), 0);
+    const totalEffectiveCaAcc = perBranchDetails.reduce((s, d) => s + (d.effectiveCaAcc || 0), 0);
     const totalPendingStaffCaTotal = perBranchDetails.reduce((s, d) => s + (d.pendingStaffCaTotal || 0), 0);
     const totalAfterAnyClose = perBranchDetails.reduce((s, d) => s + (d.afterAnyCloseTotal || 0), 0);
     const closedAtEntry = perBranchDetails.find(d => d.vaultClosedAt);
+    const unapprovedStaffSessions = perBranchDetails.flatMap(d => d.unapprovedStaffSessions || []);
+    const isPastExportDate = dateKey < todayDateKey;
+    const savedNotes = denomDocs.map(d => String(d.notes || '').trim()).filter(Boolean).join(' | ');
 
     let denom: any;
     if (denomDocs.length === 0) {
+      const effectiveSysBal = systemBalance - totalPostCloseVaultNet;
       denom = {
         notes500: 0, notes200: 0, notes100: 0, notes50: 0, notes20: 0, notes10: 0,
-        coins: 0, sbAcc: 0, caAcc: totalLiveBranchCaBalance, totalPhysicalCash: 0, totalCounted: totalLiveBranchCaBalance,
-        systemBalance: systemBalance - totalPostCloseVaultNet,
-        variance: totalLiveBranchCaBalance - (systemBalance - totalPostCloseVaultNet),
-        isTallied: Math.abs(totalLiveBranchCaBalance - (systemBalance - totalPostCloseVaultNet)) < 1,
+        coins: 0, sbAcc: 0, caAcc: totalEffectiveCaAcc, totalPhysicalCash: 0, totalCounted: totalEffectiveCaAcc,
+        systemBalance: effectiveSysBal,
+        variance: totalEffectiveCaAcc - effectiveSysBal,
+        isTallied: Math.abs(totalEffectiveCaAcc - effectiveSysBal) < 1,
         vaultClosedAt: null,
         vaultClosedByName: '',
         liveBranchCaBalance: totalLiveBranchCaBalance,
         pendingStaffCaTotal: totalPendingStaffCaTotal,
         postCloseVaultNet: totalPostCloseVaultNet,
-        afterAnyCloseTotal: totalAfterAnyClose
+        afterAnyCloseTotal: totalAfterAnyClose,
+        isPastDate: isPastExportDate,
+        notes: savedNotes,
+        unapprovedStaffSessions
       };
     } else {
       const sumNum = (f: string) => denomDocs.reduce((s, d) => s + (Number(d[f]) || 0), 0);
       const effectiveSysBal = systemBalance - totalPostCloseVaultNet;
-      const totalCounted = sumNum('totalCounted');
+      const totalPhysicalCash = sumNum('totalPhysicalCash');
+      const sbAcc = sumNum('sbAcc');
+      const totalCounted = totalPhysicalCash + sbAcc + totalEffectiveCaAcc;
       denom = {
         notes500: sumNum('notes500'),
         notes200: sumNum('notes200'),
@@ -1858,9 +1915,9 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         notes20: sumNum('notes20'),
         notes10: sumNum('notes10'),
         coins: sumNum('coins'),
-        sbAcc: sumNum('sbAcc'),
-        caAcc: sumNum('caAcc'),
-        totalPhysicalCash: sumNum('totalPhysicalCash'),
+        sbAcc,
+        caAcc: totalEffectiveCaAcc,
+        totalPhysicalCash,
         totalCounted,
         systemBalance: effectiveSysBal,
         variance: totalCounted - effectiveSysBal,
@@ -1870,7 +1927,10 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
         liveBranchCaBalance: totalLiveBranchCaBalance,
         pendingStaffCaTotal: totalPendingStaffCaTotal,
         postCloseVaultNet: totalPostCloseVaultNet,
-        afterAnyCloseTotal: totalAfterAnyClose
+        afterAnyCloseTotal: totalAfterAnyClose,
+        isPastDate: isPastExportDate,
+        notes: savedNotes,
+        unapprovedStaffSessions
       };
     }
 
@@ -1889,10 +1949,24 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
             sessionTag: bp.sessionTag,
             afterStaffClose: bp.afterStaffClose,
             afterVaultClose: bp.afterVaultClose,
-            isAfterAnyClose: bp.isAfterAnyClose
+            isAfterAnyClose: bp.isAfterAnyClose,
+            unapprovedRolledOut: bp.unapprovedRolledOut,
+            directToOfficeCa: bp.directToOfficeCa,
+            carriedFromDate: bp.carriedFromDate,
+            carryoverReason: bp.carryoverReason
           }
         : p;
     });
+    const carriedInPayments = perBranchDetails.flatMap(d => d.carriedInPayments || []);
+    const collectionSummary = {
+      totalDayCollected: perBranchDetails.reduce((s, d) => s + (d.totalDayCollected || 0), 0),
+      carriedInTotal: perBranchDetails.reduce((s, d) => s + (d.carriedInTotal || 0), 0),
+      beforeCloseTotal: perBranchDetails.reduce((s, d) => s + (d.beforeCloseTotal || 0), 0),
+      unapprovedRolloutTotal: perBranchDetails.reduce((s, d) => s + (d.unapprovedRolloutTotal || 0), 0),
+      afterAnyCloseTotal: totalAfterAnyClose,
+      directOfficeCaTotal: perBranchDetails.reduce((s, d) => s + (d.directOfficeCaTotal || 0), 0),
+      directOfficeCaCount: perBranchDetails.reduce((s, d) => s + (d.directOfficeCaCount || 0), 0)
+    };
     const staffHandovers = perBranchDetails.flatMap(d => d.staffHandovers || []);
     const disbursements = perBranchDetails.flatMap(d => d.disbursements);
     const expenses = perBranchDetails.flatMap(d => d.expenses);
@@ -1937,6 +2011,8 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
       denomination: denom,
       staffHandovers,
       payments,
+      carriedInPayments,
+      collectionSummary,
       disbursements,
       expenses,
       transfers,

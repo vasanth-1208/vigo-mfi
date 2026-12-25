@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
@@ -18,6 +18,9 @@ import {
   ChevronRight,
   MapPin
 } from 'lucide-react';
+import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
+import { toLoanNavItems } from '../utils/loanNavQueue';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
@@ -80,6 +83,15 @@ export const LoanDetail: React.FC = () => {
   });
   const [editLoanError, setEditLoanError] = useState('');
   const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setIsSettleModalOpen(false);
+    setIsAssignModalOpen(false);
+    setIsEditModalOpen(false);
+    setLocationModalCustomer(null);
+    setCollapsedRows({});
+    setEditLoanError('');
+  }, [id]);
 
   const approveMutation = useMutation({
     mutationFn: () => api.approveLoan(id!, `Approved by ${user?.name}`),
@@ -382,7 +394,7 @@ export const LoanDetail: React.FC = () => {
       <div className="bg-white p-8 rounded-xl text-center space-y-3">
         <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
         <h3 className="text-base font-bold text-slate-800">Loan Not Found</h3>
-        <Link to="/loans" className="text-xs text-brand-600 hover:underline">
+        <Link to="/loans" state={{ restoreNavFilters: true }} className="text-xs text-brand-600 hover:underline">
           &larr; Back to loans
         </Link>
       </div>
@@ -402,13 +414,30 @@ export const LoanDetail: React.FC = () => {
     <div className="space-y-6">
       {/* Top Navigation & Action Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <Link
-          to="/loans"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Loan Portfolio</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/loans"
+            state={{ restoreNavFilters: true }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Loan Portfolio</span>
+          </Link>
+
+          <DetailPrevNextNav
+            entityKey="loan"
+            currentId={id}
+            basePath="/loans"
+            fetchPage={async (qp, p) => {
+              const res = await api.getLoans({ ...qp, page: p });
+              return {
+                items: toLoanNavItems(res?.loans || []),
+                totalPages: Number(res?.pagination?.pages ?? 1),
+                total: Number(res?.pagination?.total ?? 0)
+              };
+            }}
+          />
+        </div>
 
         <div className="flex items-center gap-2">
           <Link
@@ -1312,11 +1341,10 @@ export const LoanDetail: React.FC = () => {
               </div>
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Settlement / Closing Date</label>
-                <input
-                  type="date"
+                <DateInputWithArrows
                   value={settleDate}
-                  onChange={(e) => setSettleDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                  onChange={setSettleDate}
+                  className="w-full"
                 />
                 <span className="text-[10px] text-stone-500">
                   Specify actual date of collection / loan closure (defaults to today)

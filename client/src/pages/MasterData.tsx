@@ -40,14 +40,18 @@ import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import {
   formatShortCustomerId,
+  formatShortGroupCode,
   formatShortLoanNumber,
   matchesCustomerIdSearch,
+  matchesGroupCodeSearch,
   matchesLoanNumberSearch,
   validateShortOrCanonicalCustomerId,
+  validateShortOrCanonicalGroupCode,
   validateShortOrCanonicalLoanNumber
 } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 import {
@@ -469,11 +473,10 @@ const InlineDateCell: React.FC<{
   if (isEditing) {
     return (
       <div className="inline-flex items-center gap-1 relative z-10" onClick={(e) => e.stopPropagation()}>
-        <input
-          ref={inputRef}
-          type="date"
+        <DateInputWithArrows
+          inputRef={inputRef}
           value={dateStr}
-          onChange={(e) => setDateStr(e.target.value)}
+          onChange={setDateStr}
           onBlur={() => handleCommit()}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -485,7 +488,6 @@ const InlineDateCell: React.FC<{
             }
           }}
           disabled={isSaving}
-          className="px-2 py-0.5 bg-white border-2 border-emerald-600 rounded-lg text-xs font-bold text-stone-900 shadow-md outline-none"
         />
         <button
           type="button"
@@ -1068,7 +1070,7 @@ export const MasterData: React.FC = () => {
     if (totalLoans > 0) {
       const ok = await uiConfirm({
         title: 'Cascade Delete Group & Loans',
-        subtitle: `${group.name} (#${group.groupCode})`,
+        subtitle: `${group.name} (${formatShortGroupCode(group.groupCode) || `#${group.groupCode}`})`,
         message: `Are you sure you want to permanently delete "${group.name}" and all ${totalLoans} linked loan(s)?`,
         details: `Group has ${totalLoans} linked loan(s) (${group.activeLoans || 0} active). This permanently deletes the group, linked loans, installment schedules, payment receipts, follow-ups, and cashbook entries, and reverses affected branch vault balances.`,
         tone: 'danger',
@@ -1081,8 +1083,8 @@ export const MasterData: React.FC = () => {
 
     const ok = await uiConfirm({
       title: 'Delete Empty Group',
-      subtitle: `${group.name} (#${group.groupCode})`,
-      message: `Are you sure you want to permanently delete empty group "${group.name}" (#${group.groupCode})?`,
+      subtitle: `${group.name} (${formatShortGroupCode(group.groupCode) || `#${group.groupCode}`})`,
+      message: `Are you sure you want to permanently delete empty group "${group.name}" (${formatShortGroupCode(group.groupCode) || `#${group.groupCode}`})?`,
       tone: 'danger',
       confirmLabel: 'Yes, Delete Group'
     });
@@ -1267,7 +1269,7 @@ export const MasterData: React.FC = () => {
         const matchCustId = matchesCustomerIdSearch(l.customerId?.customerId, s);
         const matchNum = matchesLoanNumberSearch(l.loanNumber, s);
         const matchGrp = (l.groupId?.name || l.groupName || '').toLowerCase().includes(s);
-        const matchGrpCode = String(l.groupId?.groupCode || l.groupNo || '').toLowerCase().includes(s);
+        const matchGrpCode = matchesGroupCodeSearch(l.groupId?.groupCode || l.groupNo, s);
         const matchPhone = (l.customerPhone || l.customerId?.phone || '').toLowerCase().includes(s);
         const matchStaff = (l.assignedStaffName || '').toLowerCase().includes(s);
         const matchArea = (l.area || '').toLowerCase().includes(s);
@@ -1343,7 +1345,7 @@ export const MasterData: React.FC = () => {
     setEditingGroup(g);
     setGrpForm({
       name: g.name || '',
-      groupCode: g.groupCode || 0,
+      groupCode: formatShortGroupCode(g.groupCode) || '',
       collectionDay: g.collectionDay || 'MONDAY',
       area: g.area || '',
       assignedStaffName: g.assignedStaffName || g.staffName || '',
@@ -1685,15 +1687,20 @@ export const MasterData: React.FC = () => {
                       <tr key={g._id} className="hover:bg-[#f2f8f4] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap">
                           <InlineTextCell
-                            value={g.groupCode}
-                            type="number"
-                            prefix="#"
+                            value={formatShortGroupCode(g.groupCode)}
+                            type="text"
+                            placeholder="GRP-1"
                             nowrap={true}
                             className="font-mono font-bold text-stone-900"
                             onSave={async (val) => {
+                              const check = validateShortOrCanonicalGroupCode(val);
+                              if (!check.ok) {
+                                uiAlert(check.message);
+                                throw new Error(check.message);
+                              }
                               await updateGroupMutation.mutateAsync({
                                 id: g._id,
-                                data: { groupCode: parseInt(val) || g.groupCode }
+                                data: { groupCode: check.groupCode }
                               });
                             }}
                           />
@@ -1928,7 +1935,7 @@ export const MasterData: React.FC = () => {
                 <option value="ALL">All Groups ({allInstallmentGroups.length} Groups)</option>
                 {allInstallmentGroups.map((g: any) => (
                   <option key={g._id} value={g._id}>
-                    #{g.groupCode} - {g.name} ({g.collectionDay})
+                    {formatShortGroupCode(g.groupCode) || `#${g.groupCode}`} - {g.name} ({g.collectionDay})
                   </option>
                 ))}
               </select>
@@ -1955,7 +1962,7 @@ export const MasterData: React.FC = () => {
                 <option value="">-- Click to choose customer / loan account --</option>
                 {filteredScheduleLoans.map((l: any) => (
                   <option key={l._id} value={l._id}>
-                    [{l.collectionDay} • GRP {l.groupId?.groupCode || '?'}] {l.customerName || l.customerId?.name} — {formatShortLoanNumber(l.loanNumber)} (₹{l.principal?.toLocaleString('en-IN')} | Bal: ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}) [{formatLoanStatusLabel(l.status)}]
+                    [{l.collectionDay} • {formatShortGroupCode(l.groupId?.groupCode) || 'GRP-?'}] {l.customerName || l.customerId?.name} — {formatShortLoanNumber(l.loanNumber)} (₹{l.principal?.toLocaleString('en-IN')} | Bal: ₹{(l.outstandingTotal || 0).toLocaleString('en-IN')}) [{formatLoanStatusLabel(l.status)}]
                   </option>
                 ))}
               </select>
@@ -2958,21 +2965,16 @@ export const MasterData: React.FC = () => {
               </select>
 
               {/* Date Filter */}
-              <div className="flex items-center gap-1.5 bg-white border border-[#cde0d3] rounded-xl px-2 py-1">
-                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <input
-                  type="date"
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <DateInputWithArrows
                   value={payStartDate}
-                  onChange={(e) => { setPayStartDate(e.target.value); setPayPage(1); }}
-                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  onChange={(nextDate) => { setPayStartDate(nextDate); setPayPage(1); }}
                   title="Start Date"
                 />
                 <span className="text-stone-400 text-xs">to</span>
-                <input
-                  type="date"
+                <DateInputWithArrows
                   value={payEndDate}
-                  onChange={(e) => { setPayEndDate(e.target.value); setPayPage(1); }}
-                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  onChange={(nextDate) => { setPayEndDate(nextDate); setPayPage(1); }}
                   title="End Date"
                 />
                 {(payStartDate || payEndDate) && (
@@ -3307,21 +3309,16 @@ export const MasterData: React.FC = () => {
               </select>
 
               {/* Date Filter */}
-              <div className="flex items-center gap-1.5 bg-white border border-[#cde0d3] rounded-xl px-2 py-1">
-                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <input
-                  type="date"
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <DateInputWithArrows
                   value={txStartDate}
-                  onChange={(e) => { setTxStartDate(e.target.value); setTxPage(1); }}
-                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  onChange={(nextDate) => { setTxStartDate(nextDate); setTxPage(1); }}
                   title="Start Date"
                 />
                 <span className="text-stone-400 text-xs">to</span>
-                <input
-                  type="date"
+                <DateInputWithArrows
                   value={txEndDate}
-                  onChange={(e) => { setTxEndDate(e.target.value); setTxPage(1); }}
-                  className="bg-transparent text-xs font-bold text-stone-800 outline-none"
+                  onChange={(nextDate) => { setTxEndDate(nextDate); setTxPage(1); }}
                   title="End Date"
                 />
                 {(txStartDate || txEndDate) && (
@@ -4141,21 +4138,19 @@ export const MasterData: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Due Date (Expected) *</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     required
                     value={instForm.dueDate || ''}
-                    onChange={(e) => setInstForm({ ...instForm, dueDate: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    onChange={(nextDate) => setInstForm({ ...instForm, dueDate: nextDate })}
+                    className="w-full"
                   />
                 </div>
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Collected Date (Paid)</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     value={instForm.paidDate || ''}
-                    onChange={(e) => setInstForm({ ...instForm, paidDate: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                    onChange={(nextDate) => setInstForm({ ...instForm, paidDate: nextDate })}
+                    className="w-full"
                   />
                 </div>
               </div>
@@ -4290,7 +4285,7 @@ export const MasterData: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Group {editingGroup.groupCode}</span>
+                  <span>Edit {formatShortGroupCode(editingGroup.groupCode) || `Group ${editingGroup.groupCode}`}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update group collection day, name, operational area, or collector officer.
@@ -4309,14 +4304,14 @@ export const MasterData: React.FC = () => {
                   uiAlert('Group Name cannot be blank.');
                   return;
                 }
-                const codeNum = Number(grpForm.groupCode);
-                if (!Number.isFinite(codeNum) || codeNum <= 0) {
-                  uiAlert('Group Code must be a positive number.');
+                const codeCheck = validateShortOrCanonicalGroupCode(grpForm.groupCode);
+                if (!codeCheck.ok) {
+                  uiAlert(codeCheck.message);
                   return;
                 }
                 updateGroupMutation.mutate({
                   id: editingGroup._id,
-                  data: { ...grpForm, name: cleanName, groupCode: Math.trunc(codeNum) }
+                  data: { ...grpForm, name: cleanName, groupCode: codeCheck.groupCode }
                 });
               }}
               className="space-y-3.5"
@@ -4336,11 +4331,11 @@ export const MasterData: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Group Code # *</label>
                   <input
-                    type="number"
+                    type="text"
                     required
-                    value={numInputValue(grpForm.groupCode)}
-                    placeholder="0"
-                    onChange={(e) => setGrpForm({ ...grpForm, groupCode: parseNumInput(e, 'int', 0) })}
+                    value={grpForm.groupCode || ''}
+                    placeholder="e.g. GRP-106"
+                    onChange={(e) => setGrpForm({ ...grpForm, groupCode: e.target.value.toUpperCase() })}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900"
                   />
                 </div>

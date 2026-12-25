@@ -26,6 +26,7 @@ import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { getIstDateString } from '../utils/dateUtils';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
@@ -838,12 +839,11 @@ export const Transfers: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Transfer Date *</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     required
                     value={formData.transferDate}
-                    onChange={(e) => setFormData({ ...formData, transferDate: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    onChange={(nextDate) => setFormData({ ...formData, transferDate: nextDate })}
+                    className="w-full"
                   />
                 </div>
                 <div>
@@ -979,12 +979,11 @@ export const Transfers: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Transfer Date *</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     required
                     value={editTransferForm.transferDate}
-                    onChange={(e) => setEditTransferForm({ ...editTransferForm, transferDate: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                    onChange={(nextDate) => setEditTransferForm({ ...editTransferForm, transferDate: nextDate })}
+                    className="w-full"
                   />
                 </div>
                 <div>
@@ -1107,12 +1106,11 @@ export const Transfers: React.FC = () => {
 
             <div>
               <label className="block font-bold text-stone-800 mb-1">Receipt Acceptance Date *</label>
-              <input
-                type="date"
+              <DateInputWithArrows
                 required
                 value={receiveDate}
-                onChange={(e) => setReceiveDate(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                onChange={setReceiveDate}
+                className="w-full"
               />
               <p className="text-[10px] text-stone-500 mt-1">
                 Funds will be credited to {receivingTransfer.destinationBranchId?.name}&apos;s vault &amp; ledger strictly on this acceptance date.

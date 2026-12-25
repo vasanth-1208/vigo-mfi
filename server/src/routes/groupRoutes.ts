@@ -20,6 +20,7 @@ import { validatePhone10 } from '../utils/phoneValidation';
 import { getIstTodayDateKey, isLastInstallmentCrossed, isOverdueLoanStatus } from '../utils/loanStatus';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { archiveDeletedRecord } from '../utils/auditLogger';
+import { parseGroupCodeSearchNumber, resolveAndValidateGroupCodeInput } from '../utils/loanNumberSearch';
 
 const router = Router();
 
@@ -39,8 +40,7 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
       const searchStr = String(search).trim();
       const escapedSearch = searchStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const rx = new RegExp(escapedSearch, 'i');
-      const codeDigits = searchStr.replace(/^[#gGrRpP-]+/, '');
-      const numericCode = /^\d+$/.test(codeDigits) ? parseInt(codeDigits, 10) : null;
+      const numericCode = parseGroupCodeSearchNumber(searchStr);
       baseQuery.$or = [
         { name: rx },
         { headName: rx },
@@ -443,9 +443,12 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       res.status(400).json({ success: false, message: 'Group name and collection day are required' });
       return;
     }
-    if (req.body.groupCode !== undefined && (!Number.isFinite(Number(req.body.groupCode)) || Number(req.body.groupCode) <= 0)) {
-      res.status(400).json({ success: false, message: 'Group code must be greater than zero' });
-      return;
+    if (req.body.groupCode !== undefined) {
+      const codeCheck = resolveAndValidateGroupCodeInput(req.body.groupCode);
+      if (!codeCheck.ok) {
+        res.status(codeCheck.errorStatus).json({ success: false, message: codeCheck.errorMessage });
+        return;
+      }
     }
     const headPhoneCheck = validatePhone10(headPhone, { fieldLabel: 'Group Head Phone' });
     if (!headPhoneCheck.ok) {
@@ -529,18 +532,23 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
       if (name !== undefined && !String(name || '').trim()) {
         return { errorStatus: 400, errorMessage: 'Group name cannot be empty' };
       }
-      if (groupCode !== undefined && (!Number.isFinite(Number(groupCode)) || Number(groupCode) <= 0)) {
-        return { errorStatus: 400, errorMessage: 'Group code must be a positive number' };
+      let resolvedGroupCode: number | undefined;
+      if (groupCode !== undefined) {
+        const codeCheck = resolveAndValidateGroupCodeInput(groupCode);
+        if (!codeCheck.ok) {
+          return { errorStatus: codeCheck.errorStatus, errorMessage: codeCheck.errorMessage };
+        }
+        resolvedGroupCode = codeCheck.groupCode;
       }
       if (cycle !== undefined && (!Number.isFinite(Number(cycle)) || Number(cycle) < 1)) {
         return { errorStatus: 400, errorMessage: 'Lending cycle must be at least 1' };
       }
-      if (groupCode !== undefined && Number(groupCode) !== group.groupCode) {
-        const dupCode = await Group.findOne({ branchId: group.branchId, groupCode: Number(groupCode), _id: { $ne: group._id } }).lean();
+      if (resolvedGroupCode !== undefined && resolvedGroupCode !== group.groupCode) {
+        const dupCode = await Group.findOne({ branchId: group.branchId, groupCode: resolvedGroupCode, _id: { $ne: group._id } }).lean();
         if (dupCode) {
-          return { errorStatus: 400, errorMessage: `Group Code #${groupCode} already exists in this branch (${dupCode.name})` };
+          return { errorStatus: 400, errorMessage: `Group GRP-${resolvedGroupCode} already exists in this branch (${dupCode.name})` };
         }
-        group.groupCode = Number(groupCode);
+        group.groupCode = resolvedGroupCode;
       }
       if (name !== undefined) group.name = String(name).trim();
       if (collectionDay) group.collectionDay = collectionDay;

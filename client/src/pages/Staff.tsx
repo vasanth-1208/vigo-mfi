@@ -23,7 +23,8 @@ import {
   KeyRound,
   Timer,
   Eye,
-  X
+  X,
+  UserX
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
@@ -81,6 +82,7 @@ export const Staff: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | 'MAIN_ADMIN' | 'BRANCH_ADMIN' | 'BRANCH_MANAGER' | 'COLLECTION_STAFF'>('ALL');
+  const [showInactiveOnly, setShowInactiveOnly] = useState(false);
   const [sortCol, setSortCol] = useState<string>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
@@ -214,8 +216,10 @@ export const Staff: React.FC = () => {
   };
 
   const users: any[] = data?.users || [];
+  const inactiveUsersCount = users.filter((u) => u.active === false).length;
 
   const filteredUsers = users.filter((u) => {
+    const matchesActive = showInactiveOnly ? u.active === false : u.active !== false;
     const matchesRole = roleFilter === 'ALL' || u.role === roleFilter;
     const matchesSearch =
       search === '' ||
@@ -224,7 +228,7 @@ export const Staff: React.FC = () => {
       u.phone?.toLowerCase().includes(search.toLowerCase()) ||
       u.role?.toLowerCase().includes(search.toLowerCase()) ||
       u.branchId?.name?.toLowerCase().includes(search.toLowerCase());
-    return matchesRole && matchesSearch;
+    return matchesActive && matchesRole && matchesSearch;
   });
 
   const pendingPwdUsers = users.filter((u) => {
@@ -280,6 +284,19 @@ export const Staff: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowInactiveOnly((prev) => !prev)}
+            className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              showInactiveOnly
+                ? 'bg-[#1f6337] text-white border-[#164b29] shadow-xs'
+                : 'bg-[#edf5ef] dark:bg-[#173122] hover:bg-[#dcebe0] dark:hover:bg-[#1f3d2b] text-[#164b29] dark:text-stone-200 border-[#cde0d3] dark:border-[#244733]'
+            }`}
+            title={showInactiveOnly ? 'Switch back to active users' : 'View inactive users in table'}
+          >
+            <UserX className="w-4 h-4" />
+            <span>{showInactiveOnly ? `Showing Inactive (${inactiveUsersCount})` : `Inactive Users (${inactiveUsersCount})`}</span>
+          </button>
           {isAdmin && (
             <button
               type="button"
@@ -413,7 +430,7 @@ export const Staff: React.FC = () => {
       {/* Users Table */}
       <MemoFreeze
         frozen={Boolean(isCreateOpen || locatingUserId)}
-        version={`${users.length}|${roleFilter}|${search}|${sortCol}|${sortDir}|${users.map((u: any) => `${u._id}:${u.isOnline ? 1 : 0}:${u.lastSeenAt || ''}:${u.lastLocation?.updatedAt || ''}:${u.pendingPasswordChange?.requestedAt || ''}:${u.autoLogoutMinutes || 0}`).join(',')}`}
+        version={`${users.length}|${showInactiveOnly ? 1 : 0}|${roleFilter}|${search}|${sortCol}|${sortDir}|${users.map((u: any) => `${u._id}:${u.isOnline ? 1 : 0}:${u.lastSeenAt || ''}:${u.lastLocation?.updatedAt || ''}:${u.pendingPasswordChange?.requestedAt || ''}:${u.autoLogoutMinutes || 0}`).join(',')}`}
       >
         <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl border border-[#cde0d3] dark:border-[#244733] shadow-xs overflow-hidden">
           <div className="overflow-x-auto">

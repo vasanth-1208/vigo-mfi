@@ -36,7 +36,9 @@ import ExcelJS from 'exceljs';
 import {
   buildCustomerIdSearchRegex,
   formatShortCustomerId,
-  formatShortLoanNumber
+  formatShortGroupCode,
+  formatShortLoanNumber,
+  parseGroupCodeSearchNumber
 } from '../utils/loanNumberSearch';
 import { formatIstDateTime, formatIstDmy, getIstTodayDateKey } from '../utils/dateUtils';
 import { archiveDeletedRecord } from '../utils/auditLogger';
@@ -314,8 +316,7 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
       const sTrim = String(search).trim();
       const escaped = sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const gRx = new RegExp(escaped, 'i');
-      const codeDigits = sTrim.replace(/^[#gGrRpP-]+/, '');
-      const gCode = /^\d+$/.test(codeDigits) ? parseInt(codeDigits, 10) : null;
+      const gCode = parseGroupCodeSearchNumber(sTrim);
       const matchedGrpIds = await Group.find({
         ...loanScopeQuery,
         $or: [{ name: gRx }, ...(gCode !== null ? [{ groupCode: gCode }] : [])]
@@ -696,7 +697,8 @@ router.get('/export', requirePagePermission('customers', 'EDIT'), async (req: Re
       const grp = c.activeGroupId;
       const grpCode = grp?.groupCode;
       const isBl = grpCode !== undefined && grpCode !== null && Number(grpCode) >= 9000;
-      const groupCodeTag = grpCode !== undefined && grpCode !== null ? `${isBl ? 'BL • ' : ''}${grpCode}` : '';
+      const shortGrpCode = formatShortGroupCode(grpCode);
+      const groupCodeTag = shortGrpCode ? `${isBl ? 'BL • ' : ''}${shortGrpCode}` : '';
       const cycleNum = loan?.cycleNumber ?? loan?.cycle ?? '';
       const loanSt = String(loan?.status || '').toUpperCase();
       const noteParts: string[] = [];

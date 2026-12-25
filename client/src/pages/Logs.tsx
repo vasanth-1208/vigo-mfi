@@ -15,7 +15,7 @@ import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
 import { useDebounce } from '../hooks/useDebounce';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
-import { formatCustomerIdIfCanonical, formatShortCustomerId, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatCustomerIdIfCanonical, formatShortCustomerId, formatShortGroupCode, formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
@@ -382,7 +382,7 @@ export const Logs: React.FC = () => {
                       </p>
                       <p className="text-[11px] text-stone-500 dark:text-stone-400">
                         Loan: <span title={r.loanNumber} className="font-mono font-bold">{formatShortLoanNumber(r.loanNumber)}</span>
-                        {r.groupName ? ` • ${r.groupName}${r.groupCode ? ` (${r.groupCode})` : ''}` : ''}
+                        {r.groupName ? ` • ${r.groupName}${r.groupCode ? ` (${formatShortGroupCode(r.groupCode)})` : ''}` : ''}
                         {r.installmentNumber ? ` • Inst. #${r.installmentNumber}` : ''}
                       </p>
                     </div>

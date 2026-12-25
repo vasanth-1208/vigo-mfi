@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { getRestoredNavFilters, saveEntityNavContext, toCustomerNavItems, LoanNavContext } from '../utils/loanNavQueue';
 import { useDebounce } from '../hooks/useDebounce';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
@@ -65,15 +66,17 @@ export const Customers: React.FC = () => {
   const { user } = useAuth();
   const { canCreate, canEdit } = usePagePermission('customers');
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const initialNavFilters = getRestoredNavFilters('customer', location.state);
 
   // Filters & Pagination State
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState<string>(() => String(initialNavFilters?.search ?? ''));
   const debouncedSearch = useDebounce(search, 300);
-  const [staffFilter, setStaffFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('default');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
+  const [staffFilter, setStaffFilter] = useState<string>(() => String(initialNavFilters?.staffFilter ?? 'ALL'));
+  const [statusFilter, setStatusFilter] = useState<string>(() => String(initialNavFilters?.statusFilter ?? 'ALL'));
+  const [sortBy, setSortBy] = useState<string>(() => String(initialNavFilters?.sortBy ?? 'default'));
+  const [page, setPage] = useState<number>(() => Number(initialNavFilters?.page) || 1);
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(() => initialNavFilters?.pageSize ?? 50);
 
   const initialFormData = {
     name: '',
@@ -190,17 +193,21 @@ export const Customers: React.FC = () => {
     staleTime: 5 * 60 * 1000
   });
 
+  const customersQueryParams = useMemo(() => ({
+    branchId: selectedBranchId,
+    search: debouncedSearch,
+    status: statusFilter !== 'ALL' ? statusFilter : undefined,
+    staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
+    limit: pageSize === 'ALL' ? 'all' : pageSize,
+    sortBy
+  }), [selectedBranchId, debouncedSearch, statusFilter, staffFilter, pageSize, sortBy]);
+
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['customers', selectedBranchId, debouncedSearch, page, pageSize, sortBy, statusFilter, staffFilter],
     queryFn: () =>
       api.getCustomers({
-        branchId: selectedBranchId,
-        search: debouncedSearch,
-        status: statusFilter !== 'ALL' ? statusFilter : undefined,
-        staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
-        page,
-        limit: pageSize === 'ALL' ? 'all' : pageSize,
-        sortBy
+        ...customersQueryParams,
+        page
       }),
     staleTime: 5 * 60 * 1000
   });
@@ -444,8 +451,8 @@ export const Customers: React.FC = () => {
   };
   const pagination = data?.pagination || { page: 1, limit: 50, total: 0, pages: 1 };
 
-  const [custSortCol, setCustSortCol] = useState<string>('');
-  const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>('asc');
+  const [custSortCol, setCustSortCol] = useState<string>(() => String(initialNavFilters?.custSortCol ?? ''));
+  const [custSortDir, setCustSortDir] = useState<'asc' | 'desc'>(() => (initialNavFilters?.custSortDir === 'desc' ? 'desc' : 'asc'));
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExportExcel = async () => {
@@ -558,6 +565,26 @@ export const Customers: React.FC = () => {
     () => sortedCustomers.slice(0, visibleCustomerCount),
     [sortedCustomers, visibleCustomerCount]
   );
+
+  const customerReturnFilters = useMemo(() => ({
+    search,
+    staffFilter,
+    statusFilter,
+    sortBy,
+    page,
+    pageSize,
+    custSortCol,
+    custSortDir
+  }), [search, staffFilter, statusFilter, sortBy, page, pageSize, custSortCol, custSortDir]);
+
+  const customerNavContext: LoanNavContext = useMemo(() => ({
+    items: toCustomerNavItems(sortedCustomers),
+    page: pageSize === 'ALL' ? 1 : Number(pagination?.page ?? page),
+    totalPages: pageSize === 'ALL' ? 1 : Math.max(1, Number(pagination?.pages ?? 1)),
+    total: Number(pagination?.total ?? sortedCustomers.length),
+    queryParams: pageSize !== 'ALL' ? customersQueryParams : null,
+    returnFilters: customerReturnFilters
+  }), [sortedCustomers, pageSize, pagination, page, customersQueryParams, customerReturnFilters]);
 
   return (
     <div className="space-y-6">
@@ -967,6 +994,8 @@ export const Customers: React.FC = () => {
                       <div className="flex items-center justify-end gap-1 flex-wrap">
                         <Link
                           to={`/customers/${c._id}`}
+                          state={{ navContext: customerNavContext }}
+                          onClick={() => saveEntityNavContext('customer', customerNavContext)}
                           className="inline-flex items-center gap-1 px-2 py-1 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-[11px] border border-[#cde0d3] transition cursor-pointer"
                           title="View Profile & Loan History"
                         >

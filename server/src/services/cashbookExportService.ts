@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { formatShortLoanNumber } from '../utils/loanNumberSearch';
+import { formatShortGroupCode, formatShortLoanNumber } from '../utils/loanNumberSearch';
 import { formatIstDateTime, formatIstTime } from '../utils/dateUtils';
 
 interface CashbookExportData {
@@ -38,9 +38,28 @@ interface CashbookExportData {
     pendingStaffCaTotal?: number;
     postCloseVaultNet?: number;
     afterAnyCloseTotal?: number;
+    isPastDate?: boolean;
+    notes?: string;
+    unapprovedStaffSessions?: Array<{
+      staffName: string;
+      sessionNumber: number;
+      label: string;
+      amount: number;
+      status: string;
+    }>;
   };
   staffHandovers?: any[];
   payments: any[];
+  carriedInPayments?: any[];
+  collectionSummary?: {
+    totalDayCollected: number;
+    carriedInTotal: number;
+    beforeCloseTotal: number;
+    unapprovedRolloutTotal: number;
+    afterAnyCloseTotal: number;
+    directOfficeCaTotal: number;
+    directOfficeCaCount: number;
+  };
   disbursements: any[];
   expenses: any[];
   transfers?: any[];
@@ -60,6 +79,8 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
     denomination,
     staffHandovers = [],
     payments,
+    carriedInPayments = [],
+    collectionSummary,
     disbursements,
     expenses,
     transfers = [],
@@ -105,7 +126,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
 
   ws1.mergeCells('A3:F3');
   const subTitleCell = ws1.getCell('A3');
-  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}   |   Status: ${ledgerBalanced ? 'Double-Entry Balanced' : `Unbalanced Variance (₹${ledgerDiff.toLocaleString('en-IN')})`}   |   Exported: ${formatIstDateTime(new Date())}`;
+  subTitleCell.value = `Branch: ${branchName} (${branchCode})   |   Route Date: ${dateKey}${denomination.isPastDate ? ' (LOCKED PAST DATE)' : ''}   |   Status: ${ledgerBalanced ? 'Double-Entry Balanced' : `Unbalanced Variance (₹${ledgerDiff.toLocaleString('en-IN')})`}   |   Exported: ${formatIstDateTime(new Date())}`;
   subTitleCell.font = { ...fontSans, size: 10, bold: true, color: { argb: 'FFF5E6D3' } };
   subTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF38251B' } };
   subTitleCell.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -546,6 +567,84 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   statusCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
   statusCell.border = borderThin;
 
+  let rightPanelEndRow = statusRowNum + 1;
+  const unapprovedList = denomination.unapprovedStaffSessions || [];
+  const totalUnapprovedStaff = unapprovedList.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const isVaultClosed = Boolean(denomination.vaultClosedAt);
+  const netVarExclUnapproved = isVaultClosed
+    ? (denomination.variance > 0 ? Math.max(0, denomination.variance - totalUnapprovedStaff) : denomination.variance)
+    : denomination.variance + totalUnapprovedStaff;
+  const hasExactUnapprovedMatch =
+    unapprovedList.length > 0 &&
+    !denomination.isTallied &&
+    ((!isVaultClosed && denomination.variance < 0 && Math.abs(denomination.variance + totalUnapprovedStaff) < 1) ||
+      (isVaultClosed && denomination.variance > 0 && Math.abs(denomination.variance - totalUnapprovedStaff) < 1));
+
+  if (!denomination.isTallied || unapprovedList.length > 0 || Boolean((denomination.notes || '').trim())) {
+    rightPanelEndRow++;
+    ws1.mergeCells(`D${rightPanelEndRow}:F${rightPanelEndRow}`);
+    const expHdr = ws1.getCell(`D${rightPanelEndRow}`);
+    expHdr.value = unapprovedList.length > 0
+      ? `VARIANCE / UNAPPROVED STAFF BREAKDOWN (${unapprovedList.length} • ₹${totalUnapprovedStaff.toLocaleString('en-IN')})`
+      : 'VARIANCE / HANDOVER REASON';
+    expHdr.font = { ...fontSans, size: 9, bold: true, color: { argb: 'FF92400E' } };
+    expHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+    expHdr.border = borderThin;
+    ws1.getCell(`E${rightPanelEndRow}`).border = borderThin;
+    ws1.getCell(`F${rightPanelEndRow}`).border = borderThin;
+
+    for (const u of unapprovedList) {
+      rightPanelEndRow++;
+      ws1.mergeCells(`D${rightPanelEndRow}:E${rightPanelEndRow}`);
+      ws1.getCell(`D${rightPanelEndRow}`).value = `${u.label} • ${u.status}`;
+      ws1.getCell(`D${rightPanelEndRow}`).font = { ...fontSans, size: 8.5, bold: true, color: { argb: 'FFBE123C' } };
+      ws1.getCell(`D${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`E${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`F${rightPanelEndRow}`).value = Number(u.amount || 0);
+      ws1.getCell(`F${rightPanelEndRow}`).numFmt = '₹#,##0';
+      ws1.getCell(`F${rightPanelEndRow}`).font = { ...fontSans, size: 8.5, bold: true };
+      ws1.getCell(`F${rightPanelEndRow}`).alignment = { horizontal: 'right' };
+      ws1.getCell(`F${rightPanelEndRow}`).border = borderThin;
+    }
+
+    if (unapprovedList.length > 0 && !denomination.isTallied && !isVaultClosed) {
+      rightPanelEndRow++;
+      ws1.mergeCells(`D${rightPanelEndRow}:E${rightPanelEndRow}`);
+      ws1.getCell(`D${rightPanelEndRow}`).value = hasExactUnapprovedMatch
+        ? 'Remaining Cash / Bank Difference'
+        : 'Remaining Diff (excl. unapproved staff)';
+      ws1.getCell(`D${rightPanelEndRow}`).font = { ...fontSans, size: 8.5, bold: true };
+      ws1.getCell(`D${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`E${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`F${rightPanelEndRow}`).value = hasExactUnapprovedMatch
+        ? '₹0 (Exact match to unapproved staff)'
+        : `₹${Math.abs(netVarExclUnapproved).toLocaleString('en-IN')} ${netVarExclUnapproved < 0 ? 'lower' : 'higher'}`;
+      ws1.getCell(`F${rightPanelEndRow}`).font = {
+        ...fontSans,
+        size: 8.5,
+        bold: true,
+        color: { argb: hasExactUnapprovedMatch ? 'FF047857' : 'FFBE123C' }
+      };
+      ws1.getCell(`F${rightPanelEndRow}`).alignment = { horizontal: 'right' };
+      ws1.getCell(`F${rightPanelEndRow}`).border = borderThin;
+    }
+
+    const noteText = (denomination.notes || '').trim() ||
+      (unapprovedList.length > 0
+        ? `Unapproved staff handover(s): ${unapprovedList.map((u) => `${u.label} ₹${u.amount.toLocaleString('en-IN')} (${u.status})`).join(', ')}`
+        : '');
+    if (noteText) {
+      rightPanelEndRow++;
+      ws1.mergeCells(`D${rightPanelEndRow}:F${rightPanelEndRow}`);
+      ws1.getCell(`D${rightPanelEndRow}`).value = `Reason / Note: ${noteText}`;
+      ws1.getCell(`D${rightPanelEndRow}`).font = { ...fontSans, size: 8.5, italic: true, color: { argb: 'FF44403C' } };
+      ws1.getCell(`D${rightPanelEndRow}`).alignment = { wrapText: true, vertical: 'middle' };
+      ws1.getCell(`D${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`E${rightPanelEndRow}`).border = borderThin;
+      ws1.getCell(`F${rightPanelEndRow}`).border = borderThin;
+    }
+  }
+
   // Add Vault Subtotal, SB Acc, CA Acc under Denominations (Left Side)
   const afterDenomRow = startDenomRow + denomRows.length;
   ws1.mergeCells(`A${afterDenomRow}:B${afterDenomRow}`);
@@ -620,7 +719,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
 
   // Staff Handovers & Post-Close Collections Section (below Denomination Tally on Sheet 1)
   if (staffHandovers.length > 0) {
-    let shRow = Math.max(totalCountedRow, statusRowNum + 1) + 2;
+    let shRow = Math.max(totalCountedRow, rightPanelEndRow) + 2;
     ws1.mergeCells(`A${shRow}:F${shRow}`);
     const shBanner = ws1.getCell(`A${shRow}`);
     shBanner.value = `STAFF HANDOVERS (SESSION #1 & SESSION #2) — ${dateKey}`;
@@ -657,8 +756,13 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       if (Number(sh.caExpected || 0) > 0 || Number(sh.caSubmitted || 0) > 0) {
         notes.push(`CA (${sh.approvalStatus === 'APPROVED' ? 'Approved CA' : 'Pending CA'}: ₹${Number(sh.caExpected || 0).toLocaleString('en-IN')} | Submitted CA: ₹${Number(sh.caSubmitted || 0).toLocaleString('en-IN')})`);
       }
+      if (sh.sessionNumber === 2 && Number(sh.postCloseNextDayTotal || 0) > 0) {
+        notes.push(`After-Close (Next Day): ₹${Number(sh.postCloseNextDayTotal).toLocaleString('en-IN')}`);
+      }
       const statusDetail = sh.closedAt
         ? `${sh.approvalStatus} (Closed at ${formatIstTime(sh.closedAt)})`
+        : sh.isPastDayLocked
+        ? `${sh.approvalStatus} • Past Day Locked (Rolled forward to next day)`
         : String(sh.approvalStatus || 'PENDING');
       const byAndRem = [
         sh.submittedByName ? `Submitted by: ${sh.submittedByName}` : '',
@@ -709,10 +813,14 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
   };
 
   // -------------------------------------------------------------------------
-  // SHEET 2: Collections (Only if payments.length > 0)
+  // SHEET 2: Collections & Audit Register (Same-Day + Prior Carryover)
   // -------------------------------------------------------------------------
-  if (payments && payments.length > 0) {
-    const wsColl = wb.addWorksheet(`Collections (${payments.length})`, { views: [{ showGridLines: true }] });
+  const allCollectionRows: Array<{ source: 'TODAY' | 'CARRIED_IN'; p: any }> = [
+    ...(payments || []).map((p) => ({ source: 'TODAY' as const, p })),
+    ...(carriedInPayments || []).map((p) => ({ source: 'CARRIED_IN' as const, p }))
+  ];
+  if (allCollectionRows.length > 0) {
+    const wsColl = wb.addWorksheet(`Collections (${allCollectionRows.length})`, { views: [{ showGridLines: true }] });
     wsColl.columns = [
       { key: 'sno', width: 8 },
       { key: 'collectedAt', width: 22 },
@@ -722,7 +830,8 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       { key: 'phone', width: 14 },
       { key: 'group', width: 28 },
       { key: 'routeDay', width: 20 },
-      { key: 'registerStatus', width: 24 },
+      { key: 'sessionOrigin', width: 22 },
+      { key: 'denomStatus', width: 28 },
       { key: 'collector', width: 20 },
       { key: 'mode', width: 15 },
       { key: 'directCaRef', width: 24 },
@@ -730,14 +839,40 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       { key: 'amount', width: 18 }
     ];
 
-    wsColl.mergeCells('A1:N2');
+    wsColl.mergeCells('A1:O2');
     const h = wsColl.getCell('A1');
-    h.value = `COLLECTIONS RECEIVED REGISTER — ${dateKey} (${branchName})`;
+    h.value = `COLLECTED MONEY REGISTER — AFTER CLOSE & DENOMINATION AUDIT (${dateKey} • ${branchName})`;
     h.font = { ...fontSans, size: 12, bold: true, color: { argb: 'FFFBBF24' } };
     h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF251B14' } };
     h.alignment = { vertical: 'middle', horizontal: 'center' };
 
-    wsColl.getRow(4).values = [
+    const cs = collectionSummary || {
+      totalDayCollected: (payments || []).reduce((s, p) => s + Number(p.amount || 0), 0),
+      carriedInTotal: (carriedInPayments || []).reduce((s, p) => s + Number(p.amount || 0), 0),
+      beforeCloseTotal: (payments || []).filter((p) => !p.isAfterAnyClose && !p.unapprovedRolledOut).reduce((s, p) => s + Number(p.amount || 0), 0),
+      unapprovedRolloutTotal: (payments || []).filter((p) => Boolean(p.unapprovedRolledOut)).reduce((s, p) => s + Number(p.amount || 0), 0),
+      afterAnyCloseTotal: (payments || []).filter((p) => p.isAfterAnyClose).reduce((s, p) => s + Number(p.amount || 0), 0),
+      directOfficeCaTotal: (payments || []).filter((p) => Boolean(p.directToOfficeCa)).reduce((s, p) => s + Number(p.amount || 0), 0),
+      directOfficeCaCount: (payments || []).filter((p) => Boolean(p.directToOfficeCa)).length
+    };
+    const combinedAllDay = Number(cs.totalDayCollected || 0) + Number(cs.carriedInTotal || 0);
+    wsColl.mergeCells('A3:O3');
+    const stripCell = wsColl.getCell('A3');
+    stripCell.value = [
+      `All Day Collections: ₹${combinedAllDay.toLocaleString('en-IN')} (${allCollectionRows.length})`,
+      `Same-Day Receipts: ₹${Number(cs.totalDayCollected || 0).toLocaleString('en-IN')} (${(payments || []).length})`,
+      `From Prior Carryover: ₹${Number(cs.carriedInTotal || 0).toLocaleString('en-IN')} (${(carriedInPayments || []).length})`,
+      `Before Close / Settled: ₹${Number(cs.beforeCloseTotal || 0).toLocaleString('en-IN')}`,
+      `Direct Office CA: ₹${Number(cs.directOfficeCaTotal || 0).toLocaleString('en-IN')} (${cs.directOfficeCaCount})`,
+      `After Close • Moved to Tomorrow: ₹${Number(cs.afterAnyCloseTotal || 0).toLocaleString('en-IN')}`,
+      `Unapproved • Rolled Over: ₹${Number(cs.unapprovedRolloutTotal || 0).toLocaleString('en-IN')}`
+    ].join('   |   ');
+    stripCell.font = { ...fontSans, size: 9, bold: true, color: { argb: 'FF451A03' } };
+    stripCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+    stripCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    wsColl.getRow(3).height = 24;
+
+    wsColl.getRow(5).values = [
       'S.No',
       'Date & Time (IST)',
       'Receipt #',
@@ -746,65 +881,90 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       'Phone',
       'Group Name',
       'Route Day',
-      'Carryover / Close Status',
+      'Session / Origin',
+      'Denomination Status',
       'Collector Staff',
       'Mode',
       'Direct Office CA / Ref #',
       'Remarks',
       'Amount (₹)'
     ];
-    formatTableHeaders(wsColl, 4, 14, 'FF251B14');
+    formatTableHeaders(wsColl, 5, 15, 'FF251B14');
 
-    let rIdx = 5;
-    let totalColl = 0;
-    let totalCashColl = 0;
-    let totalDigitalColl = 0;
-    payments.forEach((p, idx) => {
-      const collectedTs = formatIstDateTime(p.collectedAt || p.createdAt || p.paymentDate);
-      const rDay = p.groupId?.collectionDay || p.groupId?.dayOfWeek || p.groupId?.meetingDay || '-';
+    let rIdx = 6;
+    let totalSameDay = 0;
+    let totalCarriedIn = 0;
+    let totalSameDayCash = 0;
+    let totalSameDayDigital = 0;
+    allCollectionRows.forEach(({ source, p }, idx) => {
+      const isCarried = source === 'CARRIED_IN' || p.sessionTag === 'CARRIED_IN' || p.isCarriedOverFromPrevDay;
+      const collectedTs = formatIstDateTime(p.recordedAt || p.collectedAt || p.createdAt || p.paymentDate);
+      const rDay = p.groupId?.collectionDay || p.groupId?.dayOfWeek || p.groupId?.meetingDay || p.collectionDay || '-';
       const dayLabel = p.isOffRoute ? `${rDay} • Off-Route` : rDay;
-      const carryLabel = p.isCarriedOverFromPrevDay
-        ? (p.carryoverReason === 'UNAPPROVED_HANDOVER'
-            ? 'Prev Day • Unapproved'
-            : p.carryoverReason === 'AFTER_S2_CLOSE'
-            ? 'Prev Day • After S2 Close'
-            : 'Prev Day • After Close')
-        : p.afterVaultClose
+      const rawDateFrom = p.carriedFromDate
+        ? new Date(`${p.carriedFromDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' })
+        : 'Prev Day';
+      const sessionOrigin = p.sessionTag === 'DIRECT_OFFICE_CA' || p.directToOfficeCa
+        ? 'Direct Office CA'
+        : isCarried
+        ? `${rawDateFrom} • ${p.carryoverReason === 'UNAPPROVED_HANDOVER' ? 'Unapproved' : 'After Close'}`
+        : p.sessionNumber === 2 || p.sessionTag === 'SESSION_2'
+        ? 'Session #2'
+        : 'Session #1';
+      const denomStatus = p.afterVaultClose
         ? 'After Vault Close • Moved to Tomorrow'
-        : (p.sessionTag === 'POST_CLOSE' || (p.afterStaffClose && p.sessionTag !== 'SESSION_2'))
+        : p.sessionTag === 'POST_CLOSE' || (p.afterStaffClose && p.sessionTag !== 'SESSION_2')
         ? 'After Close • Moved to Tomorrow'
-        : p.sessionNumber === 2
-        ? 'Session #2 • In Denomination'
-        : 'Session #1 • In Denomination';
+        : p.unapprovedRolledOut
+        ? 'Unapproved • Moved to Next Day'
+        : p.sessionTag === 'SESSION_2' && p.isAfterAnyClose
+        ? 'In S2 Handover'
+        : p.directToOfficeCa || p.sessionTag === 'DIRECT_OFFICE_CA'
+        ? 'Settled to Branch CA'
+        : 'In Denomination';
       const caLabel = p.directToOfficeCa
         ? `Direct Office CA${p.referenceNo ? ` (${p.referenceNo})` : ''}`
         : (p.referenceNo || '-');
       const amt = Number(p.amount || 0);
-      if ((p.paymentMethod || 'CASH').toUpperCase() === 'CASH') totalCashColl += amt;
-      else totalDigitalColl += amt;
+      if (isCarried) {
+        totalCarriedIn += amt;
+      } else {
+        totalSameDay += amt;
+        if ((p.paymentMethod || 'CASH').toUpperCase() === 'CASH') totalSameDayCash += amt;
+        else totalSameDayDigital += amt;
+      }
 
+      const grpCodeDisp = formatShortGroupCode(p.groupId?.groupCode);
+      const grpNameDisp = p.groupId?.name || p.groupName || '-';
       const r = wsColl.getRow(rIdx);
       r.values = [
         idx + 1,
         collectedTs,
         p.receiptNumber || '-',
-        formatShortLoanNumber(p.loanId?.loanNumber) || '-',
-        p.customerId?.name || '-',
-        p.customerId?.phone || '-',
-        p.groupId?.name || '-',
+        formatShortLoanNumber(p.loanId?.loanNumber || p.loanNumber) || '-',
+        p.customerId?.name || p.customerName || '-',
+        p.customerId?.phone || p.customerPhone || '-',
+        grpCodeDisp ? `${grpNameDisp} (${grpCodeDisp})` : grpNameDisp,
         dayLabel,
-        carryLabel,
-        p.collectorName || p.collectorId?.name || (p as any).collectedBy?.name || 'Manager',
+        sessionOrigin,
+        denomStatus,
+        p.collectorName || p.staffName || p.collectorId?.name || (p as any).collectedBy?.name || 'Manager',
         p.paymentMethod || 'CASH',
         caLabel,
         p.remarks || '',
         amt
       ];
       r.getCell(1).alignment = { horizontal: 'center' };
-      r.getCell(14).numFmt = '₹#,##0';
-      r.getCell(14).font = { ...fontSans, bold: true, color: { argb: 'FF047857' } };
-      for (let c = 1; c <= 14; c++) r.getCell(c).border = borderThin;
-      totalColl += amt;
+      r.getCell(15).numFmt = '₹#,##0';
+      r.getCell(15).font = { ...fontSans, bold: true, color: { argb: isCarried ? 'FF0369A1' : 'FF047857' } };
+      if (isCarried) {
+        for (let c = 1; c <= 15; c++) r.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0F9FF' } };
+      } else if (p.unapprovedRolledOut) {
+        for (let c = 1; c <= 15; c++) r.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF1F2' } };
+      } else if (p.isAfterAnyClose) {
+        for (let c = 1; c <= 15; c++) r.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBEB' } };
+      }
+      for (let c = 1; c <= 15; c++) r.getCell(c).border = borderThin;
       rIdx++;
     });
 
@@ -823,13 +983,14 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       '',
       '',
       '',
-      `${payments.length} Collections • Cash ₹${totalCashColl.toLocaleString('en-IN')} / Digital ₹${totalDigitalColl.toLocaleString('en-IN')}`,
-      totalColl
+      '',
+      `Same-Day: ₹${totalSameDay.toLocaleString('en-IN')} (Cash ₹${totalSameDayCash.toLocaleString('en-IN')} / Digital ₹${totalSameDayDigital.toLocaleString('en-IN')}) | Prior Carryover: ₹${totalCarriedIn.toLocaleString('en-IN')}`,
+      totalSameDay + totalCarriedIn
     ];
     totRow.font = { ...fontSans, size: 10, bold: true };
-    totRow.getCell(14).numFmt = '₹#,##0';
-    totRow.getCell(14).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FF047857' } };
-    for (let c = 1; c <= 14; c++) {
+    totRow.getCell(15).numFmt = '₹#,##0';
+    totRow.getCell(15).font = { ...fontSans, size: 11, bold: true, color: { argb: 'FF047857' } };
+    for (let c = 1; c <= 15; c++) {
       totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
       totRow.getCell(c).border = borderThin;
     }
@@ -908,7 +1069,7 @@ export async function generateCashbookExcel(data: CashbookExportData): Promise<B
       gr.values = [
         `GRP ${gIdx + 1}`,
         `${g.members.length} ${g.members.length === 1 ? 'Member' : 'Members'}`,
-        `${g.groupName}${g.groupCode !== '' ? ` (${g.groupCode})` : ''}`,
+        `${g.groupName}${formatShortGroupCode(g.groupCode) ? ` (${formatShortGroupCode(g.groupCode)})` : ''}`,
         `Staff: ${g.staffName}`,
         g.groupName,
         g.principal,

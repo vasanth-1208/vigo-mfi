@@ -251,6 +251,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       collectionDay: cDay,
       repaymentFrequency: ol.repaymentFrequency || (cDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
       principal: Number(ol.principal || 0),
+      outstandingTotal: Number(ol.outstandingTotal || 0),
       actualPending,
       totalSavings,
       balancePending,

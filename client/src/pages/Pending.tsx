@@ -24,6 +24,7 @@ import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { ShowFilterBar } from '../components/ShowFilterBar';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { getIstDateString } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumber';
@@ -514,7 +515,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                 </th>
                 <th className="px-2 py-2.5 cursor-pointer select-none whitespace-nowrap" onClick={() => handleSort('principal')}>
                   <div className="flex items-center gap-1">
-                    <span>Principal Amount</span>
+                    <span>Principal &amp; Balance</span>
                     {sortCol === 'principal' ? (
                       sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-amber-700" /> : <ArrowDown className="w-3 h-3 text-amber-700" />
                     ) : (
@@ -660,7 +661,14 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                         {f.overdueWeeks || 0} {isMonthlyLoan(f) ? 'M' : 'W'}
                       </span>
                     </td>
-                    <td className="px-2 py-2.5 font-semibold text-slate-800 text-xs whitespace-nowrap">₹{(f.principal || 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-2.5 whitespace-nowrap">
+                      <span className="font-mono font-bold text-slate-800 block text-xs">
+                        Prin: ₹{Number(f.principal || 0).toLocaleString('en-IN')}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-600 block">
+                        Bal: ₹{Number(f.outstandingTotal || 0).toLocaleString('en-IN')}
+                      </span>
+                    </td>
                     <td className="px-2 py-2.5 font-bold text-rose-600 text-xs whitespace-nowrap">₹{f.actualPending?.toLocaleString('en-IN')}</td>
                     {!isLiveOdPage && (
                       <>
@@ -820,11 +828,10 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Next Action Date</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     value={nextDate}
-                    onChange={(e) => handleNextDateChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium focus:outline-none focus:border-emerald-600"
+                    onChange={handleNextDateChange}
+                    className="w-full"
                   />
                 </div>
                 <div>

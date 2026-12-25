@@ -19,8 +19,9 @@ import { api } from '../services/api';
 import { useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { getIstDateString } from '../utils/dateUtils';
-import { formatShortCustomerId, matchesCustomerIdSearch } from '../utils/loanNumber';
+import { formatShortCustomerId, formatShortGroupCode, matchesCustomerIdSearch, matchesGroupCodeSearch } from '../utils/loanNumber';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
+import { DateInputWithArrows } from './DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 const extractGroupId = (val: any): string => {
@@ -144,7 +145,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     const q = groupSearch.trim().toLowerCase();
     if (!q || (isOtherGroup && q === 'other')) return groups.slice(0, 80);
     return groups
-      .filter((g) => `${g.name || ''} ${g.groupCode || ''}`.toLowerCase().includes(q))
+      .filter((g) => !q || (g.name || '').toLowerCase().includes(q) || matchesGroupCodeSearch(g.groupCode, q))
       .slice(0, 80);
   }, [groups, groupSearch, isOtherGroup]);
 
@@ -720,7 +721,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                         >
                           <div className="font-bold text-stone-900 dark:text-white text-xs truncate">{g.name}</div>
                           <div className="text-[10px] text-stone-500 dark:text-stone-400 font-mono">
-                            {g.collectionDay || ''}{g.groupCode ? ` • Code ${g.groupCode}` : ''}
+                            {g.collectionDay || ''}{g.groupCode ? ` • ${formatShortGroupCode(g.groupCode)}` : ''}
                           </div>
                         </button>
                       ))
@@ -863,12 +864,11 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                   <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">
                     Date *
                   </label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     required
                     value={dateKey}
-                    onChange={(e) => setDateKey(e.target.value)}
-                    className="w-full px-3 py-2 bg-[#f5faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                    onChange={setDateKey}
+                    className="w-full"
                   />
                 </div>
               </div>

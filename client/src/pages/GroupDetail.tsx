@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Users, Calendar, MapPin, UserCheck, Phone, ArrowUpRight, Edit3, X } from 'lucide-react';
@@ -9,8 +9,9 @@ import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
-import { formatShortCustomerId, formatShortLoanNumber } from '../utils/loanNumber';
+import { formatShortCustomerId, formatShortGroupCode, formatShortLoanNumber, validateShortOrCanonicalGroupCode } from '../utils/loanNumber';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
 
 export const GroupDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -22,7 +23,7 @@ export const GroupDetail: React.FC = () => {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editGroupForm, setEditGroupForm] = useState({
     name: '',
-    groupCode: 1,
+    groupCode: '',
     collectionDay: 'MONDAY',
     headName: '',
     headPhone: '',
@@ -33,6 +34,11 @@ export const GroupDetail: React.FC = () => {
     status: 'LIVE'
   });
   const [editGroupError, setEditGroupError] = useState('');
+
+  useEffect(() => {
+    setIsEditModalOpen(false);
+    setEditGroupError('');
+  }, [id]);
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['group', id],
@@ -76,7 +82,7 @@ export const GroupDetail: React.FC = () => {
       : null;
     setEditGroupForm({
       name: group.name || '',
-      groupCode: group.groupCode || 1,
+      groupCode: formatShortGroupCode(group.groupCode) || '',
       collectionDay: group.collectionDay || 'MONDAY',
       headName: group.headName || '',
       headPhone: group.headPhone || '',
@@ -97,9 +103,9 @@ export const GroupDetail: React.FC = () => {
       setEditGroupError('Group name is required');
       return;
     }
-    const codeNum = Number(editGroupForm.groupCode);
-    if (!Number.isFinite(codeNum) || codeNum <= 0) {
-      setEditGroupError('Group code must be a positive number');
+    const codeCheck = validateShortOrCanonicalGroupCode(editGroupForm.groupCode);
+    if (!codeCheck.ok) {
+      setEditGroupError(codeCheck.message);
       return;
     }
     const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', group?.headPhone || '');
@@ -110,7 +116,7 @@ export const GroupDetail: React.FC = () => {
     updateGroupMutation.mutate({
       ...editGroupForm,
       name: cleanName,
-      groupCode: Math.trunc(codeNum),
+      groupCode: codeCheck.groupCode,
       cycle: Math.min(10, Math.max(1, Number(editGroupForm.cycle) || 1))
     });
   };
@@ -234,7 +240,7 @@ export const GroupDetail: React.FC = () => {
       <div className="glass-card p-8 rounded-2xl text-center space-y-3">
         <p className="text-base font-bold text-stone-800 dark:text-white">Failed to load group details</p>
         <p className="text-xs text-stone-500">{(error as any)?.message || 'Please check your connection and try again.'}</p>
-        <Link to="/groups" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
+        <Link to="/groups" state={{ restoreNavFilters: true }} className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
           &larr; Back to groups
         </Link>
       </div>
@@ -245,7 +251,7 @@ export const GroupDetail: React.FC = () => {
     return (
       <div className="glass-card p-8 rounded-2xl text-center space-y-3">
         <p className="text-base font-bold text-stone-800 dark:text-white">Group not found</p>
-        <Link to="/groups" className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
+        <Link to="/groups" state={{ restoreNavFilters: true }} className="text-xs text-[#1f6337] dark:text-[#ecc26a] font-bold hover:underline">
           &larr; Back to groups
         </Link>
       </div>
@@ -256,13 +262,22 @@ export const GroupDetail: React.FC = () => {
     <div className="space-y-6">
       {/* Top Navigation & Action Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <Link
-          to="/groups"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Group Details</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            to="/groups"
+            state={{ restoreNavFilters: true }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-white transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Group Details</span>
+          </Link>
+
+          <DetailPrevNextNav
+            entityKey="group"
+            currentId={id}
+            basePath="/groups"
+          />
+        </div>
 
         <div className="flex items-center gap-2">
           {canEditGroup && (
@@ -283,9 +298,7 @@ export const GroupDetail: React.FC = () => {
         <div className="space-y-2">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs">
-              {Number(group.groupCode) >= 9000
-                ? `${group.branchId?.code ? `VIGO-${group.branchId.code.toUpperCase()}-` : ''}BL-${group.groupCode} • Business Loan`
-                : `${group.branchId?.code ? `VIGO-${group.branchId.code.toUpperCase()}-` : ''}GRP-${String(group.groupCode ?? 0).padStart(3, '0')} • Cycle ${group.cycle} ${group.cycle === 1 ? '(Fresh)' : '(Renewal)'}`}
+              {formatShortGroupCode(group.groupCode) || 'GRP-?'} &bull; {Number(group.groupCode) >= 9000 ? 'Business Loan' : `Cycle ${group.cycle} ${group.cycle === 1 ? '(Fresh)' : '(Renewal)'}`}
             </span>
             <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
               group.status === 'LIVE' 
@@ -529,7 +542,7 @@ export const GroupDetail: React.FC = () => {
               <div>
                 <h3 className="text-base font-black text-stone-900 flex items-center gap-2">
                   <Edit3 className="w-5 h-5 text-amber-700" />
-                  <span>Edit Group {group.groupCode}: {group.name}</span>
+                  <span>Edit {formatShortGroupCode(group.groupCode) || `Group ${group.groupCode}`}: {group.name}</span>
                 </h3>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
                   Update group details, route day, area, staff collector, head details, and status.
@@ -566,14 +579,11 @@ export const GroupDetail: React.FC = () => {
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Group Code / Number *</label>
                   <input
-                    type="number"
+                    type="text"
                     required
-                    min={1}
-                    value={editGroupForm.groupCode || ''}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10);
-                      setEditGroupForm({ ...editGroupForm, groupCode: Number.isNaN(v) ? 0 : v });
-                    }}
+                    placeholder="e.g. GRP-106"
+                    value={editGroupForm.groupCode}
+                    onChange={(e) => setEditGroupForm({ ...editGroupForm, groupCode: e.target.value.toUpperCase() })}
                     className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
                   />
                 </div>

@@ -234,6 +234,7 @@ router.get('/export', async (req: Request, res: Response) => {
       'Status',
       'Period Overdue',
       'Principal (₹)',
+      'Loan Balance (₹)',
       'Actual Pending (₹)',
       ...(!isLiveOd ? ['Total Savings (₹)', 'Balance Pending (₹)', 'Cover Status'] : []),
       'Customer Known Due (₹)',
@@ -253,6 +254,7 @@ router.get('/export', async (req: Request, res: Response) => {
     });
 
     let totalPrincipal = 0;
+    let totalLoanBalance = 0;
     let totalActualPending = 0;
     let totalSavings = 0;
     let totalBalancePending = 0;
@@ -274,12 +276,14 @@ router.get('/export', async (req: Request, res: Response) => {
       const latestHistDate = Array.isArray(f.history) && f.history.length > 0 ? f.history[f.history.length - 1]?.date : null;
       const lastUpdated = (f.updatedAt || latestHistDate) ? formatIstDateTime(f.updatedAt || latestHistDate) : '';
       const prin = Number(f.principal || 0);
+      const loanBal = Number(f.outstandingTotal || 0);
       const actPend = Number(f.actualPending || 0);
       const sav = Number(f.totalSavings || 0);
       const balPend = Number(f.balancePending || 0);
       const custKnown = Number(f.customerKnown ?? actPend);
 
       totalPrincipal += prin;
+      totalLoanBalance += loanBal;
       totalActualPending += actPend;
       totalSavings += sav;
       totalBalancePending += balPend;
@@ -298,6 +302,7 @@ router.get('/export', async (req: Request, res: Response) => {
         statusLabel,
         `${f.overdueWeeks || 0} ${unit}`,
         prin,
+        loanBal,
         actPend,
         ...(!isLiveOd ? [sav, balPend, balPend <= 0 ? '₹0 (Covered)' : 'Pending Due'] : []),
         custKnown,
@@ -334,6 +339,7 @@ router.get('/export', async (req: Request, res: Response) => {
       '',
       '',
       totalPrincipal,
+      totalLoanBalance,
       totalActualPending,
       ...(!isLiveOd ? [totalSavings, totalBalancePending, ''] : []),
       totalCustomerKnown,
@@ -356,7 +362,7 @@ router.get('/export', async (req: Request, res: Response) => {
 
     ws.columns.forEach((col, i) => {
       const widths = [
-        6, 16, 22, 16, 24, 12, 14, 18, 14, 12, 13, 14, 16,
+        6, 16, 22, 16, 24, 12, 14, 18, 14, 12, 13, 14, 15, 16,
         ...(!isLiveOd ? [15, 16, 14] : []),
         16, 14, 16, 15, 20, 30
       ];

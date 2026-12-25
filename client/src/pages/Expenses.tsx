@@ -8,6 +8,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { getLocalDateString } from '../utils/dateUtils';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 
 const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number; hasActionColumn?: boolean }> = ({
@@ -993,12 +994,11 @@ export const Expenses: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Expense Date</label>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     required
                     value={formData.expenseDate}
-                    onChange={(e) => setFormData({ ...formData, expenseDate: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-brand-500"
+                    onChange={(nextDate) => setFormData({ ...formData, expenseDate: nextDate })}
+                    className="w-full"
                   />
                 </div>
                 <div>

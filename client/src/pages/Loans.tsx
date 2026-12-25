@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
+import { getRestoredNavFilters, saveLoanNavContext, toLoanNavItems, LoanNavContext } from '../utils/loanNavQueue';
 import {
   sanitizePhoneInput,
   validateOptionalPhone10,
@@ -70,13 +71,17 @@ import { getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLab
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import {
   formatShortCustomerId,
+  formatShortGroupCode,
   formatShortLoanNumber,
   formatProductTierName,
   matchesCustomerIdSearch,
+  matchesGroupCodeSearch,
   validateShortOrCanonicalCustomerId,
+  validateShortOrCanonicalGroupCode,
   validateShortOrCanonicalLoanNumber
 } from '../utils/loanNumber';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { MemoFreeze } from '../components/MemoFreeze';
 import { useScopedState } from '../hooks/useScopedState';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
@@ -200,12 +205,14 @@ export const Loans: React.FC = () => {
   const { selectedBranchId, selectedBranch, branches, isReadOnlyBranch } = useBranch();
   const { canCreate, canEdit } = usePagePermission('loans');
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const initialNavFilters = getRestoredNavFilters('loan', location.state);
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
-  const [dateState, setDateState] = useState<{ syncedUrl: string | null; value: string }>({
+  const [dateState, setDateState] = useState<{ syncedUrl: string | null; value: string }>(() => ({
     syncedUrl: urlDate,
-    value: urlDate || ''
-  });
+    value: urlDate || initialNavFilters?.dateFilter || ''
+  }));
   const dateFilter = urlDate && dateState.syncedUrl !== urlDate ? urlDate : dateState.value;
   const setDateFilter = (nextDate: string) => setDateState({ syncedUrl: urlDate, value: nextDate });
 
@@ -253,15 +260,15 @@ export const Loans: React.FC = () => {
   });
   const [editLoanError, setEditLoanError] = useState('');
 
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [showClosed, setShowClosed] = useState(false);
-  const [showSavingsPending, setShowSavingsPending] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<string>(() => String(initialNavFilters?.statusFilter ?? 'ALL'));
+  const [showClosed, setShowClosed] = useState<boolean>(() => Boolean(initialNavFilters?.showClosed));
+  const [showSavingsPending, setShowSavingsPending] = useState<boolean>(() => Boolean(initialNavFilters?.showSavingsPending));
   const [returnSavingsLoan, setReturnSavingsLoan] = useState<any | null>(null);
   const [returnMethod, setReturnMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
   const [returnCaId, setReturnCaId] = useState('');
   const [returnDate, setReturnDate] = useState<string>(() => getIstDateString());
   const [returnRemarks, setReturnRemarks] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState<string>(() => String(initialNavFilters?.search ?? ''));
   const debouncedSearch = useDebounce(search, 300);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(() =>
     Boolean(searchParams.get('action') === 'new' || searchParams.get('enquiryId') || searchParams.get('customerId'))
@@ -283,17 +290,17 @@ export const Loans: React.FC = () => {
   const [approvalRemarks, setApprovalRemarks] = useState('');
 
   // Day Filter & Show Filters
-  const [selectedDayFilter, setSelectedDayFilter] = useState('ALL');
-  const [staffFilter, setStaffFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('newest');
-  const [hasExplicitSort, setHasExplicitSort] = useState(false);
+  const [selectedDayFilter, setSelectedDayFilter] = useState<string>(() => String(initialNavFilters?.selectedDayFilter ?? 'ALL'));
+  const [staffFilter, setStaffFilter] = useState<string>(() => String(initialNavFilters?.staffFilter ?? 'ALL'));
+  const [sortBy, setSortBy] = useState<string>(() => String(initialNavFilters?.sortBy ?? 'newest'));
+  const [hasExplicitSort, setHasExplicitSort] = useState<boolean>(() => Boolean(initialNavFilters?.hasExplicitSort));
 
   // Multi-select & Bulk Transfer + Pagination States
-  const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
-  const [selectionMode, setSelectionMode] = useState<'CUSTOMER' | 'GROUP'>('CUSTOMER');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(() => initialNavFilters?.pageSize ?? 50);
+  const [selectionMode, setSelectionMode] = useState<'CUSTOMER' | 'GROUP'>(() => initialNavFilters?.selectionMode ?? 'CUSTOMER');
   const loanPageScope = `${selectedBranchId}|${selectedDayFilter}|${statusFilter}|${staffFilter}|${debouncedSearch}|${dateFilter}|${String(showClosed)}|${String(showSavingsPending)}|${selectionMode}|${String(pageSize)}`;
   const [selectedLoanIds, setSelectedLoanIds] = useScopedState<string[]>(EMPTY_STRING_ARRAY, loanPageScope);
-  const [currentPage, setCurrentPage] = useScopedState<number>(1, loanPageScope);
+  const [currentPage, setCurrentPage] = useScopedState<number>(Number(initialNavFilters?.currentPage) || 1, loanPageScope);
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [transferTargetLoanIds, setTransferTargetLoanIds] = useState<string[]>([]);
   const [transferStaffId, setTransferStaffId] = useState('');
@@ -404,6 +411,22 @@ export const Loans: React.FC = () => {
 
   const isServerPaginated = !showSavingsPending && selectionMode === 'CUSTOMER' && pageSize !== 'ALL';
 
+  const loansQueryParams = React.useMemo(() => ({
+    branchId: selectedBranchId,
+    status: !showSavingsPending && statusFilter !== 'ALL' ? statusFilter : undefined,
+    assignedStaffId: staffFilter !== 'ALL' ? staffFilter : undefined,
+    collectionDay: selectedDayFilter !== 'ALL' ? selectedDayFilter : undefined,
+    date: dateFilter || undefined,
+    search: debouncedSearch || undefined,
+    sortBy,
+    excludeClosed: !showSavingsPending && statusFilter === 'ALL' && !showClosed ? 'true' : undefined,
+    closedFirst: !showSavingsPending && statusFilter === 'ALL' && showClosed && !hasExplicitSort ? 'true' : undefined,
+    savingsPending: showSavingsPending ? 'true' : undefined,
+    includeCounts: 'true',
+    compact: 'true',
+    limit: pageSize
+  }), [selectedBranchId, showSavingsPending, statusFilter, staffFilter, selectedDayFilter, dateFilter, debouncedSearch, sortBy, showClosed, hasExplicitSort, pageSize]);
+
   // Queries
   const { data: loansData, isLoading, dataUpdatedAt: loansDataUpdatedAt } = useQuery({
     queryKey: [
@@ -425,18 +448,7 @@ export const Loans: React.FC = () => {
       user?._id
     ],
     queryFn: () => api.getLoans({
-      branchId: selectedBranchId,
-      status: !showSavingsPending && statusFilter !== 'ALL' ? statusFilter : undefined,
-      assignedStaffId: staffFilter !== 'ALL' ? staffFilter : undefined,
-      collectionDay: selectedDayFilter !== 'ALL' ? selectedDayFilter : undefined,
-      date: dateFilter || undefined,
-      search: debouncedSearch || undefined,
-      sortBy,
-      excludeClosed: !showSavingsPending && statusFilter === 'ALL' && !showClosed ? 'true' : undefined,
-      closedFirst: !showSavingsPending && statusFilter === 'ALL' && showClosed && !hasExplicitSort ? 'true' : undefined,
-      savingsPending: showSavingsPending ? 'true' : undefined,
-      includeCounts: 'true',
-      compact: 'true',
+      ...loansQueryParams,
       page: isServerPaginated ? currentPage : 1,
       limit: isServerPaginated ? pageSize : 'ALL'
     }),
@@ -731,6 +743,40 @@ export const Loans: React.FC = () => {
     [pagedLoans, visibleLoanCount]
   );
 
+  const loanReturnFilters = React.useMemo(() => ({
+    statusFilter,
+    showClosed,
+    showSavingsPending,
+    search,
+    dateFilter,
+    selectedDayFilter,
+    staffFilter,
+    sortBy,
+    hasExplicitSort,
+    pageSize,
+    selectionMode,
+    currentPage: safeCurrentPage
+  }), [statusFilter, showClosed, showSavingsPending, search, dateFilter, selectedDayFilter, staffFilter, sortBy, hasExplicitSort, pageSize, selectionMode, safeCurrentPage]);
+
+  const customerNavContext: LoanNavContext = React.useMemo(() => ({
+    items: toLoanNavItems(pagedLoans),
+    page: isServerPaginated ? safeCurrentPage : 1,
+    totalPages: totalLoanPages,
+    total: totalLoansCount,
+    queryParams: isServerPaginated ? loansQueryParams : null,
+    returnFilters: loanReturnFilters
+  }), [pagedLoans, isServerPaginated, safeCurrentPage, totalLoanPages, totalLoansCount, loansQueryParams, loanReturnFilters]);
+
+  const savingsNavContext: LoanNavContext = React.useMemo(() => {
+    const items = toLoanNavItems(filteredSavingsPendingLoans);
+    return { items, page: 1, totalPages: 1, total: items.length, queryParams: null, returnFilters: loanReturnFilters };
+  }, [filteredSavingsPendingLoans, loanReturnFilters]);
+
+  const allVisibleNavContext: LoanNavContext = React.useMemo(() => {
+    const items = toLoanNavItems(visibleLoans);
+    return { items, page: 1, totalPages: 1, total: items.length, queryParams: null, returnFilters: loanReturnFilters };
+  }, [visibleLoans, loanReturnFilters]);
+
 
   // Grouped loans representation for Group-Wise Selection & Bulk Transfer
   const groupedLoans = React.useMemo(() => {
@@ -904,7 +950,7 @@ export const Loans: React.FC = () => {
     if (!groupSearchTerm.trim()) return groups.slice(0, 10);
     const term = groupSearchTerm.toLowerCase().trim();
     return groups.filter((g: any) =>
-      String(g.groupCode).includes(term) ||
+      matchesGroupCodeSearch(g.groupCode, term) ||
       (g.name && g.name.toLowerCase().includes(term)) ||
       (g.area && g.area.toLowerCase().includes(term)) ||
       (g.collectionDay && g.collectionDay.toLowerCase().includes(term))
@@ -917,7 +963,7 @@ export const Loans: React.FC = () => {
     : (managerLoanForm.customCustomerId || nextCustomerId);
   const effectiveGroupNo = selectedGroupId
     ? managerLoanForm.groupNo
-    : (managerLoanForm.groupNo || String(nextGroupNo));
+    : (managerLoanForm.groupNo || formatShortGroupCode(nextGroupNo));
   const effectiveGroupName = selectedGroupId
     ? managerLoanForm.groupName
     : (managerLoanForm.groupName || `GROUP - ${nextGroupNo}`);
@@ -1256,7 +1302,7 @@ export const Loans: React.FC = () => {
       }
       setManagerLoanForm(prev => ({
         ...prev,
-        groupNo: String(grp.groupCode || grp.name.replace(/[^0-9]/g, '')),
+        groupNo: formatShortGroupCode(grp.groupCode) || formatShortGroupCode(grp.name.replace(/[^0-9]/g, '')),
         groupName: grp.name,
         collectionDay: grpDay,
         frequency: nextFreq,
@@ -1456,13 +1502,18 @@ export const Loans: React.FC = () => {
       uiAlert('Invalid Customer Location coordinates. Enter format "lat, lng" (e.g. 10.6589, 77.0087) or paste a Google Maps link.');
       return;
     }
+    const grpCodeCheck = validateShortOrCanonicalGroupCode(effectiveGroupNo);
+    if (!grpCodeCheck.ok) {
+      uiAlert(grpCodeCheck.message);
+      return;
+    }
     const { location: _omitLoc, ...restForm } = managerLoanForm;
     createManagerLoanMutation.mutate({
       ...restForm,
       ...(parsedLoc ? { location: parsedLoc } : {}),
       firstInstallmentDate: effectiveFirstInstallmentDate,
       customCustomerId: effectiveCustomCustomerId,
-      groupNo: effectiveGroupNo,
+      groupNo: String(grpCodeCheck.groupCode),
       groupName: effectiveGroupName,
       groupId: selectedGroupId || undefined,
       weeksAmountSplit: expandedSchedule,
@@ -1922,7 +1973,12 @@ export const Loans: React.FC = () => {
                 {filteredSavingsPendingLoans.length > 0 ? filteredSavingsPendingLoans.map((l: any) => (
                   <tr key={l._id} className="hover:bg-[#edf5ef] transition font-medium">
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <Link to={`/loans/${l._id}`} className="font-mono font-bold text-[#164b29] hover:underline block">
+                      <Link
+                        to={`/loans/${l._id}`}
+                        state={{ navContext: savingsNavContext }}
+                        onClick={() => saveLoanNavContext(savingsNavContext)}
+                        className="font-mono font-bold text-[#164b29] hover:underline block"
+                      >
                         {formatShortLoanNumber(l.loanNumber)}
                       </Link>
                       <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-stone-100 text-stone-700 border border-stone-200 uppercase">
@@ -2364,6 +2420,8 @@ export const Loans: React.FC = () => {
 
                           <Link
                             to={`/loans/${l._id}`}
+                            state={{ navContext: customerNavContext }}
+                            onClick={() => saveLoanNavContext(customerNavContext)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#edf5ef] hover:bg-[#dcebe0] text-[#164b29] font-bold rounded-lg text-xs border border-[#cde0d3] transition cursor-pointer"
                             title="View Loan Details & Ledger"
                           >
@@ -2604,7 +2662,7 @@ export const Loans: React.FC = () => {
                               <div>
                                 <span className="font-bold text-stone-900 block">{grp.groupName}</span>
                                 <span className="font-mono text-[10px] text-stone-500 font-semibold">
-                                  Group {grp.groupCode}
+                                  {formatShortGroupCode(grp.groupCode) || grp.groupCode}
                                 </span>
                               </div>
                             </div>
@@ -3273,11 +3331,10 @@ export const Loans: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Return Date</label>
-                <input
-                  type="date"
+                <DateInputWithArrows
                   value={returnDate}
-                  onChange={(e) => setReturnDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                  onChange={setReturnDate}
+                  className="w-full"
                 />
               </div>
 
@@ -3958,7 +4015,7 @@ export const Loans: React.FC = () => {
                                 <div className="flex items-center gap-2">
                                   <span className="font-bold text-amber-200 text-xs">{g.name}</span>
                                   <span className="font-mono text-[10px] bg-amber-950/80 text-amber-400 px-1.5 py-0.5 rounded border border-emerald-900/60">
-                                    Group {g.groupCode}
+                                    {formatShortGroupCode(g.groupCode) || g.groupCode}
                                   </span>
                                 </div>
                                 <div className="text-[10px] text-stone-400 mt-0.5 flex items-center gap-2">
@@ -3985,7 +4042,7 @@ export const Loans: React.FC = () => {
                   <div className="flex items-center justify-between p-2 rounded-lg bg-amber-950/40 border border-emerald-800/40 text-[11px]">
                     <span className="text-amber-300 font-semibold flex items-center gap-1.5">
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Linked Existing Group: <strong>{managerLoanForm.groupName}</strong> (Group {managerLoanForm.groupNo}) • {managerLoanForm.collectionDay}</span>
+                      <span>Linked Existing Group: <strong>{managerLoanForm.groupName}</strong> ({formatShortGroupCode(managerLoanForm.groupNo) || managerLoanForm.groupNo}) • {managerLoanForm.collectionDay}</span>
                     </span>
                     <button
                       type="button"
@@ -4009,12 +4066,12 @@ export const Loans: React.FC = () => {
                       Group No <span className="text-rose-400">*</span>
                     </label>
                     <input
-                      type="number"
+                      type="text"
                       required
-                      placeholder="e.g. 97"
+                      placeholder="e.g. GRP-97"
                       value={effectiveGroupNo}
-                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, groupNo: e.target.value })}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-bold"
+                      onChange={(e) => setManagerLoanForm({ ...managerLoanForm, groupNo: e.target.value.toUpperCase() })}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 placeholder-stone-600 focus:outline-none focus:border-emerald-500 font-mono font-bold"
                     />
                   </div>
 
@@ -4117,12 +4174,11 @@ export const Loans: React.FC = () => {
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       Loan Date <span className="text-rose-400">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <DateInputWithArrows
+                      tone="dark"
                       required
                       value={managerLoanForm.loanDate}
-                      onChange={(e) => {
-                        const val = e.target.value;
+                      onChange={(val) => {
                         const parsed = val ? new Date(`${val}T12:00:00Z`) : new Date();
                         setManagerLoanForm(prev => ({
                           ...prev,
@@ -4131,7 +4187,7 @@ export const Loans: React.FC = () => {
                           month: !isNaN(parsed.getTime()) ? parsed.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'long' }) : prev.month
                         }));
                       }}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none font-bold"
+                      className="w-full"
                     />
                   </div>
 
@@ -4139,12 +4195,12 @@ export const Loans: React.FC = () => {
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       First Installment Date <span className="text-rose-400">*</span>
                     </label>
-                    <input
-                      type="date"
+                    <DateInputWithArrows
+                      tone="dark"
                       required
                       value={effectiveFirstInstallmentDate}
-                      onChange={(e) => {
-                        let nextVal = e.target.value;
+                      onChange={(rawVal) => {
+                        let nextVal = rawVal;
                         const isMonthlyMode = managerLoanForm.frequency === 'MONTHLY' || managerLoanForm.collectionDay === 'MONTHLY';
                         if (isMonthlyMode && /^\d{4}-\d{2}-\d{2}$/.test(nextVal)) {
                           const picked = new Date(`${nextVal}T12:00:00Z`);
@@ -4165,7 +4221,7 @@ export const Loans: React.FC = () => {
                           firstInstallmentDate: nextVal
                         }));
                       }}
-                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500 font-bold"
+                      className="w-full"
                     />
                     <div className="flex items-center justify-between mt-1 text-[10px]">
                       <span className={isFirstDueDateManual ? 'text-amber-300 font-semibold' : 'text-stone-400'}>
@@ -5179,6 +5235,8 @@ export const Loans: React.FC = () => {
               {modalLoanData?.loan && (
                 <Link
                   to={`/loans/${modalLoanData.loan._id}`}
+                  state={{ navContext: allVisibleNavContext }}
+                  onClick={() => saveLoanNavContext(allVisibleNavContext)}
                   className="text-xs font-bold text-brand-600 hover:underline flex items-center gap-1"
                 >
                   <span>Open Full Amortization Ledger & Manage Loan</span>

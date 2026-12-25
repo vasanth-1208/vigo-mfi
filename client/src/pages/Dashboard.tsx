@@ -23,6 +23,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { StatCard } from '../components/StatCard';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { Link } from 'react-router-dom';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { getIstDateString } from '../utils/dateUtils';
 import { uiAlert } from '../utils/uiConfirm';
 
@@ -156,17 +157,13 @@ export const Dashboard: React.FC = () => {
               <span>Loading ledger...</span>
             </div>
           )}
-          <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-[#112619] border border-[#cde0d3] dark:border-emerald-800/60 shadow-xs">
-            <Calendar className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a] shrink-0" />
-            <input
-              type="date"
-              value={selectedDate}
-              max={todayDateStr}
-              onChange={(e) => setSelectedDate(e.target.value || todayDateStr)}
-              className="bg-transparent text-xs font-bold text-stone-800 dark:text-emerald-50 focus:outline-none cursor-pointer"
-              aria-label="Select Dashboard Date"
-            />
-          </div>
+          <DateInputWithArrows
+            compact={false}
+            value={selectedDate}
+            max={todayDateStr}
+            onChange={(nextDate) => setSelectedDate(nextDate || todayDateStr)}
+            ariaLabel="Select Dashboard Date"
+          />
           {isHistoricalSelected && (
             <button
               type="button"

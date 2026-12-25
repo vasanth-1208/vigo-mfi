@@ -17,7 +17,7 @@ import {
 import { SortableTh } from './SortableTh';
 import { GlassTableSkeleton } from './GlassTableSkeleton';
 import { sortRowsByKey, SortDirection, SortState, useTableSort } from '../utils/tableSort';
-import { formatShortLoanNumber, matchesLoanNumberSearch } from '../utils/loanNumber';
+import { formatShortLoanNumber, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 
 const formatInr = (val: number | undefined | null) => {
@@ -554,7 +554,7 @@ export const DisbursementsDetailTable: React.FC<DisbursementsDetailTableProps> =
       (d.customerId?.name || '').toLowerCase().includes(term) ||
       (d.customerId?.phone || '').includes(term) ||
       (d.groupId?.name || '').toLowerCase().includes(term) ||
-      String(d.groupId?.groupCode || '').toLowerCase().includes(term)
+      matchesGroupCodeSearch(d.groupId?.groupCode, term)
     );
   }, [disbursements, search]);
 
@@ -1066,7 +1066,7 @@ export const WeeklyGroupsRegisterTable: React.FC<WeeklyGroupsRegisterTableProps>
       if (dayFilter !== 'ALL' && g.day !== dayFilter) return false;
       if (!term) return true;
       return (
-        String(g.groupCode || '').toLowerCase().includes(term) ||
+        matchesGroupCodeSearch(g.groupCode, term) ||
         (g.groupName || '').toLowerCase().includes(term) ||
         (g.area || '').toLowerCase().includes(term) ||
         (g.collector || '').toLowerCase().includes(term)

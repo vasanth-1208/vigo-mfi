@@ -8,6 +8,70 @@ const PREFIX_STRIP_LOAN_RE = /^(?:ATH|VIGO)-[A-Z0-9]+-(LN-\d+(?:-[A-Z0-9]+)*)$/i
 
 const SHORT_LOAN_NUMBER_INPUT_RE = /^LN-\d+-C\d+(?:-[A-Z0-9]+)*$/i;
 const CANONICAL_CUSTOMER_ID_RE = /^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?CUST-(\d+)$/i;
+const CANONICAL_GROUP_CODE_RE = /^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?(?:GRP|BL)-0*([1-9]\d*)$/i;
+
+/**
+ * Formats a numeric or canonical group code (e.g. 106, "106", "VIGO-PP-GRP-106")
+ * into compact display/edit format ("GRP-106").
+ */
+export function formatShortGroupCode(groupCode?: number | string | null): string {
+  if (groupCode === null || groupCode === undefined) return '';
+  const raw = String(groupCode).trim();
+  if (!raw || raw === '-') return '';
+  const canonicalMatch = raw.match(/^(?:(?:ATH|VIGO)-[A-Z0-9]+-)?(?:GRP|BL)-0*(\d+)$/i);
+  if (canonicalMatch) {
+    const n = parseInt(canonicalMatch[1], 10);
+    return Number.isFinite(n) && n > 0 ? `GRP-${n}` : '';
+  }
+  const pureDigits = raw.match(/^#?0*(\d+)$/);
+  if (pureDigits) {
+    const n = parseInt(pureDigits[1], 10);
+    return Number.isFinite(n) && n > 0 ? `GRP-${n}` : '';
+  }
+  return raw.toUpperCase();
+}
+
+/**
+ * Dual-search matcher for Group Numbers: matches numeric codes ("106", "95"),
+ * short format ("GRP-106", "GRP-095", "G106", "#106"), and canonical codes ("VIGO-PP-GRP-106").
+ */
+export function matchesGroupCodeSearch(groupCode: number | string | undefined | null, query: string): boolean {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  if (groupCode === null || groupCode === undefined || groupCode === '') return false;
+  const raw = String(groupCode).trim().toLowerCase();
+  const short = formatShortGroupCode(groupCode).toLowerCase();
+  if (raw.includes(q) || short.includes(q)) return true;
+
+  const grpMatch = q.match(/^(?:(?:ath|vigo)-[a-z0-9]+-)?(?:grp-|bl-|grp|g|#)-?0*(\d+)$/i);
+  if (grpMatch) {
+    const targetNum = parseInt(grpMatch[1], 10);
+    const actualNum = parseInt(raw.replace(/\D/g, ''), 10);
+    return Number.isFinite(targetNum) && Number.isFinite(actualNum) && targetNum === actualNum;
+  }
+  return false;
+}
+
+export function validateShortOrCanonicalGroupCode(
+  value?: string | number | null
+): { ok: true; groupCode: number; formatted: string } | { ok: false; message: string } {
+  const clean = String(value ?? '').trim().toUpperCase();
+  const match = clean.match(CANONICAL_GROUP_CODE_RE);
+  if (!clean || !match) {
+    return {
+      ok: false,
+      message: 'Invalid Group Number format. Use short format GRP-106 (GRP- followed by positive numbers).'
+    };
+  }
+  const num = parseInt(match[1], 10);
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      ok: false,
+      message: 'Group Number must be greater than zero (e.g. GRP-106).'
+    };
+  }
+  return { ok: true, groupCode: num, formatted: `GRP-${num}` };
+}
 
 export function isCanonicalLoanNumber(loanNumber?: string | null): boolean {
   const raw = String(loanNumber || '').trim();

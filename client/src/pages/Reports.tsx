@@ -39,7 +39,8 @@ import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
-import { matchesLoanNumberSearch } from '../utils/loanNumber';
+import { DateInputWithArrows } from '../components/DateInputWithArrows';
+import { formatShortGroupCode, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { uiAlert } from '../utils/uiConfirm';
 
 type ReportTab = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'PENDING_EMI' | 'PROFIT_LOSS';
@@ -107,20 +108,16 @@ const DateRangeConfirmBar: React.FC<DateRangeConfirmBarProps> = ({
       }}
     >
       <span className="text-xs font-bold text-stone-700">{fromLabel}</span>
-      <input
-        type="date"
+      <DateInputWithArrows
         value={draftStart}
-        onChange={(e) => setDraftStart(e.target.value)}
+        onChange={setDraftStart}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitIfValid(); } }}
-        className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
       />
       <span className="text-xs font-bold text-stone-700">{toLabel}</span>
-      <input
-        type="date"
+      <DateInputWithArrows
         value={draftEnd}
-        onChange={(e) => setDraftEnd(e.target.value)}
+        onChange={setDraftEnd}
         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitIfValid(); } }}
-        className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
       />
       {isDirty && (
         <button
@@ -564,11 +561,9 @@ export const Reports: React.FC = () => {
               {!isDateRangeMode ? (
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold text-stone-700">Select Date:</span>
-                  <input
-                    type="date"
+                  <DateInputWithArrows
                     value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
+                    onChange={setSelectedDate}
                   />
                 </div>
               ) : (
@@ -1637,7 +1632,7 @@ export const Reports: React.FC = () => {
               row.customerName?.toLowerCase().includes(q) ||
               row.groupName?.toLowerCase().includes(q) ||
               matchesLoanNumberSearch(row.loanNo, q) ||
-              String(row.groupCode || '').toLowerCase().includes(q) ||
+              matchesGroupCodeSearch(row.groupCode, q) ||
               row.loanDate?.toLowerCase().includes(q) ||
               row.collectionDay?.toLowerCase().includes(q) ||
               String(row.principalAmt || '').includes(q)
@@ -2348,7 +2343,7 @@ export const Reports: React.FC = () => {
                                 </span>
                               </td>
                               <td className="px-2 py-2 text-center border-r border-[#dcebe0] font-bold font-sans">
-                                <span className="text-amber-900 dark:!text-amber-300">{row.groupCode || '-'}</span>
+                                <span className="text-amber-900 dark:!text-amber-300">{formatShortGroupCode(row.groupCode) || '-'}</span>
                               </td>
                               <td className="px-3 py-2 font-bold font-sans text-stone-900 border-r border-[#dcebe0] whitespace-nowrap">
                                 {row.customerName}
