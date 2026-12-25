@@ -16,7 +16,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { withTenant } from '../config/tenantContext';
-import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
+import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 
@@ -139,13 +139,34 @@ router.delete('/categories', requirePagePermission('expenses', 'EDIT'), async (r
 
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const { branchId, category, startDate, endDate, status } = req.query;
+    const {
+      branchId,
+      category,
+      startDate,
+      endDate,
+      status,
+      date,
+      search,
+      sortCol = 'date',
+      sortDir = 'desc',
+      page,
+      limit
+    } = req.query;
     const baseQuery: any = {};
 
-    if (category) baseQuery.category = category;
-    if (status) baseQuery.status = status;
+    if (category && String(category).trim().toUpperCase() !== 'ALL') {
+      const catEsc = String(category).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      baseQuery.category = new RegExp(`^${catEsc}$`, 'i');
+    }
+    if (status && String(status).trim().toUpperCase() !== 'ALL') baseQuery.status = status;
 
-    if (startDate || endDate) {
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date).trim())) {
+      const dKey = String(date).trim();
+      baseQuery.expenseDate = {
+        $gte: new Date(`${dKey}T00:00:00+05:30`),
+        $lte: new Date(`${dKey}T23:59:59.999+05:30`)
+      };
+    } else if (startDate || endDate) {
       baseQuery.expenseDate = {};
       if (startDate) {
         const parsedStart = new Date(String(startDate).includes('T') ? String(startDate) : `${String(startDate).trim()}T00:00:00.000Z`);
@@ -165,25 +186,169 @@ router.get('/', async (req: Request, res: Response) => {
       }
     }
 
-    const perBranch = await mapAcrossUserBranches(req, branchId, 'expenses', async (branch) => {
+    if (search && String(search).trim()) {
+      const sTrim = String(search).trim();
+      const rx = new RegExp(sTrim.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const amtNum = /^-?\d+(\.\d+)?$/.test(sTrim) ? Number(sTrim) : null;
+      baseQuery.$or = [
+        { voucherNumber: rx },
+        { billRef: rx },
+        { description: rx },
+        { staffName: rx },
+        { category: rx },
+        { paymentMethod: rx },
+        ...(amtNum !== null ? [{ amount: amtNum }, { amount: -Math.abs(amtNum) }] : [])
+      ];
+    }
+
+    const dir: 1 | -1 = String(sortDir).toLowerCase() === 'asc' ? 1 : -1;
+    const sCol = String(sortCol || 'date');
+    const sortObj: Record<string, 1 | -1> =
+      sCol === 'voucherNumber' ? { voucherNumber: dir }
+      : sCol === 'billRef' ? { billRef: dir }
+      : sCol === 'category' ? { category: dir, expenseDate: -1 }
+      : sCol === 'staff' ? { staffName: dir, expenseDate: -1 }
+      : sCol === 'amount' ? { amount: dir, expenseDate: -1 }
+      : sCol === 'status' ? { status: dir, expenseDate: -1 }
+      : sCol === 'description' ? { description: dir, expenseDate: -1 }
+      : { expenseDate: dir, createdAt: dir };
+    const useNumericCollation = sCol === 'voucherNumber' || sCol === 'billRef';
+
+    const wantsPagination = page !== undefined || limit !== undefined;
+    const p = Math.max(1, parseInt(String(page || '1'), 10) || 1);
+    const l = !limit || String(limit).toUpperCase() === 'ALL'
+      ? 10000
+      : Math.max(1, parseInt(String(limit), 10) || 50);
+    const skip = (p - 1) * l;
+    const targetBranchId = resolveScopedBranchId(req, branchId, 'expenses');
+    const isConsolidated = !targetBranchId;
+
+    if (!wantsPagination) {
+      const perBranch = await mapAcrossUserBranches(req, branchId, 'expenses', async (branch) => {
+        const query: any = { ...baseQuery };
+        if (branch._id) query.branchId = branch._id;
+        const list = await Expense.find(query)
+          .populate('branchId', 'name code')
+          .populate('staffId', 'name username')
+          .populate('approvedById', 'name')
+          .sort({ expenseDate: -1 })
+          .lean();
+        return list.map((e: any) => attachBranchRef(e, branch));
+      });
+
+      const expenses = perBranch
+        .flat()
+        .sort((a: any, b: any) => new Date(b.expenseDate || 0).getTime() - new Date(a.expenseDate || 0).getTime());
+
+      const totalAmount = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
+      res.json({ success: true, expenses, totalAmount });
+      return;
+    }
+
+    const perBranchPaged = await mapAcrossUserBranches(req, branchId, 'expenses', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
-      const list = await Expense.find(query)
+      const matchQuery: any = { ...query };
+      if (branch._id && mongoose.Types.ObjectId.isValid(String(branch._id))) {
+        matchQuery.branchId = new mongoose.Types.ObjectId(String(branch._id));
+      }
+
+      const cursor = Expense.find(query)
         .populate('branchId', 'name code')
         .populate('staffId', 'name username')
         .populate('approvedById', 'name')
-        .sort({ expenseDate: -1 })
-        .lean();
-      return list.map((e: any) => attachBranchRef(e, branch));
+        .sort(sortObj);
+      if (useNumericCollation) cursor.collation({ locale: 'en_US', numericOrdering: true });
+
+      const [aggRes, list] = await Promise.all([
+        Expense.aggregate([
+          { $match: matchQuery },
+          {
+            $group: {
+              _id: null,
+              totalCount: { $sum: 1 },
+              totalAmount: { $sum: { $ifNull: ['$amount', 0] } },
+              drTotal: {
+                $sum: {
+                  $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 0, { $ifNull: ['$amount', 0] }]
+                }
+              },
+              drCount: {
+                $sum: { $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 0, 1] }
+              },
+              crTotal: {
+                $sum: {
+                  $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, { $abs: '$amount' }, 0]
+                }
+              },
+              crCount: {
+                $sum: { $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 1, 0] }
+              }
+            }
+          }
+        ]),
+        cursor
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + l : l)
+          .lean()
+      ]);
+
+      const agg = aggRes[0] || {
+        totalCount: 0,
+        totalAmount: 0,
+        drTotal: 0,
+        drCount: 0,
+        crTotal: 0,
+        crCount: 0
+      };
+      return {
+        agg,
+        expenses: list.map((e: any) => attachBranchRef(e, branch))
+      };
     });
 
-    const expenses = perBranch
-      .flat()
-      .sort((a: any, b: any) => new Date(b.expenseDate || 0).getTime() - new Date(a.expenseDate || 0).getTime());
+    const summary = perBranchPaged.reduce(
+      (acc, item) => {
+        acc.totalCount += Number(item.agg.totalCount || 0);
+        acc.netTotal += Number(item.agg.totalAmount || 0);
+        acc.drTotal += Number(item.agg.drTotal || 0);
+        acc.drCount += Number(item.agg.drCount || 0);
+        acc.crTotal += Number(item.agg.crTotal || 0);
+        acc.crCount += Number(item.agg.crCount || 0);
+        return acc;
+      },
+      { totalCount: 0, netTotal: 0, drTotal: 0, drCount: 0, crTotal: 0, crCount: 0 }
+    );
 
-    const totalAmount = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
+    let expenses = perBranchPaged.flatMap(item => item.expenses);
+    if (perBranchPaged.length > 1) {
+      expenses.sort((a: any, b: any) => {
+        let cmp = 0;
+        if (sCol === 'voucherNumber') cmp = String(a.voucherNumber || '').localeCompare(String(b.voucherNumber || ''), undefined, { numeric: true });
+        else if (sCol === 'billRef') cmp = String(a.billRef || '').localeCompare(String(b.billRef || ''), undefined, { numeric: true });
+        else if (sCol === 'category') cmp = String(a.category || '').localeCompare(String(b.category || ''));
+        else if (sCol === 'staff') cmp = String(a.staffName || '').localeCompare(String(b.staffName || ''));
+        else if (sCol === 'amount') cmp = (Number(a.amount) || 0) - (Number(b.amount) || 0);
+        else if (sCol === 'status') cmp = String(a.status || '').localeCompare(String(b.status || ''));
+        else if (sCol === 'description') cmp = String(a.description || '').localeCompare(String(b.description || ''));
+        else cmp = new Date(a.expenseDate || 0).getTime() - new Date(b.expenseDate || 0).getTime();
+        return dir === 1 ? cmp : -cmp;
+      });
+      expenses = expenses.slice(skip, skip + l);
+    }
 
-    res.json({ success: true, expenses, totalAmount });
+    res.json({
+      success: true,
+      expenses,
+      totalAmount: summary.netTotal,
+      summary,
+      pagination: {
+        page: p,
+        limit: l,
+        total: summary.totalCount,
+        pages: Math.max(1, Math.ceil(summary.totalCount / l))
+      }
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

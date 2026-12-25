@@ -602,10 +602,10 @@ export const Customers: React.FC = () => {
               type="button"
               onClick={handleExportExcel}
               disabled={isExporting}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               title="Export Customer Directory to Excel (Edit Permission Required)"
             >
-              <FileSpreadsheet className="w-4 h-4" />
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
               <span>{isExporting ? 'Exporting...' : 'Export Customers'}</span>
             </button>
           )}

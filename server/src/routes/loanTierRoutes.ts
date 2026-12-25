@@ -61,7 +61,7 @@ router.get('/', async (req: Request, res: Response) => {
       res.status(403).json({ success: false, message: 'Permission denied: loan-tiers or loans VIEW access required.' });
       return;
     }
-    const tiers = await LoanTier.find().sort({ isActive: -1, sortOrder: 1, principal: 1 });
+    const tiers = await LoanTier.find().sort({ isActive: -1, sortOrder: 1, principal: 1 }).lean();
     res.json({
       success: true,
       tiers,

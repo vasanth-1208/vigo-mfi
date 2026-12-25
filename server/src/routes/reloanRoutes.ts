@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { Customer } from '../models/Customer';
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
+import { Group } from '../models/Group';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope } from '../middleware/roles';
 import { getCachedActiveBranches, attachBranchRef, findTenantForId, mapAcrossBranches, resolveScopedBranchId } from '../utils/branchScope';
@@ -22,6 +23,8 @@ const reloanBaseCache = new Map<
     customers: any[];
     instStatsByLoan: Map<string, any>;
     loansByCust: Map<string, any[]>;
+    groupById: Map<string, any>;
+    badDebtInstLoanIds: Set<string>;
   }
 >();
 
@@ -99,29 +102,69 @@ router.get('/', async (req: Request, res: Response) => {
       let customers: any[];
       let instStatsByLoan: Map<string, any>;
       let loansByCust: Map<string, any[]>;
+      let groupById: Map<string, any>;
+      let badDebtInstLoanIds: Set<string>;
 
       if (cachedBase && cachedBase.dateKey === todayKey && cachedBase.expiresAt > nowMs) {
         customers = cachedBase.customers;
         instStatsByLoan = cachedBase.instStatsByLoan;
         loansByCust = cachedBase.loansByCust;
+        groupById = cachedBase.groupById;
+        badDebtInstLoanIds = cachedBase.badDebtInstLoanIds;
       } else {
         const bQuery: any = branch._id ? { branchId: branch._id } : {};
-        const [fetchedCustomers, allLoans] = await Promise.all([
+        const [fetchedCustomers, allLoans, allGroups, badDebtLoanIdsRaw] = await Promise.all([
           Customer.find(bQuery)
             .select('customerId name phone area branchId activeGroupId status noReloan noReloanReason noReloanByName noReloanAt')
-            .populate('activeGroupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
             .lean(),
           Loan.find(bQuery)
-            .select('customerId groupId loanNumber cycle productType principal interestAmount savingsAmount totalPayable tenureWeeks status outstandingTotal totalPaid disbursedDate lastPaymentDate collectionDay repaymentFrequency assignedStaffId assignedStaffName interestDiscount earlyClosed createdAt')
-            .populate('groupId', '_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
+            .select('customerId groupId loanNumber cycle productType principal interestAmount savingsAmount totalPayable tenureWeeks status outstandingTotal totalPaid disbursedDate closedDate lastPaymentDate collectionDay repaymentFrequency assignedStaffId assignedStaffName interestDiscount earlyClosed createdAt')
             .sort({ disbursedDate: -1, createdAt: -1 })
-            .lean()
+            .lean(),
+          Group.find(bQuery)
+            .select('_id name groupCode collectionDay staffId staffName cycle area headName leaderName totalMembers status')
+            .lean(),
+          Installment.find({ ...bQuery, status: 'BAD_DEBT' }).distinct('loanId')
         ]);
 
-        const loanIds = allLoans.map((l: any) => l._id);
-        const instStatsAgg = loanIds.length > 0
+        groupById = new Map<string, any>((allGroups as any[]).map((g: any) => [String(g._id), g]));
+        badDebtInstLoanIds = new Set<string>((badDebtLoanIdsRaw || []).map((id: any) => String(id)));
+
+        loansByCust = new Map<string, any[]>();
+        for (const l of allLoans as any[]) {
+          const cid = String(l.customerId?._id || l.customerId || '');
+          if (!cid) continue;
+          if (!loansByCust.has(cid)) loansByCust.set(cid, []);
+          loansByCust.get(cid)!.push(l);
+        }
+
+        // Only aggregate installments for open loans + latest closed loan lacking tenure/dates (skips historical prior cycles)
+        const unDisbursedSet = new Set(['DRAFT', 'SUBMITTED', 'APPROVED', 'PENDING_VERIFICATION', 'VERIFIED']);
+        const neededLoanIds: any[] = [];
+        for (const [, cLoans] of loansByCust) {
+          let hasOpen = false;
+          let firstClosed: any = null;
+          for (const l of cLoans) {
+            if (l.status === 'REJECTED' || unDisbursedSet.has(l.status)) continue;
+            const isClosed =
+              l.status === 'CLOSED' ||
+              l.status === 'SETTLED' ||
+              (l.status !== 'BAD_DEBT' && Number(l.outstandingTotal || 0) <= 0);
+            if (!isClosed) {
+              hasOpen = true;
+              neededLoanIds.push(l._id);
+            } else if (!firstClosed) {
+              firstClosed = l;
+            }
+          }
+          if (!hasOpen && firstClosed && (!firstClosed.tenureWeeks || (!firstClosed.lastPaymentDate && !firstClosed.closedDate))) {
+            neededLoanIds.push(firstClosed._id);
+          }
+        }
+
+        const instStatsAgg = neededLoanIds.length > 0
           ? await Installment.aggregate([
-              { $match: { loanId: { $in: loanIds } } },
+              { $match: { loanId: { $in: neededLoanIds } } },
               {
                 $group: {
                   _id: '$loanId',
@@ -174,13 +217,6 @@ router.get('/', async (req: Request, res: Response) => {
           instStatsAgg.map((row: any) => [String(row._id), row])
         );
 
-        loansByCust = new Map<string, any[]>();
-        for (const l of allLoans as any[]) {
-          const cid = String(l.customerId?._id || l.customerId || '');
-          if (!cid) continue;
-          if (!loansByCust.has(cid)) loansByCust.set(cid, []);
-          loansByCust.get(cid)!.push(l);
-        }
         customers = fetchedCustomers as any[];
         if (RELOAN_BASE_CACHE_TTL_MS > 0) {
           reloanBaseCache.set(bCacheKey, {
@@ -188,10 +224,18 @@ router.get('/', async (req: Request, res: Response) => {
             expiresAt: Date.now() + RELOAN_BASE_CACHE_TTL_MS,
             customers,
             instStatsByLoan,
-            loansByCust
+            loansByCust,
+            groupById,
+            badDebtInstLoanIds
           });
         }
       }
+
+      const resolveGrp = (ref: any) => {
+        if (!ref) return null;
+        if (typeof ref === 'object' && ref.name) return ref;
+        return groupById.get(String(ref._id || ref)) || null;
+      };
 
       const items: any[] = [];
       for (const cust of customers as any[]) {
@@ -209,7 +253,7 @@ router.get('/', async (req: Request, res: Response) => {
               totalWeeks: 0,
               paidWeeks: 0,
               loan: null,
-              group: cust.activeGroupId || null,
+              group: resolveGrp(cust.activeGroupId),
               trackStatus: 'CLEAN',
               overdueWeeksCount: 0,
               lastCollectedDate: null,
@@ -288,10 +332,14 @@ router.get('/', async (req: Request, res: Response) => {
           totalWeeks = st?.totalInsts || Number(refLoan.tenureWeeks || 0);
           paidWeeks = st ? Number(st.paidInsts || 0) : totalWeeks;
           balanceWeeks = 0;
-          lastCollectedDate = refLoan.lastPaymentDate || st?.lastPaidDate || refLoan.disbursedDate || null;
+          lastCollectedDate = refLoan.lastPaymentDate || st?.lastPaidDate || refLoan.closedDate || refLoan.disbursedDate || null;
           itemStage = 'CLOSED';
 
-          const hadBadHistory = custLoans.some((l: any) => l.status === 'BAD_DEBT' || Boolean(instStatsByLoan.get(String(l._id))?.hasBadDebtInst));
+          const hadBadHistory = custLoans.some((l: any) =>
+            l.status === 'BAD_DEBT' ||
+            badDebtInstLoanIds.has(String(l._id)) ||
+            Boolean(instStatsByLoan.get(String(l._id))?.hasBadDebtInst)
+          );
           if (hadBadHistory) {
             trackStatus = 'BAD_HISTORY';
           } else if (Boolean(refLoan.earlyClosed) || Number(refLoan.interestDiscount || 0) > 0) {
@@ -324,7 +372,7 @@ router.get('/', async (req: Request, res: Response) => {
         if (stageStr === 'CLOSED' && itemStage !== 'CLOSED') continue;
         if (stageStr === 'FINISHING' && itemStage !== 'FINISHING') continue;
 
-        const grpObj = refLoan.groupId || cust.activeGroupId || null;
+        const grpObj = resolveGrp(refLoan.groupId) || resolveGrp(cust.activeGroupId) || null;
         const effectiveDay = String(refLoan.collectionDay || grpObj?.collectionDay || '').toUpperCase();
         if (dayFilter !== 'ALL' && effectiveDay !== dayFilter) continue;
 

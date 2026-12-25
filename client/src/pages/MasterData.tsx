@@ -799,6 +799,7 @@ export const MasterData: React.FC = () => {
   // ================= TAB 3: INSTALLMENTS & SCHEDULE EDITOR STATE =================
   const [selectedLoanId, setSelectedLoanId] = useScopedState<string>('', selectedBranchId);
   const [instSearch, setInstSearch] = useState('');
+  const debouncedInstSearch = useDebounce(instSearch, 300);
   const [instRouteFilter, setInstRouteFilter] = useState('ALL');
   const [instGroupFilter, setInstGroupFilter] = useState('ALL');
   const [editingInstallment, setEditingInstallment] = useState<any | null>(null);
@@ -807,17 +808,28 @@ export const MasterData: React.FC = () => {
   const { data: allInstallmentGrpData } = useQuery({
     queryKey: ['masterGroupsAllForInstallments', selectedBranchId],
     queryFn: () => api.getMasterGroups({ branchId: selectedBranchId }),
-    enabled: activeTab === 'INSTALLMENTS'
+    enabled: activeTab === 'INSTALLMENTS',
+    staleTime: 5 * 60 * 1000
   });
   const allInstallmentGroups: any[] = allInstallmentGrpData?.groups || [];
 
-  // Query ALL loans across the database for full selector access (all loans)
+  // Search-driven bounded loan selector (up to 200 matching compact records instead of loading all loans)
   const { data: allLoansData, isLoading: isAllLoansLoading } = useQuery({
-    queryKey: ['masterAllLoans', selectedBranchId],
-    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, limit: 'all', compact: 'true' }),
-    enabled: activeTab === 'INSTALLMENTS'
+    queryKey: ['masterAllLoans', selectedBranchId, debouncedInstSearch, instRouteFilter, instGroupFilter],
+    queryFn: () => api.getMasterLoans({
+      branchId: selectedBranchId,
+      search: debouncedInstSearch.trim() || undefined,
+      routeDay: instRouteFilter !== 'ALL' ? instRouteFilter : undefined,
+      groupId: instGroupFilter !== 'ALL' ? instGroupFilter : undefined,
+      limit: 200,
+      compact: 'true'
+    }),
+    enabled: activeTab === 'INSTALLMENTS',
+    placeholderData: (prev) => prev,
+    staleTime: 2 * 60 * 1000
   });
   const allLoans: any[] = React.useMemo(() => allLoansData?.loans || [], [allLoansData?.loans]);
+  const allLoansTotalCount = Number(allLoansData?.pagination?.total ?? allLoans.length);
 
   const { data: instData, isLoading: isInstLoading } = useQuery({
     queryKey: ['masterLoanInstallments', selectedLoanId],
@@ -1002,9 +1014,9 @@ export const MasterData: React.FC = () => {
         case 'code_desc':
           return (b.groupCode || 0) - (a.groupCode || 0);
         case 'name_asc':
-          return (a.name || '').localeCompare(b.name || '');
+          return (a.name || '').localeCompare(b.name || '', undefined, { numeric: true });
         case 'name_desc':
-          return (b.name || '').localeCompare(a.name || '');
+          return (b.name || '').localeCompare(a.name || '', undefined, { numeric: true });
         case 'day_asc': {
           const order: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           return (order[a.collectionDay] || 99) - (order[b.collectionDay] || 99);
@@ -1917,7 +1929,7 @@ export const MasterData: React.FC = () => {
                 onChange={(e) => setInstRouteFilter(e.target.value)}
                 className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
               >
-                <option value="ALL">All Route Days ({allLoans.length} Loans)</option>
+                <option value="ALL">All Route Days ({allLoansTotalCount} Loans)</option>
                 <option value="MONDAY">MONDAY Route</option>
                 <option value="TUESDAY">TUESDAY Route</option>
                 <option value="WEDNESDAY">WEDNESDAY Route</option>

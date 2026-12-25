@@ -1238,18 +1238,6 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
 
     const perBranchGroupSummaries = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const { effectiveStaffId, staffNameRegexes, groupStaffOr } = await resolveSheetStaffFilter(req, queryStaffId);
-      const periodStats = await computeCollectedEntriesForPeriod({
-        branchId: branch._id,
-        periodStart: collDayStart,
-        periodEnd: collDayEnd,
-        effectiveStaffId,
-        staffNameRegexes,
-        offRouteWeekdayStr: weekdayStr
-      });
-      collectedOnCollectionDateTotal += periodStats.collectedTotal;
-      periodStats.membersSet.forEach((mKey) => collectedMembersOnDateSet.add(mKey));
-      collectedOnDateEntries.push(...periodStats.entries);
-
       const isMonthlyRoute = weekdayStr === 'MONTHLY';
       const query: any = {
         collectionDay: isMonthlyRoute ? 'MONTHLY' : { $in: [weekdayStr, 'MONTHLY'] }
@@ -1257,10 +1245,23 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
       if (branch._id) query.branchId = branch._id;
       if (groupStaffOr) query.$or = groupStaffOr;
 
-      const groups = await Group.find(query)
-        .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
-        .sort({ groupCode: 1 })
-        .lean();
+      const [periodStats, groups] = await Promise.all([
+        computeCollectedEntriesForPeriod({
+          branchId: branch._id,
+          periodStart: collDayStart,
+          periodEnd: collDayEnd,
+          effectiveStaffId,
+          staffNameRegexes,
+          offRouteWeekdayStr: weekdayStr
+        }),
+        Group.find(query)
+          .select('groupCode name branchId headName headPhone collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday area staffName staffId cycle status totalMembers')
+          .sort({ groupCode: 1 })
+          .lean()
+      ]);
+      collectedOnCollectionDateTotal += periodStats.collectedTotal;
+      periodStats.membersSet.forEach((mKey) => collectedMembersOnDateSet.add(mKey));
+      collectedOnDateEntries.push(...periodStats.entries);
       if (groups.length === 0) return [];
 
       const groupIds = groups.map(g => g._id);

@@ -249,14 +249,18 @@ router.get('/customers', async (req: Request, res: Response) => {
     const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'master-data', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
-      const total = await Customer.countDocuments(query);
-      const customers = await Customer.find(query)
+      const custCursor = Customer.find(query)
         .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode')
-        .sort(sortObj)
-        .skip(isConsolidated ? 0 : skip)
-        .limit(isConsolidated ? skip + l : l)
-        .lean();
+        .sort(sortObj);
+      if (sortObj.customerId !== undefined) custCursor.collation({ locale: 'en_US', numericOrdering: true });
+      const [total, customers] = await Promise.all([
+        Customer.countDocuments(query),
+        custCursor
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + l : l)
+          .lean()
+      ]);
 
       const custIds = customers.map(c => c._id);
       const allLoans = custIds.length > 0
@@ -285,11 +289,11 @@ router.get('/customers', async (req: Request, res: Response) => {
     let enhanced = perBranch.flatMap(r => r.customers);
     if (perBranch.length > 1) {
       enhanced.sort((a: any, b: any) => {
-        if (sortBy === 'id_desc') return String(b.customerId || '').localeCompare(String(a.customerId || ''));
-        if (sortBy === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''));
-        if (sortBy === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''));
+        if (sortBy === 'id_desc') return String(b.customerId || '').localeCompare(String(a.customerId || ''), undefined, { numeric: true });
+        if (sortBy === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true });
+        if (sortBy === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''), undefined, { numeric: true });
         if (sortBy === 'newest') return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-        return String(a.customerId || '').localeCompare(String(b.customerId || ''));
+        return String(a.customerId || '').localeCompare(String(b.customerId || ''), undefined, { numeric: true });
       });
       enhanced = enhanced.slice(skip, skip + l);
     }
@@ -650,21 +654,23 @@ router.get('/loans', async (req: Request, res: Response) => {
     const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'master-data', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
-      const total = await Loan.countDocuments(query);
       const loanCursor = Loan.find(query);
       if (isCompact) {
         loanCursor.select('loanNumber customerName groupName groupNo collectionDay status customerId groupId branchId assignedStaffId assignedStaffName disbursedDate principal totalPayable totalPaid outstandingTotal cycle');
       } else {
         loanCursor.select('-weekSplit');
       }
-      const loans = await loanCursor
-        .populate('customerId', 'customerId name phone area')
-        .populate('groupId', 'name groupCode collectionDay area')
-        .populate('branchId', 'name code')
-        .sort({ createdAt: -1 })
-        .skip(isConsolidated ? 0 : skip)
-        .limit(isConsolidated ? skip + l : l)
-        .lean();
+      const [total, loans] = await Promise.all([
+        Loan.countDocuments(query),
+        loanCursor
+          .populate('customerId', 'customerId name phone area')
+          .populate('groupId', 'name groupCode collectionDay area')
+          .populate('branchId', 'name code')
+          .sort({ createdAt: -1 })
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + l : l)
+          .lean()
+      ]);
       return { total, loans: loans.map((ln: any) => attachBranchRef(ln, branch)) };
     });
 
@@ -1009,13 +1015,15 @@ router.get('/payments', async (req: Request, res: Response) => {
       }
 
       const total = await Payment.countDocuments(query);
-      const payments = await Payment.find(query)
+      const payCursor = Payment.find(query)
         .populate('branchId', 'name code')
         .populate('customerId', 'name phone customerId')
         .populate('groupId', 'name groupCode collectionDay dayOfWeek')
         .populate('loanId', 'loanNumber principal totalPayable')
         .populate('collectorId', 'name')
-        .sort(sortObj)
+        .sort(sortObj);
+      if (sortObj.receiptNumber !== undefined) payCursor.collation({ locale: 'en_US', numericOrdering: true });
+      const payments = await payCursor
         .skip(isConsolidated ? 0 : skip)
         .limit(isConsolidated ? skip + l : l)
         .lean();
@@ -1030,8 +1038,8 @@ router.get('/payments', async (req: Request, res: Response) => {
         if (sortBy === 'date_asc') return new Date(a.paymentDate || 0).getTime() - new Date(b.paymentDate || 0).getTime();
         if (sortBy === 'amount_desc') return (b.amount || 0) - (a.amount || 0);
         if (sortBy === 'amount_asc') return (a.amount || 0) - (b.amount || 0);
-        if (sortBy === 'receipt_asc') return String(a.receiptNumber || '').localeCompare(String(b.receiptNumber || ''));
-        if (sortBy === 'receipt_desc') return String(b.receiptNumber || '').localeCompare(String(a.receiptNumber || ''));
+        if (sortBy === 'receipt_asc') return String(a.receiptNumber || '').localeCompare(String(b.receiptNumber || ''), undefined, { numeric: true });
+        if (sortBy === 'receipt_desc') return String(b.receiptNumber || '').localeCompare(String(a.receiptNumber || ''), undefined, { numeric: true });
         return new Date(b.paymentDate || 0).getTime() - new Date(a.paymentDate || 0).getTime();
       });
       payments = payments.slice(skip, skip + l);
@@ -1508,10 +1516,12 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const total = await CashTransaction.countDocuments(query);
-      const rawTransactions = await CashTransaction.find(query)
+      const txCursor = CashTransaction.find(query)
         .populate('branchId', 'name code')
         .populate('createdById', 'name username')
-        .sort(sortObj)
+        .sort(sortObj);
+      if (sortObj.vNo !== undefined) txCursor.collation({ locale: 'en_US', numericOrdering: true });
+      const rawTransactions = await txCursor
         .skip(isConsolidated ? 0 : skip)
         .limit(isConsolidated ? skip + l : l)
         .lean();
@@ -1539,8 +1549,8 @@ router.get('/cash-transactions', async (req: Request, res: Response) => {
         if (sortBy === 'date_asc') return new Date(a.transactionDate || 0).getTime() - new Date(b.transactionDate || 0).getTime();
         if (sortBy === 'amount_desc') return (b.amount || 0) - (a.amount || 0);
         if (sortBy === 'amount_asc') return (a.amount || 0) - (b.amount || 0);
-        if (sortBy === 'vno_asc') return String(a.vNo || '').localeCompare(String(b.vNo || ''));
-        if (sortBy === 'vno_desc') return String(b.vNo || '').localeCompare(String(a.vNo || ''));
+        if (sortBy === 'vno_asc') return String(a.vNo || '').localeCompare(String(b.vNo || ''), undefined, { numeric: true });
+        if (sortBy === 'vno_desc') return String(b.vNo || '').localeCompare(String(a.vNo || ''), undefined, { numeric: true });
         return new Date(b.transactionDate || 0).getTime() - new Date(a.transactionDate || 0).getTime();
       });
       transactions = transactions.slice(skip, skip + l);

@@ -412,6 +412,31 @@ html.dark table tbody td {
   border-bottom: none !important;
 }
 
+/* Preserve crisp dark text if any amber/gold CTA uses text-stone-950 in Dark Mode */
+html.dark [class*="from-amber-"].text-stone-950,
+html.dark [class*="from-amber-"].text-stone-950 :is(span, svg) {
+  color: #0c0a09 !important;
+}
+
+/* Boost muted light-mode text readability (WCAG AA contrast) without darkening decorative icons */
+html:not(.dark) :is(p, span, td, th, label, div).text-stone-400:not(.login-input-icon),
+html:not(.dark) :is(p, span, td, th, label, div).text-slate-400:not(.login-input-icon) {
+  color: #5a7062 !important;
+}
+
+/* Subtle zebra striping & hover contrast for multi-column financial tables */
+table:not(.collection-card-sheet table) tbody tr:nth-child(even) {
+  background-color: rgba(31, 99, 55, 0.032);
+}
+
+html.dark table:not(.collection-card-sheet table) tbody tr:nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.025) !important;
+}
+
+html:not(.dark) table:not(.collection-card-sheet table) tbody tr:hover {
+  background-color: rgba(31, 99, 55, 0.08);
+}
+
 /* Eliminate horizontal divider lines between table body rows across light & dark mode */
 table tbody tr,
 table tbody td,

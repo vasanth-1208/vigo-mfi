@@ -120,12 +120,12 @@ export const Dashboard: React.FC = () => {
   const pendingIncomingTransfers: any[] = metrics?.pendingIncomingTransfers || [];
 
   return (
-    <div ref={dashboardRef} className="space-y-6">
+    <div ref={dashboardRef} className="space-y-4 xl:space-y-5">
       {/* Dashboard Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
         <div>
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
+            <h2 className="text-xl sm:text-2xl font-black text-stone-900 dark:text-white tracking-tight">Executive Financial Dashboard</h2>
             {isFetching && !isInitialLoading && (
               <span data-html2canvas-ignore="true" className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 backdrop-blur-xs border border-amber-500/30 text-[10px] font-bold text-amber-800 dark:text-amber-300 animate-in fade-in">
                 <RefreshCw className="w-2.5 h-2.5 text-[#1f6337] dark:text-[#ecc26a] animate-spin" />
@@ -240,11 +240,11 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 1: Core Capital & Outstanding Metrics */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-600 dark:text-stone-300 mb-2 flex items-center gap-1.5">
           <HandCoins className="w-3.5 h-3.5 text-[#1f6337] dark:text-[#ecc26a]" />
           <span>Core Portfolio & Total Outstanding</span>
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
           {isInitialLoading ? (
             <GlassStatCardSkeleton count={5} />
           ) : (
@@ -293,11 +293,11 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 2: Collections, Balance & Branch Vault Cash */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-600 dark:text-stone-300 mb-2 flex items-center gap-1.5">
           <PiggyBank className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
           <span>Collections, Balance & Branch Vault Cash</span>
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {isInitialLoading ? (
             <GlassStatCardSkeleton count={4} />
           ) : (
@@ -337,11 +337,11 @@ export const Dashboard: React.FC = () => {
 
       {/* Row 3: Daily Operations & Overdue Monitoring */}
       <div>
-        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-500 dark:text-stone-400 mb-2.5 flex items-center gap-1.5">
+        <p className="text-[11px] font-extrabold uppercase tracking-wider text-stone-600 dark:text-stone-300 mb-2 flex items-center gap-1.5">
           <Coins className="w-3.5 h-3.5 text-[#1f6337] dark:text-sky-400" />
           <span>Daily Operations & Overdue Monitoring</span>
         </p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {isInitialLoading ? (
             <GlassStatCardSkeleton count={4} />
           ) : (

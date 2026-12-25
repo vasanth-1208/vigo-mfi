@@ -28,7 +28,7 @@ router.param('id', (_req: Request, res: Response, next, idVal) => {
 
 router.get('/', async (req: Request, res: Response) => {
   try {
-    const branches = await Branch.find().sort({ createdAt: 1 });
+    const branches = await Branch.find().sort({ createdAt: 1 }).lean();
     res.json({ success: true, branches });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -37,7 +37,7 @@ router.get('/', async (req: Request, res: Response) => {
 
 router.get('/:id', async (req: Request, res: Response) => {
   try {
-    const branch = await Branch.findById(req.params.id);
+    const branch = await Branch.findById(req.params.id).lean();
     if (!branch) {
       res.status(404).json({ success: false, message: 'Branch not found' });
       return;

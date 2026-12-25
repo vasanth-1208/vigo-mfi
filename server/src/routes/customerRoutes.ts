@@ -28,7 +28,7 @@ import {
   validateVoterId
 } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
-import { invalidateDashboardCache } from './dashboardRoutes';
+import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
 import { executeCustomerMerge } from '../services/customerMergeService';
@@ -45,6 +45,90 @@ import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const customerOverdueSyncMap = new Map<string, number>();
 const CUSTOMER_OD_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
+const CUSTOMER_BUCKETS_CACHE_TTL_MS = 5 * 60 * 1000;
+const customerLoanBucketsCache = new Map<string, {
+  expiresAt: number;
+  activeLoansCount: number;
+  closedLoansCount: number;
+  liveOdCustIds: any[];
+  closedOdCustIds: any[];
+  badDebtCustIds: any[];
+  activeOnlyCustIds: any[];
+  allClosedLoanCustIds: any[];
+}>();
+
+onDashboardCacheInvalidate(() => {
+  customerLoanBucketsCache.clear();
+});
+
+async function getBranchCustomerLoanBuckets(branchKey: string, loanScopeQuery: any, forceRefresh: boolean) {
+  const useCache = process.env.NODE_ENV !== 'test';
+  if (useCache && !forceRefresh) {
+    const hit = customerLoanBucketsCache.get(branchKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit;
+    }
+  }
+  const matchFilter: any = {
+    status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT', 'CLOSED', 'SETTLED'] }
+  };
+  if (loanScopeQuery?.branchId) {
+    matchFilter.branchId = mongoose.Types.ObjectId.isValid(String(loanScopeQuery.branchId))
+      ? new mongoose.Types.ObjectId(String(loanScopeQuery.branchId))
+      : loanScopeQuery.branchId;
+  }
+
+  const rows = await Loan.aggregate([
+    { $match: matchFilter },
+    {
+      $group: {
+        _id: '$status',
+        count: { $sum: 1 },
+        customerIds: { $addToSet: '$customerId' }
+      }
+    }
+  ]);
+
+  let activeLoansCount = 0;
+  let closedLoansCount = 0;
+  const liveOdCustIds: any[] = [];
+  const closedOdCustIds: any[] = [];
+  const badDebtCustIds: any[] = [];
+  const activeOnlyCustIds: any[] = [];
+  const allClosedLoanCustIds: any[] = [];
+
+  for (const r of rows as any[]) {
+    const st = String(r._id || '');
+    const cnt = Number(r.count || 0);
+    const ids = Array.isArray(r.customerIds) ? r.customerIds.filter(Boolean) : [];
+    if (['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(st)) {
+      activeLoansCount += cnt;
+    } else if (st === 'CLOSED' || st === 'SETTLED') {
+      closedLoansCount += cnt;
+    }
+    if (st === 'LIVE_OD' || st === 'OVERDUE') liveOdCustIds.push(...ids);
+    else if (st === 'CLOSED_OD') closedOdCustIds.push(...ids);
+    else if (st === 'BAD_DEBT') badDebtCustIds.push(...ids);
+    else if (st === 'ACTIVE') activeOnlyCustIds.push(...ids);
+    else if (st === 'CLOSED' || st === 'SETTLED') allClosedLoanCustIds.push(...ids);
+  }
+
+  const entry = {
+    expiresAt: Date.now() + CUSTOMER_BUCKETS_CACHE_TTL_MS,
+    activeLoansCount,
+    closedLoansCount,
+    liveOdCustIds,
+    closedOdCustIds,
+    badDebtCustIds,
+    activeOnlyCustIds,
+    allClosedLoanCustIds
+  };
+  if (useCache) {
+    if (customerLoanBucketsCache.size >= 50) customerLoanBucketsCache.clear();
+    customerLoanBucketsCache.set(branchKey, entry);
+  }
+  return entry;
+}
 
 const router = Router();
 
@@ -138,16 +222,17 @@ async function fetchBucketedCustomers(
   skip: number,
   limit: number
 ): Promise<any[]> {
+  const useNumericCollation = sortObj?.customerId !== undefined;
   if (skip === 0) {
     const results: any[] = [];
     let remaining = limit;
     for (let i = 0; i < bucketQueries.length && remaining > 0; i++) {
-      const docs = await Customer.find(bucketQueries[i])
+      const q = Customer.find(bucketQueries[i])
         .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-        .sort(sortObj)
-        .limit(remaining)
-        .lean();
+        .sort(sortObj);
+      if (useNumericCollation) q.collation({ locale: 'en_US', numericOrdering: true });
+      const docs = await q.limit(remaining).lean();
       results.push(...docs);
       remaining -= docs.length;
     }
@@ -165,13 +250,12 @@ async function fetchBucketedCustomers(
       offset -= bucketCount;
       continue;
     }
-    const docs = await Customer.find(bucketQueries[i])
+    const q = Customer.find(bucketQueries[i])
       .populate('branchId', 'name code')
       .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-      .sort(sortObj)
-      .skip(offset)
-      .limit(remaining)
-      .lean();
+      .sort(sortObj);
+    if (useNumericCollation) q.collation({ locale: 'en_US', numericOrdering: true });
+    const docs = await q.skip(offset).limit(remaining).lean();
     results.push(...docs);
     remaining -= docs.length;
     offset = 0;
@@ -272,12 +356,14 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
     if (isCompact) {
       const compactQuery: any = { ...baseQuery };
       if (branch._id) compactQuery.branchId = branch._id;
+      const compactCursor = Customer.find(compactQuery)
+        .select('_id name customerId phone area address location activeGroupId branchId status spouseName guardianRelation nomineeName nomineePhone nomineeRelationship aadharNumber smartCardNumber voterIdNumber panNumber')
+        .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
+        .sort(sortObj);
+      if (sortObj.customerId !== undefined) compactCursor.collation({ locale: 'en_US', numericOrdering: true });
       const [cTotal, cDocs] = await Promise.all([
         Customer.countDocuments(compactQuery),
-        Customer.find(compactQuery)
-          .select('_id name customerId phone area address location activeGroupId branchId status spouseName guardianRelation nomineeName nomineePhone nomineeRelationship aadharNumber smartCardNumber voterIdNumber panNumber')
-          .populate('activeGroupId', 'name collectionDay groupCode staffId staffName')
-          .sort(sortObj)
+        compactCursor
           .skip(isConsolidated ? 0 : skip)
           .limit(isConsolidated ? skip + l : l)
           .lean()
@@ -377,10 +463,19 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
     }
 
     const needStatusBuckets = useDefaultActiveFirst || useExplicitStatusSort;
+    const forceRefresh = req.headers['x-force-refresh'] === '1';
     const [
       total,
       activeCount,
       closedCount,
+      loanBuckets
+    ] = await Promise.all([
+      Customer.countDocuments(query),
+      Customer.countDocuments({ ...query, status: 'ACTIVE' }),
+      Customer.countDocuments({ ...query, status: { $in: ['CLOSED', 'SETTLED', 'INACTIVE'] } }),
+      getBranchCustomerLoanBuckets(syncKey, loanScopeQuery, forceRefresh)
+    ]);
+    const {
       activeLoansCount,
       closedLoansCount,
       liveOdCustIds,
@@ -388,18 +483,7 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
       badDebtCustIds,
       activeOnlyCustIds,
       allClosedLoanCustIds
-    ] = await Promise.all([
-      Customer.countDocuments(query),
-      Customer.countDocuments({ ...query, status: 'ACTIVE' }),
-      Customer.countDocuments({ ...query, status: { $in: ['CLOSED', 'SETTLED', 'INACTIVE'] } }),
-      Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'] } }),
-      Loan.countDocuments({ ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
-      Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['LIVE_OD', 'OVERDUE'] } }),
-      Loan.distinct('customerId', { ...loanScopeQuery, status: 'CLOSED_OD' }),
-      Loan.distinct('customerId', { ...loanScopeQuery, status: 'BAD_DEBT' }),
-      Loan.distinct('customerId', { ...loanScopeQuery, status: 'ACTIVE' }),
-      Loan.distinct('customerId', { ...loanScopeQuery, status: { $in: ['CLOSED', 'SETTLED'] } })
-    ]);
+    } = loanBuckets;
 
     const branchSkip = isConsolidated ? 0 : skip;
     const branchLimit = isConsolidated ? skip + l : l;
@@ -467,10 +551,12 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
         );
       }
     } else {
-      customers = await Customer.find(query)
+      const custCursor = Customer.find(query)
         .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-        .sort(sortObj)
+        .sort(sortObj);
+      if (sortObj.customerId !== undefined) custCursor.collation({ locale: 'en_US', numericOrdering: true });
+      customers = await custCursor
         .skip(branchSkip)
         .limit(branchLimit)
         .lean();
@@ -557,14 +643,14 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
       if (useDefaultActiveFirst || useExplicitStatusSort) {
         const rankDiff = (a._bucketRank ?? 9) - (b._bucketRank ?? 9);
         if (rankDiff !== 0) return rankDiff;
-        return String(a.customerId || '').localeCompare(String(b.customerId || ''));
+        return String(a.customerId || '').localeCompare(String(b.customerId || ''), undefined, { numeric: true });
       }
-      if (sortStr === 'id_desc') return String(b.customerId || '').localeCompare(String(a.customerId || ''));
-      if (sortStr === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''));
-      if (sortStr === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''));
+      if (sortStr === 'id_desc') return String(b.customerId || '').localeCompare(String(a.customerId || ''), undefined, { numeric: true });
+      if (sortStr === 'name_asc') return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true });
+      if (sortStr === 'name_desc') return String(b.name || '').localeCompare(String(a.name || ''), undefined, { numeric: true });
       if (sortStr === 'newest') return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
       if (sortStr === 'oldest') return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-      return String(a.customerId || '').localeCompare(String(b.customerId || ''));
+      return String(a.customerId || '').localeCompare(String(b.customerId || ''), undefined, { numeric: true });
     });
     if (!forceAllLimit) {
       mergedCustomers = mergedCustomers.slice(skip, skip + l);

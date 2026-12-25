@@ -82,32 +82,34 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     }
   }
 
-  // 1. Loans explicitly marked OVERDUE / LIVE_OD / CLOSED_OD or BAD_DEBT
-  const explicitLoans = await Loan.find({ 
-    status: { $in: [...OVERDUE_STATUSES, 'BAD_DEBT'] }, 
-    ...baseBranchFilter 
-  }).select('_id').lean();
-  const targetLoanIdSet = new Set<string>(explicitLoans.map(l => l._id.toString()));
+  // Fetch explicit overdue loans, overdue installments, and active follow-ups in parallel
+  const [explicitLoans, overdueInstsAll, activeFollowUps] = await Promise.all([
+    Loan.find({
+      status: { $in: [...OVERDUE_STATUSES, 'BAD_DEBT'] },
+      ...baseBranchFilter
+    }).select('_id').lean(),
+    Installment.find({
+      ...baseBranchFilter,
+      balanceAmount: { $gt: 0 },
+      $or: [
+        { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
+        { dueDate: { $lt: todayStart } }
+      ]
+    }).select('loanId').lean(),
+    FollowUp.find({
+      ...baseBranchFilter,
+      status: { $in: ['PENDING', 'OVERDUE', 'PARTIAL', 'BAD_DEBT'] },
+      actualPending: { $gt: 0 }
+    }).select('loanId customerId').lean()
+  ]);
 
-  // 2. Loans having installments that are overdue or past due with positive balance, or BAD_DEBT
-  const overdueInstsAll = await Installment.find({
-    ...baseBranchFilter,
-    balanceAmount: { $gt: 0 },
-    $or: [
-      { status: { $in: ['OVERDUE', 'BAD_DEBT'] } },
-      { dueDate: { $lt: todayStart } }
-    ]
-  }).select('loanId').lean();
+  const targetLoanIdSet = new Set<string>();
+  explicitLoans.forEach(l => {
+    if (l._id) targetLoanIdSet.add(l._id.toString());
+  });
   overdueInstsAll.forEach(i => {
     if (i.loanId) targetLoanIdSet.add(i.loanId.toString());
   });
-
-  // 3. FollowUps marked PENDING, OVERDUE, or BAD_DEBT with positive pending balance
-  const activeFollowUps = await FollowUp.find({
-    ...baseBranchFilter,
-    status: { $in: ['PENDING', 'OVERDUE', 'PARTIAL', 'BAD_DEBT'] },
-    actualPending: { $gt: 0 }
-  }).select('loanId customerId').lean();
   activeFollowUps.forEach(f => {
     if (f.loanId) targetLoanIdSet.add(f.loanId.toString());
   });

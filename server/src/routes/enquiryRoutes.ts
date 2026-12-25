@@ -68,15 +68,17 @@ router.get('/', async (req: Request, res: Response) => {
     const perBranch = await mapAcrossUserBranches(req, branchId, 'enquiries', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
-      const total = await Enquiry.countDocuments(query);
-      const list = await Enquiry.find(query)
-        .populate('branchId', 'name code')
-        .populate('staffId', 'name username phone')
-        .populate('reviewedById', 'name username')
-        .sort({ createdAt: -1 })
-        .skip(isConsolidated ? 0 : skip)
-        .limit(isConsolidated ? skip + l : l)
-        .lean();
+      const [total, list] = await Promise.all([
+        Enquiry.countDocuments(query),
+        Enquiry.find(query)
+          .populate('branchId', 'name code')
+          .populate('staffId', 'name username phone')
+          .populate('reviewedById', 'name username')
+          .sort({ createdAt: -1 })
+          .skip(isConsolidated ? 0 : skip)
+          .limit(isConsolidated ? skip + l : l)
+          .lean()
+      ]);
       return { total, enquiries: list.map((e: any) => attachBranchRef(e, branch)) };
     });
 

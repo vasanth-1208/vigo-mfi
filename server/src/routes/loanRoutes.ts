@@ -13,7 +13,13 @@ import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate,
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
-import { invalidateDashboardCache } from './dashboardRoutes';
+import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
+
+const LOAN_HEADER_COUNTS_CACHE_TTL_MS = 5 * 60 * 1000;
+const loanHeaderCountsCache = new Map<string, { counts: [number, number]; expiresAt: number }>();
+onDashboardCacheInvalidate(() => {
+  loanHeaderCountsCache.clear();
+});
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
@@ -179,9 +185,17 @@ const compareMergedLoans = (a: any, b: any, sortBy?: string, closedFirst = false
     case 'newest':
       return new Date(b.loanDate || b.createdAt || 0).getTime() - new Date(a.loanDate || a.createdAt || 0).getTime();
     case 'loanNumber_asc':
-      return String(a.loanNumber || '').localeCompare(String(b.loanNumber || ''));
+      return formatShortLoanNumber(String(a.loanNumber || '')).localeCompare(
+        formatShortLoanNumber(String(b.loanNumber || '')),
+        undefined,
+        { numeric: true }
+      );
     case 'loanNumber_desc':
-      return String(b.loanNumber || '').localeCompare(String(a.loanNumber || ''));
+      return formatShortLoanNumber(String(b.loanNumber || '')).localeCompare(
+        formatShortLoanNumber(String(a.loanNumber || '')),
+        undefined,
+        { numeric: true }
+      );
     case 'name_asc':
       return String(a.customerId?.name || a.customerName || '').localeCompare(String(b.customerId?.name || b.customerName || ''));
     case 'name_desc':
@@ -250,12 +264,16 @@ const runLoanQuery = (
 ): Promise<any[]> => {
   const cursor: any = Loan.find(q);
   if (compact) cursor.select('-weekSplit');
-  return cursor
+  cursor
     .populate('customerId', 'name phone customerId area address location smartCardNumber aadharNumber voterIdNumber panNumber guardianRelation spouseName nomineeName nomineeRelationship')
     .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
     .populate('branchId', 'name code')
     .populate('assignedStaffId', 'name username phone')
-    .sort(sortObj)
+    .sort(sortObj);
+  if (sortObj.loanNumber !== undefined) {
+    cursor.collation({ locale: 'en_US', numericOrdering: true });
+  }
+  return cursor
     .skip(skipVal)
     .limit(limitVal)
     .lean();
@@ -482,17 +500,32 @@ router.get('/', requirePagePermission('loans', 'VIEW'), async (req: Request, res
             runLoanQuery(query, sortObj, branchSkip, branchLimit, isCompact)
           ]).then(([cnt, docs]) => ({ total: cnt, loans: docs }));
 
-      const countsPromise = wantCounts
-        ? Promise.all([
-            Loan.countDocuments({ ...baseQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
-            Loan.countDocuments({
-              ...(branch._id ? { branchId: branch._id } : {}),
-              status: { $in: ['CLOSED', 'SETTLED'] },
-              savingsReturned: false,
-              savingsAmount: { $gt: 0 }
-            })
-          ])
-        : Promise.resolve([0, 0] as [number, number]);
+      const countsCacheKey = `${String(branch._id || branch.code || 'PL')}:${String(effectiveStaffId || '')}:${String(collectionDay || '')}:${String(date || '')}:${String(search || '').trim()}:${String(groupId || '')}:${String(customerId || '')}:${String(cycle || '')}`;
+      const forceRefreshLoans = req.headers['x-force-refresh'] === '1';
+      const useLoanCountsCache = process.env.NODE_ENV !== 'test';
+      const cachedCounts = useLoanCountsCache && wantCounts && !forceRefreshLoans ? loanHeaderCountsCache.get(countsCacheKey) : undefined;
+      const countsPromise: Promise<[number, number]> = !wantCounts
+        ? Promise.resolve([0, 0])
+        : (cachedCounts && cachedCounts.expiresAt > Date.now()
+            ? Promise.resolve(cachedCounts.counts)
+            : Promise.all([
+                Loan.countDocuments({ ...baseQuery, status: { $in: ['CLOSED', 'SETTLED'] } }),
+                Loan.countDocuments({
+                  ...(branch._id ? { branchId: branch._id } : {}),
+                  status: { $in: ['CLOSED', 'SETTLED'] },
+                  savingsReturned: false,
+                  savingsAmount: { $gt: 0 }
+                })
+              ]).then((resCounts) => {
+                if (useLoanCountsCache) {
+                  if (loanHeaderCountsCache.size >= 100) loanHeaderCountsCache.clear();
+                  loanHeaderCountsCache.set(countsCacheKey, {
+                    counts: resCounts,
+                    expiresAt: Date.now() + LOAN_HEADER_COUNTS_CACHE_TTL_MS
+                  });
+                }
+                return resCounts;
+              }));
 
       const [{ total, loans }, [closedCount, savingsPendingCount]] = await Promise.all([listPromise, countsPromise]);
 

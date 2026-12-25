@@ -1317,7 +1317,7 @@ export const CollectionCard: React.FC = () => {
                 <button
                   type="submit"
                   disabled={saveBranchCardMutation.isPending}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>{saveBranchCardMutation.isPending ? 'Saving...' : 'Save Card Settings to DB'}</span>

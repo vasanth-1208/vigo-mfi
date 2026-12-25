@@ -85,7 +85,9 @@ export const Transfers: React.FC = () => {
 
   const { data, isLoading } = useQuery({
     queryKey: ['transfers', selectedBranchId],
-    queryFn: () => api.getTransfers({ branchId: selectedBranchId })
+    queryFn: () => api.getTransfers({ branchId: selectedBranchId }),
+    placeholderData: (prev) => prev,
+    staleTime: 5 * 60 * 1000
   });
 
   const invalidateTransferCaches = () => {

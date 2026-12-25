@@ -601,14 +601,14 @@ export const Loans: React.FC = () => {
           const dayA = dayOrder[(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
           const dayB = dayOrder[(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
           if (dayA !== dayB) return dayA - dayB;
-          return (a.groupId?.name || a.groupName || '').localeCompare(b.groupId?.name || b.groupName || '');
+          return (a.groupId?.name || a.groupName || '').localeCompare(b.groupId?.name || b.groupName || '', undefined, { numeric: true });
         }
         case 'route_desc': {
           const dayOrder: Record<string, number> = { MONDAY: 1, TUESDAY: 2, WEDNESDAY: 3, THURSDAY: 4, FRIDAY: 5, SATURDAY: 6, SUNDAY: 7, MONTHLY: 8 };
           const dayA = dayOrder[(a.groupId?.collectionDay || a.collectionDay || '').toUpperCase()] || 99;
           const dayB = dayOrder[(b.groupId?.collectionDay || b.collectionDay || '').toUpperCase()] || 99;
           if (dayA !== dayB) return dayB - dayA;
-          return (b.groupId?.name || b.groupName || '').localeCompare(a.groupId?.name || a.groupName || '');
+          return (b.groupId?.name || b.groupName || '').localeCompare(a.groupId?.name || a.groupName || '', undefined, { numeric: true });
         }
         case 'staff_asc': {
           const staffA = a.assignedStaffId?.name || a.assignedStaffName || a.collectorName || a.groupId?.staffName || '';
@@ -846,7 +846,7 @@ export const Loans: React.FC = () => {
         const numA = parseInt(String(a.groupCode).replace(/\D/g, '')) || 0;
         const numB = parseInt(String(b.groupCode).replace(/\D/g, '')) || 0;
         if (numA !== numB) comp = numA - numB;
-        else comp = String(a.groupName).localeCompare(String(b.groupName));
+        else comp = String(a.groupName).localeCompare(String(b.groupName), undefined, { numeric: true });
       } else if (grpSortKey === 'collectionDay') {
         comp = String(a.collectionDay).localeCompare(String(b.collectionDay));
       } else if (grpSortKey === 'area') {
@@ -2748,7 +2748,7 @@ export const Loans: React.FC = () => {
                                   </thead>
                                   <tbody>
                                     {sortRowsByKey(grp.loans, subGroupSort, {
-                                      loanNumber: (ml: any) => ml.loanNumber || '',
+                                      loanNumber: (ml: any) => formatShortLoanNumber(ml.loanNumber || ''),
                                       customerName: (ml: any) => ml.customerId?.name || ml.customerName || '',
                                       phone: (ml: any) => ml.customerId?.phone || ml.customerPhone || '',
                                       principal: (ml: any) => Number(ml.principal || 0),

@@ -1903,7 +1903,7 @@ export const Cashbook: React.FC = () => {
                     type="button"
                     onClick={handleSaveDenominations}
                     disabled={saveDenomMutation.isPending}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#1f6337] text-white font-bold rounded-xl text-xs hover:bg-[#1c3b29] transition cursor-pointer shadow-xs disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl text-xs transition cursor-pointer shadow-md shadow-emerald-950/20 disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
                     <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Tally'}</span>
@@ -3230,7 +3230,7 @@ export const Cashbook: React.FC = () => {
                   type="button"
                   onClick={handleConfirmSaveDenominations}
                   disabled={saveDenomMutation.isPending}
-                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-black shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{saveDenomMutation.isPending ? 'Saving...' : 'Save Denomination Anyway'}</span>

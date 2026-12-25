@@ -136,6 +136,7 @@ export const ReloanEligible: React.FC = () => {
         staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
         search: debouncedSearch.trim() || undefined
       }),
+    placeholderData: (previousData) => previousData,
     staleTime: 5 * 60 * 1000
   });
 
@@ -228,7 +229,7 @@ export const ReloanEligible: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => {
       if (a.minBalanceWeeks !== b.minBalanceWeeks) return a.minBalanceWeeks - b.minBalanceWeeks;
       if (b.readyClosedCount !== a.readyClosedCount) return b.readyClosedCount - a.readyClosedCount;
-      return a.groupName.localeCompare(b.groupName);
+      return a.groupName.localeCompare(b.groupName, undefined, { numeric: true });
     });
   }, [records]);
 
@@ -263,7 +264,7 @@ export const ReloanEligible: React.FC = () => {
       customerName: (r: any) => r.customer?.name || '',
       phone: (r: any) => r.customer?.phone || '',
       groupName: (r: any) => r.group?.name || '',
-      loanNumber: (r: any) => r.loan?.loanNumber || '',
+      loanNumber: (r: any) => formatShortLoanNumber(r.loan?.loanNumber || ''),
       balanceWeeks: (r: any) => Number(r.balanceWeeks ?? 0),
       trackStatus: (r: any) => r.trackStatus || '',
       staffName: (r: any) => r.assignedStaffName || '',
@@ -903,7 +904,7 @@ export const ReloanEligible: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => navigate(`/loans?customerId=${cust._id}`)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1f6337] hover:bg-emerald-800 text-white text-[11px] font-bold transition cursor-pointer shadow-xs"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white text-[11px] font-bold transition cursor-pointer shadow-sm shadow-emerald-950/20"
                                     title="Open New Loan application for this customer"
                                   >
                                     <HandCoins className="w-3 h-3" />

@@ -159,22 +159,29 @@ export const LoanEnquiries: React.FC = () => {
     managerRemarks: ''
   });
 
-  // Fetch enquiries
+  // Fetch enquiries with server-side pagination
+  const isAllPageSize = pageSize === 'ALL';
   const { data, isLoading } = useQuery({
-    queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm],
-    queryFn: () => api.getEnquiries({ branchId: selectedBranchId, status: statusFilter, search: debouncedSearchTerm, limit: 10000 })
+    queryKey: ['enquiries', selectedBranchId, statusFilter, debouncedSearchTerm, isAllPageSize ? 1 : currentPage, isAllPageSize ? 'ALL' : pageSize],
+    queryFn: () => api.getEnquiries({
+      branchId: selectedBranchId,
+      status: statusFilter,
+      search: debouncedSearchTerm,
+      page: isAllPageSize ? 1 : currentPage,
+      limit: isAllPageSize ? 10000 : pageSize
+    }),
+    placeholderData: (prev) => prev,
+    staleTime: 5 * 60 * 1000
   });
 
   const enquiries: Enquiry[] = useMemo(() => data?.enquiries || [], [data?.enquiries]);
-  const totalCount = enquiries.length;
-  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / pageSize));
-  const startIndex = pageSize === 'ALL' ? 0 : (currentPage - 1) * pageSize;
-  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + pageSize, totalCount);
+  const totalCount = Number(data?.pagination?.total ?? enquiries.length);
+  const effectiveSize = typeof pageSize === 'number' ? pageSize : 50;
+  const totalPages = isAllPageSize ? 1 : Math.max(1, Number(data?.pagination?.pages ?? Math.ceil(totalCount / effectiveSize)));
+  const startIndex = isAllPageSize ? 0 : (currentPage - 1) * effectiveSize;
+  const endIndex = isAllPageSize ? totalCount : Math.min(startIndex + enquiries.length, totalCount);
 
-  const pagedEnquiries = useMemo(() => {
-    if (pageSize === 'ALL') return enquiries;
-    return enquiries.slice(startIndex, endIndex);
-  }, [enquiries, startIndex, endIndex, pageSize]);
+  const pagedEnquiries = enquiries;
 
   // Create mutation
   const createMutation = useMutation({

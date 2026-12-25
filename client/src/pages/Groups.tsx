@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 import { getRestoredNavFilters, saveEntityNavContext, toGroupNavItems, LoanNavContext } from '../utils/loanNavQueue';
-import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, ChevronDown, ChevronUp } from 'lucide-react';
+import { FolderTree, Plus, Search, Calendar, MapPin, UserCheck, ArrowUpRight, Phone, Edit3, X, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
+import { useDebounce } from '../hooks/useDebounce';
+import { useScopedState } from '../hooks/useScopedState';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
@@ -25,8 +27,12 @@ export const Groups: React.FC = () => {
   const initialNavFilters = getRestoredNavFilters('group', location.state);
   const [selectedDay, setSelectedDay] = useState<string>(() => String(initialNavFilters?.selectedDay ?? 'ALL'));
   const [search, setSearch] = useState<string>(() => String(initialNavFilters?.search ?? ''));
+  const debouncedSearch = useDebounce(search, 300);
   const [staffFilter, setStaffFilter] = useState<string>(() => String(initialNavFilters?.staffFilter ?? 'ALL'));
   const [statusFilter, setStatusFilter] = useState<'LIVE' | 'OVERDUE' | 'CLOSED' | 'ALL'>(() => initialNavFilters?.statusFilter ?? 'LIVE');
+  const [pageSize, setPageSize] = useState<number | 'ALL'>(() => initialNavFilters?.pageSize ?? 50);
+  const groupPageScope = `${selectedBranchId}|${selectedDay}|${debouncedSearch}|${staffFilter}|${statusFilter}|${String(pageSize)}`;
+  const [currentPage, setCurrentPage] = useScopedState<number>(Number(initialNavFilters?.currentPage) || 1, groupPageScope);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Record<string, boolean>>({});
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -68,13 +74,14 @@ export const Groups: React.FC = () => {
   const [createGroupError, setCreateGroupError] = useState('');
 
   const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['groups', selectedBranchId, selectedDay, search, staffFilter, user?.role, user?.username],
+    queryKey: ['groups', selectedBranchId, selectedDay, debouncedSearch, staffFilter, user?.role, user?.username],
     queryFn: () => api.getGroups({
       branchId: selectedBranchId,
       collectionDay: selectedDay !== 'ALL' ? selectedDay : undefined,
       staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
-      search
-    })
+      search: debouncedSearch.trim() || undefined
+    }),
+    placeholderData: (previousData) => previousData
   });
 
   const createGroupMutation = useMutation({
@@ -209,15 +216,26 @@ export const Groups: React.FC = () => {
     };
   }, [filteredGroups, statusFilter]);
 
-  const visibleGroupCount = useProgressiveRender(groups.length, 12, 18, Boolean(search.trim()));
-  const renderedGroups = useMemo(() => groups.slice(0, visibleGroupCount), [groups, visibleGroupCount]);
+  const totalGroupsCount = groups.length;
+  const totalGroupPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalGroupsCount / Number(pageSize)));
+  const safeGroupPage = Math.min(currentPage, totalGroupPages);
+  const paginatedGroups = useMemo(() => {
+    if (pageSize === 'ALL') return groups;
+    const startIdx = (safeGroupPage - 1) * Number(pageSize);
+    return groups.slice(startIdx, startIdx + Number(pageSize));
+  }, [groups, pageSize, safeGroupPage]);
+
+  const visibleGroupCount = useProgressiveRender(paginatedGroups.length, 12, 18, Boolean(search.trim()));
+  const renderedGroups = useMemo(() => paginatedGroups.slice(0, visibleGroupCount), [paginatedGroups, visibleGroupCount]);
 
   const groupReturnFilters = useMemo(() => ({
     selectedDay,
     search,
     staffFilter,
-    statusFilter
-  }), [selectedDay, search, staffFilter, statusFilter]);
+    statusFilter,
+    pageSize,
+    currentPage: safeGroupPage
+  }), [selectedDay, search, staffFilter, statusFilter, pageSize, safeGroupPage]);
 
   const groupNavContext: LoanNavContext = useMemo(() => {
     const items = toGroupNavItems(groups);
@@ -313,16 +331,36 @@ export const Groups: React.FC = () => {
       </div>
 
       {/* Div 2: Search & Show Filters */}
-      <div className="glass-card p-3 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search group name, head, or area..."
-            className="w-full pl-9 pr-4 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
-          />
+      <div className="glass-card p-3 rounded-2xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search group name, head, or area..."
+              className="w-full pl-9 pr-4 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            <span className="text-[11px] text-stone-500 font-bold uppercase tracking-wider">Per Page:</span>
+            {([50, 100, 200, 'ALL'] as (number | 'ALL')[]).map((size) => (
+              <button
+                key={size}
+                type="button"
+                onClick={() => { setPageSize(size); setCurrentPage(1); }}
+                className={`px-2.5 py-1 text-xs font-bold rounded-lg transition cursor-pointer ${
+                  pageSize === size
+                    ? 'bg-[#1f6337] text-white shadow-xs'
+                    : 'bg-white text-stone-700 border border-[#cde0d3] hover:bg-stone-100'
+                }`}
+              >
+                {size === 'ALL' ? `All (${totalGroupsCount})` : size}
+              </button>
+            ))}
+          </div>
         </div>
 
         <ShowFilterBar
@@ -593,6 +631,75 @@ export const Groups: React.FC = () => {
               : 'No groups found matching filter.'}
           </div>
         )}
+      </div>
+
+      {/* Pagination Footer */}
+      <div className="glass-card px-4 py-3 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+        <div className="text-stone-600 font-medium">
+          Showing{' '}
+          <span className="font-bold text-stone-900">
+            {totalGroupsCount === 0
+              ? 0
+              : pageSize === 'ALL'
+              ? 1
+              : (safeGroupPage - 1) * Number(pageSize) + 1}
+          </span>
+          {' '}–{' '}
+          <span className="font-bold text-stone-900">
+            {totalGroupsCount === 0
+              ? 0
+              : pageSize === 'ALL'
+              ? totalGroupsCount
+              : Math.min(safeGroupPage * Number(pageSize), totalGroupsCount)}
+          </span>
+          {' '}of{' '}
+          <span className="font-bold text-emerald-900">{totalGroupsCount}</span>{' '}
+          {statusFilter === 'ALL' ? 'Total' : statusFilter} Groups
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCurrentPage(1)}
+            disabled={safeGroupPage <= 1}
+            className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+            title="First Page"
+          >
+            <ChevronsLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCurrentPage((p) => Math.max(1, Math.min(totalGroupPages, p) - 1))}
+            disabled={safeGroupPage <= 1}
+            className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+            title="Previous Page"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <div className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-900 text-xs">
+            Page {safeGroupPage} of {totalGroupPages}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCurrentPage((p) => Math.min(totalGroupPages, Math.min(totalGroupPages, p) + 1))}
+            disabled={safeGroupPage >= totalGroupPages}
+            className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+            title="Next Page"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setCurrentPage(totalGroupPages)}
+            disabled={safeGroupPage >= totalGroupPages}
+            className="p-1.5 rounded-lg border border-[#cde0d3] bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer"
+            title="Last Page"
+          >
+            <ChevronsRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* New Group Modal - Requires DELETE permission (create) */}

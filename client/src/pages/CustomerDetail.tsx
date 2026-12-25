@@ -208,11 +208,11 @@ export const CustomerDetail: React.FC = () => {
     activeLoan?._id ||
     loans[0]?._id;
 
-  // Fetch full details, installments and payments for the selected cycle
+  // Fetch full details, installments and payments for the selected cycle (skip duplicate fetch when viewing default activeLoan already returned above)
   const { data: loanDetailData, isLoading: isLoanDetailLoading } = useQuery({
     queryKey: ['loanDetails', effectiveLoanId],
     queryFn: () => api.getLoan(effectiveLoanId!),
-    enabled: !!effectiveLoanId,
+    enabled: Boolean(effectiveLoanId && (!activeLoan || String(effectiveLoanId) !== String(activeLoan._id))),
     staleTime: 5 * 60 * 1000
   });
 

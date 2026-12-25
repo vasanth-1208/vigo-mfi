@@ -18,11 +18,18 @@ import { withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
 import { validatePhone10 } from '../utils/phoneValidation';
 import { getIstTodayDateKey, isLastInstallmentCrossed, isOverdueLoanStatus } from '../utils/loanStatus';
-import { invalidateDashboardCache } from './dashboardRoutes';
+import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
+import { resolveScopedBranchId } from '../utils/branchScope';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 import { parseGroupCodeSearchNumber, resolveAndValidateGroupCodeInput } from '../utils/loanNumberSearch';
 
 const router = Router();
+const GROUPS_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
+const groupsListCache = new Map<string, { payload: any; expiresAt: number }>();
+
+onDashboardCacheInvalidate(() => {
+  groupsListCache.clear();
+});
 
 router.use(authenticate);
 router.use(enforceBranchScope);
@@ -34,6 +41,21 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
     const rawStatus = status ? String(status).trim().toUpperCase() : '';
     const statusFilter = rawStatus && rawStatus !== 'ALL' ? rawStatus : '';
     const staffFilter = queryStaffId && queryStaffId !== 'ALL' ? String(queryStaffId) : '';
+
+    const resolvedBranchScope = resolveScopedBranchId(req, branchId, 'groups') || 'ALL';
+    const userScope = req.user?.role === 'MAIN_ADMIN'
+      ? 'ADMIN'
+      : `${req.user?.role || 'USER'}:${String(req.user?.id || req.user?._id || '')}`;
+    const cacheKey = `${resolvedBranchScope}:${userScope}:${String(collectionDay || 'ALL')}:${statusFilter || 'ALL'}:${staffFilter || 'ALL'}:${String(search || '').trim()}`;
+    const useGroupsCache = process.env.NODE_ENV !== 'test';
+    const forceRefresh = req.headers['x-force-refresh'] === '1';
+    if (useGroupsCache && !forceRefresh) {
+      const hit = groupsListCache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        res.json(hit.payload);
+        return;
+      }
+    }
 
     if (collectionDay) baseQuery.collectionDay = collectionDay;
     if (search) {
@@ -258,7 +280,12 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
       ? allMatchedGroups.filter((g: any) => g.status === statusFilter)
       : allMatchedGroups;
 
-    res.json({ success: true, groups, statusCounts });
+    const payload = { success: true, groups, statusCounts };
+    if (useGroupsCache) {
+      if (groupsListCache.size >= 100) groupsListCache.clear();
+      groupsListCache.set(cacheKey, { payload, expiresAt: Date.now() + GROUPS_LIST_CACHE_TTL_MS });
+    }
+    res.json(payload);
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }

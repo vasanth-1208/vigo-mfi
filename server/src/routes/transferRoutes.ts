@@ -65,12 +65,8 @@ async function getNextBranchTransferNumber(branchCode: string): Promise<string> 
   });
 }
 
-async function decorateTransfers(rawList: any[]): Promise<any[]> {
+function applyTransferMaps(rawList: any[], branches: any[], users: any[]): any[] {
   if (!rawList || rawList.length === 0) return [];
-  const [branches, users] = await Promise.all([
-    withTenant('PP', () => Branch.find({}).select('_id name code').lean()),
-    withTenant('PP', () => User.find({}).select('_id name username').lean())
-  ]);
   const branchMap = new Map<string, any>(branches.map((b: any) => [String(b._id), b]));
   const userMap = new Map<string, any>(users.map((u: any) => [String(u._id), u]));
 
@@ -86,6 +82,15 @@ async function decorateTransfers(rawList: any[]): Promise<any[]> {
     if (receivedId && userMap.has(receivedId)) plain.receivedById = userMap.get(receivedId);
     return plain;
   });
+}
+
+async function decorateTransfers(rawList: any[]): Promise<any[]> {
+  if (!rawList || rawList.length === 0) return [];
+  const [branches, users] = await Promise.all([
+    withTenant('PP', () => Branch.find({}).select('_id name code').lean()),
+    withTenant('PP', () => User.find({}).select('_id name username').lean())
+  ]);
+  return applyTransferMaps(rawList, branches, users);
 }
 
 async function resolvePairedTransferPair(id: string): Promise<{
@@ -169,10 +174,14 @@ router.get('/', async (req: Request, res: Response) => {
         .sort({ transferDate: -1, createdAt: -1 })
         .lean();
 
-    const plTransfers = await withTenant('PP', fetchFromTenant);
-    const mdTransfers = getSecondaryConnection() ? await withTenant('SECONDARY', fetchFromTenant) : [];
+    const [plTransfers, mdTransfers, branches, users] = await Promise.all([
+      withTenant('PP', fetchFromTenant),
+      getSecondaryConnection() ? withTenant('SECONDARY', fetchFromTenant) : Promise.resolve([]),
+      withTenant('PP', () => Branch.find({}).select('_id name code').lean()),
+      withTenant('PP', () => User.find({}).select('_id name username').lean())
+    ]);
 
-    const rawCombined = await decorateTransfers([...plTransfers, ...mdTransfers]);
+    const rawCombined = applyTransferMaps([...plTransfers, ...mdTransfers], branches, users);
 
     const seenIds = new Set<string>();
     const pairedIdsSeen = new Set<string>();

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDebounce } from '../hooks/useDebounce';
 import { TrendingDown, Plus, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpRight, ArrowDownLeft, Wallet, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
@@ -66,9 +67,22 @@ export const Expenses: React.FC = () => {
   });
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [pageSize, setPageSize] = useState<number | 'ALL'>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [sortCol, setSortCol] = useState<string>('date');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const handleSort = (col: string) => {
+    setCurrentPage(1);
+    if (sortCol === col) {
+      setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortCol(col);
+      setSortDir('asc');
+    }
+  };
 
   const deleteCategoryMutation = useMutation({
     mutationFn: (name: string) => api.deleteExpenseCategory(name),
@@ -123,13 +137,36 @@ export const Expenses: React.FC = () => {
 
   const { data: usersData } = useQuery({
     queryKey: ['users'],
-    queryFn: () => api.getUsers()
+    queryFn: () => api.getUsers(),
+    staleTime: 5 * 60 * 1000
   });
   const staffList = (usersData?.users || []).filter((u: any) => u.active !== false);
 
+  const isAllPageSize = pageSize === 'ALL';
   const { data, isLoading } = useQuery({
-    queryKey: ['expenses', selectedBranchId],
-    queryFn: () => api.getExpenses({ branchId: selectedBranchId })
+    queryKey: [
+      'expenses',
+      selectedBranchId,
+      selectedCategory,
+      dateFilter,
+      debouncedSearch,
+      sortCol,
+      sortDir,
+      isAllPageSize ? 1 : currentPage,
+      isAllPageSize ? 'ALL' : pageSize
+    ],
+    queryFn: () => api.getExpenses({
+      branchId: selectedBranchId,
+      category: selectedCategory !== 'ALL' ? selectedCategory : undefined,
+      date: dateFilter || undefined,
+      search: debouncedSearch.trim() || undefined,
+      sortCol,
+      sortDir,
+      page: isAllPageSize ? 1 : currentPage,
+      limit: isAllPageSize ? 'ALL' : pageSize
+    }),
+    placeholderData: (prev) => prev,
+    staleTime: 5 * 60 * 1000
   });
 
   const invalidateExpenseCaches = () => {
@@ -295,100 +332,20 @@ export const Expenses: React.FC = () => {
 
   const expenses = useMemo(() => data?.expenses || [], [data?.expenses]);
   const totalAmount = data?.totalAmount || 0;
+  const serverSummary = data?.summary;
+  const serverPagination = data?.pagination;
 
-  const [sortCol, setSortCol] = useState<string>('date');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-
-  const handleSort = (col: string) => {
-    if (sortCol === col) {
-      setSortDir(prev => prev === 'asc' ? 'desc' : 'asc');
-    } else {
-      setSortCol(col);
-      setSortDir('asc');
-    }
-  };
-
-  const sortedExpenses = useMemo(() => [...expenses].sort((a: any, b: any) => {
-    if (sortCol === 'voucherNumber') {
-      const cmp = (a.voucherNumber || '').localeCompare(b.voucherNumber || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'date') {
-      const timeA = new Date(a.expenseDate).getTime();
-      const timeB = new Date(b.expenseDate).getTime();
-      return sortDir === 'asc' ? timeA - timeB : timeB - timeA;
-    }
-    if (sortCol === 'category') {
-      const cmp = (a.category || '').localeCompare(b.category || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'billRef') {
-      const cmp = (a.billRef || '').localeCompare(b.billRef || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'staff') {
-      const cmp = (a.staffName || '').localeCompare(b.staffName || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'amount') {
-      const numA = Number(a.amount) || 0;
-      const numB = Number(b.amount) || 0;
-      return sortDir === 'asc' ? numA - numB : numB - numA;
-    }
-    if (sortCol === 'status') {
-      const cmp = (a.status || '').localeCompare(b.status || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    if (sortCol === 'description') {
-      const cmp = (a.description || '').localeCompare(b.description || '');
-      return sortDir === 'asc' ? cmp : -cmp;
-    }
-    return 0;
-  }), [expenses, sortCol, sortDir]);
-
-  const filteredExpenses = useMemo(() => {
-    let list = sortedExpenses;
-    if (dateFilter) {
-      list = list.filter((e: any) => {
-        const d = getLocalDateString(e.expenseDate);
-        return d === dateFilter;
-      });
-    }
-    if (selectedCategory !== 'ALL') {
-      const targetCat = selectedCategory.trim().toUpperCase();
-      list = list.filter((e: any) => (e.category || '').trim().toUpperCase() === targetCat);
-    }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      list = list.filter((e: any) => 
-        (e.voucherNumber || '').toLowerCase().includes(q) ||
-        (e.billRef || '').toLowerCase().includes(q) ||
-        (e.description || '').toLowerCase().includes(q) ||
-        (e.staffName || '').toLowerCase().includes(q) ||
-        (e.category || '').toLowerCase().includes(q) ||
-        (e.paymentMethod || '').toLowerCase().includes(q) ||
-        String(e.amount || '').includes(q)
-      );
-    }
-    return list;
-  }, [sortedExpenses, dateFilter, selectedCategory, search]);
-
-  const totalCount = filteredExpenses.length;
-  const totalPages = pageSize === 'ALL' ? 1 : Math.max(1, Math.ceil(totalCount / (typeof pageSize === 'number' ? pageSize : 50)));
+  const totalCount = serverPagination ? Number(serverPagination.total || 0) : expenses.length;
+  const effectivePageSize = typeof pageSize === 'number' ? pageSize : 50;
+  const totalPages = isAllPageSize
+    ? 1
+    : Math.max(1, Number(serverPagination?.pages ?? Math.ceil(totalCount / effectivePageSize)));
   const safePage = Math.min(currentPage, totalPages);
-  const startIndex = pageSize === 'ALL' ? 0 : (safePage - 1) * (typeof pageSize === 'number' ? pageSize : 50);
-  const endIndex = pageSize === 'ALL' ? totalCount : Math.min(startIndex + (typeof pageSize === 'number' ? pageSize : 50), totalCount);
-
-  const pagedExpenses = useMemo(() => {
-    if (pageSize === 'ALL') return filteredExpenses;
-    return filteredExpenses.slice(startIndex, endIndex);
-  }, [filteredExpenses, pageSize, startIndex, endIndex]);
-
-  const hasActiveFilter = Boolean(dateFilter || selectedCategory !== 'ALL' || search.trim());
-
-  const filteredTotal = useMemo(() => {
-    return filteredExpenses.reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
-  }, [filteredExpenses]);
+  const startIndex = isAllPageSize ? 0 : (safePage - 1) * effectivePageSize;
+  const endIndex = isAllPageSize ? totalCount : Math.min(startIndex + expenses.length, totalCount);
+  const pagedExpenses = expenses;
+  const hasActiveFilter = Boolean(dateFilter || selectedCategory !== 'ALL' || debouncedSearch.trim());
+  const filteredTotal = serverSummary ? Number(serverSummary.netTotal || 0) : totalAmount;
 
   return (
     <div className="space-y-6">
@@ -436,22 +393,11 @@ export const Expenses: React.FC = () => {
           ))}
         </div>
       ) : (() => {
-        const summaryRows = hasActiveFilter ? filteredExpenses : expenses;
-        let drTotal = 0;
-        let drCount = 0;
-        let crTotal = 0;
-        let crCount = 0;
-        for (const exp of summaryRows) {
-          const amt = Number(exp?.amount || 0);
-          if (amt < 0) {
-            crTotal += Math.abs(amt);
-            crCount += 1;
-          } else {
-            drTotal += amt;
-            drCount += 1;
-          }
-        }
-        const netTotal = hasActiveFilter ? filteredTotal : (totalAmount || (drTotal - crTotal));
+        const drTotal = serverSummary ? Number(serverSummary.drTotal || 0) : expenses.reduce((s: number, e: any) => s + (Number(e?.amount || 0) >= 0 ? Number(e.amount || 0) : 0), 0);
+        const drCount = serverSummary ? Number(serverSummary.drCount || 0) : expenses.filter((e: any) => Number(e?.amount || 0) >= 0).length;
+        const crTotal = serverSummary ? Number(serverSummary.crTotal || 0) : expenses.reduce((s: number, e: any) => s + (Number(e?.amount || 0) < 0 ? Math.abs(Number(e.amount || 0)) : 0), 0);
+        const crCount = serverSummary ? Number(serverSummary.crCount || 0) : expenses.filter((e: any) => Number(e?.amount || 0) < 0).length;
+        const netTotal = serverSummary ? Number(serverSummary.netTotal || 0) : (totalAmount || (drTotal - crTotal));
         return (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
@@ -490,8 +436,8 @@ export const Expenses: React.FC = () => {
                   {dateFilter
                     ? `Total (${dateFilter})`
                     : hasActiveFilter
-                      ? `Filtered Total (${summaryRows.length})`
-                      : `Total Net (${summaryRows.length})`}
+                      ? `Filtered Total (${totalCount})`
+                      : `Total Net (${totalCount})`}
                 </p>
                 <p className={`text-lg font-black font-mono mt-0.5 ${netTotal < 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#164b29] dark:text-[#ecc26a]'}`}>
                   {netTotal < 0 ? `-₹${Math.abs(netTotal).toLocaleString('en-IN')}` : `₹${netTotal.toLocaleString('en-IN')}`}
@@ -515,7 +461,7 @@ export const Expenses: React.FC = () => {
               Filtering for Date: {dateFilter}
             </span>
             <span className="text-amber-700 dark:text-stone-300 font-medium">
-              ({filteredExpenses.length} transaction{filteredExpenses.length === 1 ? '' : 's'})
+              ({totalCount} transaction{totalCount === 1 ? '' : 's'})
             </span>
           </div>
           <button
@@ -1025,7 +971,7 @@ export const Expenses: React.FC = () => {
                 <button
                   type="submit"
                   disabled={createExpenseMutation.isPending}
-                  className="px-4 py-2 bg-brand-600 text-white rounded-lg font-bold hover:bg-brand-700 transition"
+                  className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                 >
                   {createExpenseMutation.isPending ? 'Saving...' : 'Create Expenses'}
                 </button>
@@ -1073,7 +1019,7 @@ export const Expenses: React.FC = () => {
                 <button
                   type="submit"
                   disabled={createCategoryMutation.isPending}
-                  className="px-3 py-1.5 bg-brand-600 text-white rounded-lg text-xs font-bold hover:bg-brand-700 disabled:opacity-50"
+                  className="px-3.5 py-1.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-bold shadow-sm shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                 >
                   {createCategoryMutation.isPending ? 'Saving...' : 'Add Category'}
                 </button>
@@ -1339,7 +1285,7 @@ export const Expenses: React.FC = () => {
                 <button
                   type="submit"
                   disabled={updateExpenseMutation.isPending}
-                  className="px-5 py-2 bg-[#1f6337] hover:bg-[#164b29] text-white font-bold rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white font-bold rounded-xl shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                 >
                   {updateExpenseMutation.isPending ? 'Saving...' : 'Save Expense Changes'}
                 </button>

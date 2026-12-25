@@ -171,7 +171,7 @@ export const GroupDetail: React.FC = () => {
     name: (r) => r.member?.name || '',
     customerId: (r) => r.member?.customerId || '',
     nomineeName: (r) => r.member?.nomineeName || r.memberLoan?.nomineeName || r.member?.spouseName || r.memberLoan?.spouseName || '',
-    loanNumber: (r) => r.memberLoan?.loanNumber || '',
+    loanNumber: (r) => formatShortLoanNumber(r.memberLoan?.loanNumber || ''),
     principal: (r) => Number(r.memberLoan?.principal || 0),
     balanceWeeks: (r) => Number(r.memberLoan?.balanceWeeks ?? 0),
     totalPaid: (r) => Number(r.memberLoan?.totalPaid || 0),

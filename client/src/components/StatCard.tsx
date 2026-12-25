@@ -17,6 +17,14 @@ export const StatCard: React.FC<StatCardProps> = ({
   trend,
   color = 'brand'
 }) => {
+  const valueStr = String(value ?? '');
+  const valueSizeClass =
+    valueStr.length >= 15
+      ? 'text-lg sm:text-xl'
+      : valueStr.length >= 12
+        ? 'text-xl sm:text-[22px]'
+        : 'text-2xl';
+
   const colorStyles = {
     brand: 'bg-[#edf5ef] text-[#1f6337] border-[#cde0d3] dark:bg-emerald-950/50 dark:text-[#ecc26a] dark:border-emerald-800/60 shadow-xs shadow-emerald-900/10',
     gold: 'bg-[#fcf5dc] text-[#8c6118] border-[#f1d483] dark:bg-amber-950/40 dark:text-[#ecc26a] dark:border-amber-800/60 shadow-xs shadow-amber-600/10',
@@ -28,19 +36,25 @@ export const StatCard: React.FC<StatCardProps> = ({
   };
 
   return (
-    <div className="glass-card p-5 rounded-2xl">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-black uppercase tracking-wider text-stone-700 dark:text-stone-200 mb-1">{title}</p>
-          <p className="text-2xl font-black text-stone-900 dark:text-white tracking-tight">{value}</p>
-          {subtitle && <p className="text-xs text-stone-500 dark:text-stone-400 mt-1 font-medium">{subtitle}</p>}
-        </div>
-        <div className={`p-2.5 rounded-xl border shrink-0 ${colorStyles[color]}`}>
+    <div className="glass-card p-4 sm:p-[18px] rounded-2xl min-w-0 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <p className="text-[11px] font-black uppercase tracking-wider text-stone-700 dark:text-stone-200 leading-tight min-w-0 flex-1">
+          {title}
+        </p>
+        <div className={`p-2 rounded-xl border shrink-0 ${colorStyles[color]}`}>
           {icon}
         </div>
       </div>
+      <p className={`${valueSizeClass} font-black text-stone-900 dark:text-white tracking-tight leading-tight tabular-nums break-words`}>
+        {value}
+      </p>
+      {subtitle && (
+        <div className="text-xs text-stone-600 dark:text-stone-300 mt-1.5 font-medium leading-snug break-words">
+          {subtitle}
+        </div>
+      )}
       {trend && (
-        <div className="mt-3 pt-3 border-t border-[#d9e8de] dark:border-[#244733] flex items-center text-xs text-stone-500 dark:text-stone-400 font-medium">
+        <div className="mt-2.5 pt-2.5 border-t border-[#d9e8de] dark:border-[#244733] flex items-center text-xs text-stone-600 dark:text-stone-300 font-medium">
           <span>{trend}</span>
         </div>
       )}

@@ -50,7 +50,7 @@ export const LoanTiers: React.FC = () => {
   const queryClient = useQueryClient();
 
   const [filterTab, setFilterTab] = useState<'ALL' | 'WEEKLY' | 'MONTHLY' | 'SPECIAL'>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ACTIVE' | 'INACTIVE' | 'ALL'>('ACTIVE');
   const [expandedTierId, setExpandedTierId] = useState<string | null>(null);
 
   // Edit / Create Modal state
@@ -329,9 +329,9 @@ export const LoanTiers: React.FC = () => {
 
         <div className="flex items-center gap-2 flex-wrap">
           {[
-            { id: 'ALL', label: `All (${tiers.length})` },
             { id: 'ACTIVE', label: `Active (${activeCount})` },
-            { id: 'INACTIVE', label: `Inactive (${inactiveCount})` }
+            { id: 'INACTIVE', label: `Inactive (${inactiveCount})` },
+            { id: 'ALL', label: `All (${tiers.length})` }
           ].map(st => (
             <button
               key={st.id}
