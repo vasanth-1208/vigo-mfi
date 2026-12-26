@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { withTenant } from '../config/tenantContext';
+import { withPrimary } from '../config/tenantContext';
 import { Notification, NotificationType } from '../models/Notification';
 
 export interface CreateNotificationInput {
@@ -19,7 +19,7 @@ export interface CreateNotificationInput {
 
 export async function createNotification(input: CreateNotificationInput): Promise<void> {
   try {
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.create({
         recipientUserId: input.recipientUserId ? new mongoose.Types.ObjectId(String(input.recipientUserId)) : null,
         recipientRoles: Array.isArray(input.recipientRoles) ? input.recipientRoles : [],

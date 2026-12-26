@@ -10,7 +10,9 @@ import { assertBranchActionPermission, requirePagePermission } from '../middlewa
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { invalidateBranchScopeCache } from '../utils/branchScope';
 import { validatePhone10, validateBranchCode } from '../utils/phoneValidation';
-import { registerSecondaryBranchId, withTenant } from '../config/tenantContext';
+import { hasDedicatedConnection, withTenant } from '../config/tenantContext';
+import { closeBranchDedicatedDb, connectBranchDedicatedDb, testMongoUriConnection } from '../config/db';
+import { decryptMongoUri, encryptMongoUri, extractMongoTargetKey, maskMongoUri, validateMongoUriFormat } from '../utils/uriCrypto';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 import { ENV } from '../config/env';
 
@@ -26,10 +28,80 @@ router.param('id', (_req: Request, res: Response, next, idVal) => {
   next();
 });
 
+function serializeBranchForClient(rawBranch: any) {
+  const obj = typeof rawBranch?.toObject === 'function' ? rawBranch.toObject() : { ...rawBranch };
+  delete obj.mongoUriEncrypted;
+  const isDedicated = obj.dbMode === 'DEDICATED';
+  return {
+    ...obj,
+    dbMode: isDedicated ? 'DEDICATED' : 'PRIMARY',
+    hasDedicatedDb: isDedicated,
+    dbConnected: isDedicated ? hasDedicatedConnection(String(obj._id)) : true,
+    dbHostMasked: isDedicated ? obj.dbHostMasked || '' : ''
+  };
+}
+
+async function checkMongoUriCollision(plainUri: string, excludeBranchId?: string): Promise<string | null> {
+  const targetKey = extractMongoTargetKey(plainUri);
+  if (!targetKey) return null;
+
+  const primaryUri = ENV.MONGODB_URI || (mongoose.connection as any)?.client?.s?.url || '';
+  if (primaryUri && extractMongoTargetKey(primaryUri) === targetKey) {
+    return 'This URI points to the same database as the Primary cluster. Use Shared Primary DB mode or specify a different cluster/database name.';
+  }
+
+  const existingDedicated = await Branch.find({ dbMode: 'DEDICATED' })
+    .select('_id name code +mongoUriEncrypted')
+    .lean();
+  for (const b of existingDedicated as any[]) {
+    if (excludeBranchId && String(b._id) === String(excludeBranchId)) continue;
+    if (!b.mongoUriEncrypted) continue;
+    try {
+      const otherUri = decryptMongoUri(b.mongoUriEncrypted);
+      if (extractMongoTargetKey(otherUri) === targetKey) {
+        return `This URI is already assigned to branch "${b.name} (${b.code})". Each dedicated branch must use its own database.`;
+      }
+    } catch {
+      // Ignore unreadable legacy entry
+    }
+  }
+  return null;
+}
+
+router.post('/test-connection', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Only Main Admin can test dedicated database connections.' });
+      return;
+    }
+    const { mongoUri, excludeBranchId } = req.body || {};
+    const fmt = validateMongoUriFormat(String(mongoUri || ''));
+    if (!fmt.valid || !fmt.normalized) {
+      res.status(400).json({ success: false, ok: false, message: fmt.error || 'Invalid MongoDB URI.' });
+      return;
+    }
+    const collisionErr = await checkMongoUriCollision(fmt.normalized, excludeBranchId);
+    if (collisionErr) {
+      res.status(400).json({ success: false, ok: false, message: collisionErr });
+      return;
+    }
+    const result = await testMongoUriConnection(fmt.normalized);
+    res.status(result.ok ? 200 : 400).json({
+      success: result.ok,
+      ok: result.ok,
+      maskedHost: result.maskedHost,
+      latencyMs: result.latencyMs,
+      message: result.message
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, ok: false, message: error.message });
+  }
+});
+
 router.get('/', async (req: Request, res: Response) => {
   try {
     const branches = await Branch.find().sort({ createdAt: 1 }).lean();
-    res.json({ success: true, branches });
+    res.json({ success: true, branches: branches.map(serializeBranchForClient) });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -42,7 +114,7 @@ router.get('/:id', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, message: 'Branch not found' });
       return;
     }
-    res.json({ success: true, branch });
+    res.json({ success: true, branch: serializeBranchForClient(branch) });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -165,7 +237,7 @@ const normalizeCardConfigInput = (
 
 router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone, currentAccountNumber, currentAccounts, cardConfig } = req.body;
+    const { code, name, address, phone, currentAccountNumber, currentAccounts, cardConfig, dbMode, mongoUri } = req.body;
     const cleanCode = String(code || '').trim().toUpperCase();
     const cleanName = String(name || '').trim();
     if (!cleanCode || !cleanName) {
@@ -187,6 +259,44 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
       res.status(400).json({ success: false, message: branchPhoneCheck.message });
       return;
     }
+
+    const rawMongoUri = String(mongoUri || '').trim();
+    const requestedDedicated = dbMode === 'DEDICATED' || rawMongoUri.length > 0;
+    let encryptedUri = '';
+    let maskedHost = '';
+    let validatedPlainUri = '';
+
+    if (requestedDedicated) {
+      if (req.user?.role !== 'MAIN_ADMIN') {
+        res.status(403).json({
+          success: false,
+          message: 'Only Main Admin can configure a dedicated branch database URI.'
+        });
+        return;
+      }
+      const fmt = validateMongoUriFormat(rawMongoUri);
+      if (!fmt.valid || !fmt.normalized) {
+        res.status(400).json({ success: false, message: fmt.error || 'Valid MongoDB URI is required for Dedicated DB mode.' });
+        return;
+      }
+      const collisionErr = await checkMongoUriCollision(fmt.normalized);
+      if (collisionErr) {
+        res.status(400).json({ success: false, message: collisionErr });
+        return;
+      }
+      const connTest = await testMongoUriConnection(fmt.normalized);
+      if (!connTest.ok) {
+        res.status(400).json({
+          success: false,
+          message: `Could not connect to Dedicated MongoDB URI: ${connTest.message}`
+        });
+        return;
+      }
+      validatedPlainUri = fmt.normalized;
+      encryptedUri = encryptMongoUri(fmt.normalized);
+      maskedHost = maskMongoUri(fmt.normalized);
+    }
+
     const dupCode = await Branch.exists({ code: cleanCode });
     if (dupCode) {
       res.status(409).json({ success: false, message: `Branch code "${cleanCode}" already exists` });
@@ -204,6 +314,9 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
       currentAccountNumber: primaryCa,
       currentAccounts: cleanedCAs,
       bankBalance: initialBankBal,
+      dbMode: requestedDedicated ? 'DEDICATED' : 'PRIMARY',
+      mongoUriEncrypted: encryptedUri,
+      dbHostMasked: maskedHost,
       cardConfig: normalizeCardConfigInput(
         cardConfig,
         undefined,
@@ -211,12 +324,16 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
         dbTemplate
       )
     });
-    if (String(branch.code || '').trim().toUpperCase() === ENV.SECONDARY_BRANCH_CODE) {
-      registerSecondaryBranchId(String(branch._id));
+    if (requestedDedicated && validatedPlainUri) {
+      await connectBranchDedicatedDb({
+        _id: branch._id,
+        code: branch.code,
+        plainMongoUri: validatedPlainUri
+      });
     }
     invalidateDashboardCache();
     invalidateBranchScopeCache();
-    res.status(201).json({ success: true, branch });
+    res.status(201).json({ success: true, branch: serializeBranchForClient(branch) });
   } catch (error: any) {
     if (error?.code === 11000) {
       res.status(409).json({ success: false, message: 'Branch code already exists' });
@@ -229,13 +346,109 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
 // Update branch (Requires EDIT permission on 'branches')
 router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone, currentAccountNumber, currentAccounts, cashBalance, bankBalance, active, cardConfig } = req.body;
-    const branch = await Branch.findById(req.params.id);
+    const {
+      code,
+      name,
+      address,
+      phone,
+      currentAccountNumber,
+      currentAccounts,
+      cashBalance,
+      bankBalance,
+      active,
+      cardConfig,
+      dbMode,
+      mongoUri
+    } = req.body;
+    const branch = await Branch.findById(req.params.id).select('+mongoUriEncrypted');
     if (!branch) {
       res.status(404).json({ success: false, message: 'Branch not found' });
       return;
     }
     if (!assertBranchActionPermission(req, res, 'branches', 'EDIT', branch._id)) return;
+
+    const currentDbMode: 'PRIMARY' | 'DEDICATED' = branch.dbMode === 'DEDICATED' ? 'DEDICATED' : 'PRIMARY';
+    const requestedDbMode: 'PRIMARY' | 'DEDICATED' | undefined =
+      dbMode === 'DEDICATED' ? 'DEDICATED' : dbMode === 'PRIMARY' ? 'PRIMARY' : undefined;
+    const rawMongoUri = typeof mongoUri === 'string' ? mongoUri.trim() : '';
+    const isModeChanging = requestedDbMode !== undefined && requestedDbMode !== currentDbMode;
+    const isUriProvided = rawMongoUri.length > 0;
+    let nextPlainUriToConnect = '';
+    let shouldCloseDedicatedPool = false;
+
+    if (isModeChanging || isUriProvided) {
+      if (req.user?.role !== 'MAIN_ADMIN') {
+        res.status(403).json({
+          success: false,
+          message: 'Only Main Admin can modify branch database configuration.'
+        });
+        return;
+      }
+
+      const nextDbMode = requestedDbMode || currentDbMode;
+      const existingPlainUri = branch.mongoUriEncrypted ? decryptMongoUri(branch.mongoUriEncrypted) : '';
+      const isClusterTargetChanging =
+        isModeChanging ||
+        (isUriProvided &&
+          existingPlainUri &&
+          extractMongoTargetKey(existingPlainUri) !== extractMongoTargetKey(rawMongoUri));
+
+      if (isClusterTargetChanging) {
+        const [loanCount, custCount] = await withTenant(String(branch._id), () =>
+          Promise.all([
+            Loan.countDocuments({ branchId: branch._id }),
+            Customer.countDocuments({ branchId: branch._id })
+          ])
+        );
+        if (loanCount > 0 || custCount > 0) {
+          res.status(400).json({
+            success: false,
+            message: `Cannot switch database mode or cluster while ${custCount} customers and ${loanCount} loans exist on branch ${branch.code}.`
+          });
+          return;
+        }
+      }
+
+      if (nextDbMode === 'DEDICATED') {
+        if (isUriProvided) {
+          const fmt = validateMongoUriFormat(rawMongoUri);
+          if (!fmt.valid || !fmt.normalized) {
+            res.status(400).json({ success: false, message: fmt.error || 'Invalid MongoDB URI.' });
+            return;
+          }
+          const collisionErr = await checkMongoUriCollision(fmt.normalized, String(branch._id));
+          if (collisionErr) {
+            res.status(400).json({ success: false, message: collisionErr });
+            return;
+          }
+          const connTest = await testMongoUriConnection(fmt.normalized);
+          if (!connTest.ok) {
+            res.status(400).json({
+              success: false,
+              message: `Could not connect to Dedicated MongoDB URI: ${connTest.message}`
+            });
+            return;
+          }
+          branch.dbMode = 'DEDICATED';
+          branch.mongoUriEncrypted = encryptMongoUri(fmt.normalized);
+          branch.dbHostMasked = maskMongoUri(fmt.normalized);
+          nextPlainUriToConnect = fmt.normalized;
+        } else if (!branch.mongoUriEncrypted) {
+          res.status(400).json({
+            success: false,
+            message: 'MongoDB URI is required when switching to Dedicated Database mode.'
+          });
+          return;
+        } else {
+          branch.dbMode = 'DEDICATED';
+        }
+      } else {
+        branch.dbMode = 'PRIMARY';
+        branch.mongoUriEncrypted = '';
+        branch.dbHostMasked = '';
+        shouldCloseDedicatedPool = true;
+      }
+    }
 
     if (code !== undefined) {
       const codeCheck = validateBranchCode(code);
@@ -329,12 +542,20 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
     }
 
     await branch.save();
-    if (String(branch.code || '').trim().toUpperCase() === ENV.SECONDARY_BRANCH_CODE) {
-      registerSecondaryBranchId(String(branch._id));
+    if (shouldCloseDedicatedPool || branch.active === false) {
+      await closeBranchDedicatedDb(String(branch._id));
+    } else if (nextPlainUriToConnect) {
+      await connectBranchDedicatedDb({
+        _id: branch._id,
+        code: branch.code,
+        plainMongoUri: nextPlainUriToConnect
+      });
+    } else if (branch.dbMode === 'DEDICATED' && branch.active && branch.mongoUriEncrypted && !hasDedicatedConnection(String(branch._id))) {
+      await connectBranchDedicatedDb(branch as any);
     }
     invalidateDashboardCache(branch._id);
     invalidateBranchScopeCache(branch._id);
-    res.json({ success: true, branch, message: 'Branch updated successfully' });
+    res.json({ success: true, branch: serializeBranchForClient(branch), message: 'Branch updated successfully' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -379,6 +600,7 @@ router.delete('/:id', requirePagePermission('branches', 'DELETE'), async (req: R
       snapshot: branch
     });
 
+    await closeBranchDedicatedDb(String(branch._id));
     await Branch.findByIdAndDelete(req.params.id);
     invalidateDashboardCache();
     invalidateBranchScopeCache();

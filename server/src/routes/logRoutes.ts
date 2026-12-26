@@ -9,7 +9,7 @@ import { AuditLog } from '../models/AuditLog';
 import { AuthSecurityLog } from '../models/AuthSecurityLog';
 import { DeletedRecord } from '../models/DeletedRecord';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
-import { withTenant } from '../config/tenantContext';
+import { hasDedicatedConnection, withPrimary, withTenant } from '../config/tenantContext';
 import { findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { buildCustomerIdSearchRegex, buildLoanNumberSearchRegex } from '../utils/loanNumberSearch';
 import { archiveDeletedRecord } from '../utils/auditLogger';
@@ -54,7 +54,7 @@ router.get('/security', async (req: Request, res: Response) => {
       ];
     }
 
-    const [total, logs] = await withTenant('PP', () =>
+    const [total, logs] = await withPrimary(() =>
       Promise.all([
         AuthSecurityLog.countDocuments(query),
         AuthSecurityLog.find(query)
@@ -186,11 +186,14 @@ router.get('/deleted-records', requirePagePermission('logs', 'VIEW'), async (req
     let includeGlobalNullForMainAdmin = isMainAdmin;
 
     const branchLists = await mapAcrossUserBranches(req, targetBranchId, 'logs', async (branch) => {
-      const claimGlobalNull = includeGlobalNullForMainAdmin;
-      includeGlobalNullForMainAdmin = false;
+      const canClaimPrimaryGlobal =
+        includeGlobalNullForMainAdmin && (!branch._id || !hasDedicatedConnection(String(branch._id)));
+      if (canClaimPrimaryGlobal) {
+        includeGlobalNullForMainAdmin = false;
+      }
       const andConditions: any[] = [];
       if (branch._id) {
-        if (claimGlobalNull) {
+        if (canClaimPrimaryGlobal) {
           andConditions.push({ $or: [{ branchId: branch._id }, { branchId: null }] });
         } else {
           andConditions.push({ branchId: branch._id });

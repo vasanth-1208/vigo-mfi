@@ -11,8 +11,8 @@ import { FollowUp } from '../models/FollowUp';
 import { Branch } from '../models/Branch';
 import { Group } from '../models/Group';
 import { User } from '../models/User';
-import { getSecondaryConnection, isSecondaryBranch, withTenant } from '../config/tenantContext';
-import { getCachedActiveBranches } from '../utils/branchScope';
+import { withTenant, withPrimary } from '../config/tenantContext';
+import { getCachedActiveBranches, isBranchTenantReady } from '../utils/branchScope';
 import { getRouteDateForWeekday } from '../routes/collectionRoutes';
 import { getFullDailyLedger, isTakeToCoverEntry, onLedgerCacheInvalidate } from '../routes/cashbookRoutes';
 import { getPendingOverdueRegister } from './pendingService';
@@ -93,16 +93,15 @@ async function runScopedByTenant<T>(
     return (await withTenant(String(branchId), () => fn(branchId))) as T;
   }
   const activeBranches = await getCachedActiveBranches();
-  const hasMd = Boolean(getSecondaryConnection());
   const candidates = activeBranches.filter((b: any) => {
     const bId = String(b._id);
     if (allowedBranchIds !== undefined && !allowedBranchIds.includes(bId)) return false;
-    if (isSecondaryBranch(bId) && !hasMd) return false;
+    if (!isBranchTenantReady(b)) return false;
     return true;
   });
 
   if (candidates.length === 0) {
-    return (await withTenant('PP', () => fn(undefined))) as T;
+    return (await withPrimary(() => fn(undefined))) as T;
   }
 
   const results = (await Promise.all(
@@ -570,7 +569,7 @@ async function fetchAndComputeRangeInstallmentMetrics(params: {
 
 async function resolveReportBranchLabel(branchId?: string): Promise<string> {
   if (!branchId || branchId === 'ALL') return 'All Branches (Consolidated)';
-  const b = await withTenant('PP', () =>
+  const b = await withPrimary(() =>
     Branch.findById(branchId).select('name code').lean()
   ).catch(() => null);
   return b ? `${(b as any).name}${(b as any).code ? ` (${(b as any).code})` : ''}` : String(branchId);
@@ -1056,7 +1055,7 @@ export interface ReportFilter {
 }
 
 async function getCollectorUserMap(): Promise<Map<string, { _id: any; name: string; role: string }>> {
-  const users = await withTenant('PP', () => User.find({}).select('_id name username role').lean()).catch(() => []);
+  const users = await withPrimary(() => User.find({}).select('_id name username role').lean()).catch(() => []);
   const map = new Map<string, { _id: any; name: string; role: string }>();
   for (const u of users as any[]) {
     map.set(String(u._id), { _id: u._id, name: u.name || u.username || 'Staff', role: u.role || '' });
@@ -1088,7 +1087,7 @@ interface StaffCriteria {
 async function resolveStaffCriteria(staffId?: string): Promise<StaffCriteria | null> {
   if (!staffId || staffId === 'ALL') return null;
   const [user, staffGroups] = await Promise.all([
-    withTenant('PP', () => User.findById(staffId).select('_id name username').lean()).catch(() => null),
+    withPrimary(() => User.findById(staffId).select('_id name username').lean()).catch(() => null),
     Group.find({ staffId }).select('_id').lean().catch(() => [])
   ]);
   const nameSet = new Set(
@@ -2957,10 +2956,9 @@ export class ReportService {
         return withTenant(String(filter.branchId), () => this._compileInterestEarnedForTenant(filter));
       }
       const activeBranches = await getCachedActiveBranches();
-      const hasMd = Boolean(getSecondaryConnection());
-      const branchesToCompile = activeBranches.filter((b: any) => !isSecondaryBranch(String(b._id)) || hasMd);
+      const branchesToCompile = activeBranches.filter((b: any) => isBranchTenantReady(b));
       if (branchesToCompile.length === 0) {
-        return withTenant('PP', () => this._compileInterestEarnedForTenant(filter));
+        return withPrimary(() => this._compileInterestEarnedForTenant(filter));
       }
       const totals = await Promise.all(
         branchesToCompile.map((b: any) =>
@@ -3574,11 +3572,10 @@ export class ReportService {
         result = await withTenant(String(filter.branchId), () => this._compileProfitLossForTenant(filter));
       } else {
         const activeBranches = await getCachedActiveBranches();
-        const hasMd = Boolean(getSecondaryConnection());
         const branchesToCompile = activeBranches.filter((b: any) => {
           const bId = String(b._id);
           if (filter.allowedBranchIds !== undefined && !filter.allowedBranchIds.includes(bId)) return false;
-          if (isSecondaryBranch(bId) && !hasMd) return false;
+          if (!isBranchTenantReady(b)) return false;
           return true;
         });
 
@@ -3586,7 +3583,7 @@ export class ReportService {
           ? await Promise.all(branchesToCompile.map((b: any) =>
               withTenant(String(b._id), () => this._compileProfitLossForTenant({ ...filter, branchId: String(b._id) }))
             ))
-          : (activeBranches.length === 0 ? [await withTenant('PP', () => this._compileProfitLossForTenant(filter))] : []);
+          : (activeBranches.length === 0 ? [await withPrimary(() => this._compileProfitLossForTenant(filter))] : []);
 
         if (branchDatasets.length === 0) {
           result = {
@@ -3733,7 +3730,7 @@ export class ReportService {
     const expenseQuery: any = { ...baseQuery, status: 'APPROVED' };
 
     const branchPromise = filter.branchId
-      ? withTenant('PP', () => Branch.findById(filter.branchId).select('name code').lean())
+      ? withPrimary(() => Branch.findById(filter.branchId).select('name code').lean())
       : Promise.resolve(null);
 
     let branchDoc: any;
@@ -4683,11 +4680,10 @@ export class ReportService {
 
   // 6. Branch Wise Report Shared Compiler & Excel Export
   public static async getBranchWiseSummaryData(allowedBranchIds?: string[]) {
-    const allBranches = await withTenant('PP', () => Branch.find({ active: true }).sort({ name: 1 }).lean());
-    const hasMd = Boolean(getSecondaryConnection());
+    const allBranches = await withPrimary(() => Branch.find({ active: true }).sort({ name: 1 }).lean());
     const branches = allBranches.filter((b: any) => {
       const bId = String(b._id);
-      if (isSecondaryBranch(bId) && !hasMd) return false;
+      if (!isBranchTenantReady(b)) return false;
       if (allowedBranchIds !== undefined && !allowedBranchIds.includes(bId)) return false;
       return true;
     });

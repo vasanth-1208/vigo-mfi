@@ -20,7 +20,7 @@ import {
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
-import { getSecondaryConnection, isSecondaryBranch, withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, hasDedicatedConnection, withPrimary, withTenant } from '../config/tenantContext';
 import { attachBranchRef, mapAcrossBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
@@ -42,13 +42,7 @@ const isSameBranch = (b1: any, b2: any): boolean => {
   if (!b1 || !b2) return false;
   const s1 = String(b1._id || b1).trim();
   const s2 = String(b2._id || b2).trim();
-  if (!s1 || !s2) return false;
-  if (s1 === s2) return true;
-  // Only match by tenant cluster when BOTH explicitly identify the secondary branch cluster
-  const sec1 = isSecondaryBranch(s1);
-  const sec2 = isSecondaryBranch(s2);
-  if (sec1 && sec2) return true;
-  return false;
+  return Boolean(s1 && s2 && s1 === s2);
 };
 
 // Helper to calculate previous day date string (YYYY-MM-DD)
@@ -117,7 +111,7 @@ interface BranchStaffResolver {
 }
 
 async function buildBranchStaffResolver(branchId: any): Promise<BranchStaffResolver> {
-  const staffUsers = await withTenant('PP', () =>
+  const staffUsers = await withPrimary(() =>
     User.find({ ...(branchId ? { branchId } : {}), role: 'COLLECTION_STAFF', active: true })
       .select('_id name username')
       .lean()
@@ -1130,10 +1124,9 @@ export const invalidateLedgerCache = async (
     const snapQuery: any = cutoffKey
       ? { dateKey: { $gte: cutoffKey }, isHistorical: { $ne: true } }
       : { isHistorical: { $ne: true } };
-    pendingDelete = Promise.all([
-      withTenant('PP', () => DailyLedgerSnapshot.deleteMany(snapQuery)),
-      getSecondaryConnection() ? withTenant('SECONDARY', () => DailyLedgerSnapshot.deleteMany(snapQuery)) : Promise.resolve()
-    ]).catch(() => {});
+    pendingDelete = Promise.all(
+      getAllTenantTargets().map((t) => withTenant(t.key, () => DailyLedgerSnapshot.deleteMany(snapQuery)))
+    ).catch(() => {});
     globalLedgerVersion++;
   }
 
@@ -1362,7 +1355,7 @@ export const getFullDailyLedger = async (branchId: any, dateKey: string, summary
   const capGlobalVer = globalLedgerVersion;
   let branchCode = knownBranchCode || '';
   if (!branchCode) {
-    const branch = await withTenant('PP', () => Branch.findById(branchId).select('code').lean());
+    const branch = await withPrimary(() => Branch.findById(branchId).select('code').lean());
     branchCode = branch?.code || '';
   }
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
@@ -1435,7 +1428,7 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
   const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
 
-  const branch = await withTenant('PP', () => Branch.findById(branchId));
+  const branch = await withPrimary(() => Branch.findById(branchId));
   const branchName = branch?.name || 'Branch';
 
   const cashTxList = await CashTransaction.find({
@@ -1465,8 +1458,8 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
     })
       .sort({ transferDate: -1, createdAt: -1 })
       .lean(),
-    getSecondaryConnection() && isSecondaryBranch(String(branchId))
-      ? withTenant('PP', () =>
+    hasDedicatedConnection(String(branchId))
+      ? withPrimary(() =>
           BranchTransfer.find({
             $or: [
               { _id: { $in: transferEntityIds } },
@@ -1483,7 +1476,7 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
       : Promise.resolve([])
   ]);
 
-  const allBranchesForLookup = await withTenant('PP', () => Branch.find({}).select('_id name code').lean());
+  const allBranchesForLookup = await withPrimary(() => Branch.find({}).select('_id name code').lean());
   const branchRefById = new Map<string, any>(allBranchesForLookup.map((b: any) => [String(b._id), b]));
 
   const btMap = new Map<string, any>();
@@ -1726,7 +1719,7 @@ router.get('/export', requirePagePermission('cashbook', 'VIEW'), async (req: Req
           .lean(),
         branch._id ? computeStaffAndDayBreakdown(branch._id, startOfDay, endOfDay) : Promise.resolve(null),
         branch._id
-          ? withTenant('PP', () =>
+          ? withPrimary(() =>
               Branch.findById(branch._id)
                 .select('bankBalance currentAccounts caUpdatedAt manualCaUpdatedAt')
                 .lean()
@@ -2127,7 +2120,7 @@ async function computeStaffAndDayBreakdown(
   endOfDay: Date
 ) {
   const [staffUsers, todayDenomDoc, prevDenomDocs] = await Promise.all([
-    withTenant('PP', () =>
+    withPrimary(() =>
       User.find({ ...(branchId ? { branchId } : {}), role: 'COLLECTION_STAFF', active: true })
         .select('_id name username')
         .lean()
@@ -2726,7 +2719,7 @@ router.get('/denominations', async (req: Request, res: Response) => {
         }).lean(),
         computeStaffAndDayBreakdown(branch._id, startOfDay, endOfDay),
         branch._id
-          ? withTenant('PP', () =>
+          ? withPrimary(() =>
               Branch.findById(branch._id)
                 .select('bankBalance currentAccounts caUpdatedAt manualCaUpdatedAt')
                 .lean()
@@ -3569,7 +3562,7 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
           creditedAnyCa = true;
         }
         if (creditedAnyCa && !doc.vaultClosedAt) {
-          const freshBranch: any = await withTenant('PP', () =>
+          const freshBranch: any = await withPrimary(() =>
             Branch.findById(branchId).select('bankBalance currentAccounts').lean()
           );
           if (freshBranch) {
@@ -3999,7 +3992,7 @@ router.get('/', requirePagePermission('cashbook', 'VIEW'), async (req: Request, 
         .limit(isConsolidated ? skip + l : l)
         .lean();
 
-      const branchDoc = branch._id ? await withTenant('PP', () => Branch.findById(branch._id).select('cashBalance bankBalance').lean()) : null;
+      const branchDoc = branch._id ? await withPrimary(() => Branch.findById(branch._id).select('cashBalance bankBalance').lean()) : null;
       return {
         total,
         transactions: txs.map((t: any) => attachBranchRef(t, branch)),
@@ -4061,7 +4054,7 @@ router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Req
     }
 
     if (cleanType === 'DEBIT') {
-      const branchDoc = await withTenant('PP', () =>
+      const branchDoc = await withPrimary(() =>
         Branch.findById(branchId).select('cashBalance bankBalance').lean()
       );
       if (!branchDoc) {

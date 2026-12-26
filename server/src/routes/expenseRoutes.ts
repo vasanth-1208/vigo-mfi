@@ -15,7 +15,7 @@ import {
   getRequestTargetBranchId,
   requirePagePermission
 } from '../middleware/roles';
-import { withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
@@ -34,11 +34,10 @@ const sortCategories = (cats: any[]): string[] =>
 async function getOrInitExpenseCategories(): Promise<string[]> {
   let settings = await Settings.findOne({ branchId: null });
   if (!settings || !settings.expenseCategoriesInitialized) {
-    const [plCats, mdCats] = await Promise.all([
-      withTenant('PP', () => Expense.distinct('category')).catch(() => []),
-      withTenant('SECONDARY', () => Expense.distinct('category')).catch(() => [])
-    ]);
-    const sorted = sortCategories([...plCats, ...mdCats]);
+    const catLists = await Promise.all(
+      getAllTenantTargets().map((t) => withTenant(t.key, () => Expense.distinct('category')).catch(() => []))
+    );
+    const sorted = sortCategories(catLists.flat());
     settings = await Settings.findOneAndUpdate(
       { branchId: null },
       { $set: { expenseCategories: sorted, expenseCategoriesInitialized: true } },
@@ -407,14 +406,14 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
       if (customStaffName) {
         assignedStaffName = customStaffName;
       } else {
-        const u = await withTenant('PP', () => User.findById(staffId));
+        const u = await withPrimary(() => User.findById(staffId));
         if (u) assignedStaffName = u.name;
       }
     } else if (customStaffName) {
       assignedStaffName = customStaffName;
     }
 
-    const branch = await withTenant('PP', () => Branch.findById(branchId).lean());
+    const branch = await withPrimary(() => Branch.findById(branchId).lean());
     if (vchType === 'DR') {
       const availableBal = paymentMethod === 'CASH'
         ? Number((branch as any)?.cashBalance || 0)
@@ -502,7 +501,7 @@ router.put('/:id/approve', requirePagePermission('expenses', 'EDIT'), async (req
     }
 
     if (expense.amount > 0) {
-      const brDoc = await withTenant('PP', () => Branch.findById(expense.branchId).lean());
+      const brDoc = await withPrimary(() => Branch.findById(expense.branchId).lean());
       const availableBal = expense.paymentMethod === 'CASH'
         ? Number((brDoc as any)?.cashBalance || 0)
         : Number((brDoc as any)?.bankBalance || 0);
@@ -601,7 +600,7 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
     const nextMethod = paymentMethod || expense.paymentMethod;
     const nextStatus = status || expense.status;
     if (nextStatus === 'APPROVED' && expense.amount > 0) {
-      const brDoc = await withTenant('PP', () => Branch.findById(expense.branchId).lean());
+      const brDoc = await withPrimary(() => Branch.findById(expense.branchId).lean());
       let availableBal = nextMethod === 'CASH'
         ? Number((brDoc as any)?.cashBalance || 0)
         : Number((brDoc as any)?.bankBalance || 0);
@@ -626,7 +625,7 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
     expense.voucherType = newVchType;
     await withTenant(located.tenant, async () => {
       if (!expense.voucherNumber || newVchType !== oldVchType || newFyKey !== oldFyKey) {
-        const br = await withTenant('PP', () => Branch.findById(expense.branchId).select('code').lean());
+        const br = await withPrimary(() => Branch.findById(expense.branchId).select('code').lean());
         const bCode = (br?.code || 'PP').trim().toUpperCase();
         expense.voucherNumber = await getNextVoucherNumber(bCode, newVchType, expense.expenseDate);
       }
@@ -640,7 +639,7 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
         if (staffName) {
           expense.staffName = staffName;
         } else if (staffId) {
-          const u = await withTenant('PP', () => User.findById(staffId));
+          const u = await withPrimary(() => User.findById(staffId));
           if (u) expense.staffName = u.name;
         }
       } else if (staffName !== undefined) {
@@ -662,7 +661,7 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
             { relatedEntityType: 'EXPENSE', vNo: oldBillRef || '__NO_REF__', amount: Math.abs(oldAmount), branchId: expense.branchId }
           ]
         });
-        const branch = await withTenant('PP', () => Branch.findById(expense.branchId));
+        const branch = await withPrimary(() => Branch.findById(expense.branchId));
         if (branch) {
           const wasCreditInflow = oldAmount < 0;
           const delta = wasCreditInflow ? -Math.abs(oldAmount) : Math.abs(oldAmount);
@@ -730,7 +729,7 @@ router.delete('/:id', requirePagePermission('expenses', 'DELETE'), async (req: R
       });
 
       if (expense.status === 'APPROVED') {
-        const branch = await withTenant('PP', () => Branch.findById(expense.branchId));
+        const branch = await withPrimary(() => Branch.findById(expense.branchId));
         if (branch) {
           const isCreditInflow = expense.amount < 0;
           const delta = isCreditInflow ? -Math.abs(expense.amount) : Math.abs(expense.amount);

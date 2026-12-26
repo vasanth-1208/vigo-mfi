@@ -9,7 +9,7 @@ import { recordBranchTransferSideEntry } from '../services/cashbookService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { createNotification } from '../services/notificationService';
-import { getSecondaryConnection, isSecondaryBranch, withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { findTenantForId, resolveScopedBranchId } from '../utils/branchScope';
 import {
@@ -35,9 +35,9 @@ router.param('id', (_req: Request, res: Response, next, idVal) => {
   next();
 });
 
-async function getNextBranchTransferNumber(branchCode: string): Promise<string> {
-  const bCode = (branchCode || 'PP').trim().toUpperCase();
-  const tenantKey = isSecondaryBranch(bCode) ? 'SECONDARY' : 'PP';
+async function getNextBranchTransferNumber(branchCode: string, branchId?: any): Promise<string> {
+  const bCode = (branchCode || 'PRIMARY').trim().toUpperCase();
+  const tenantKey = branchId ? String(branchId) : bCode;
   const counterId = `branchTransfer_${bCode}`;
   return withTenant(tenantKey, async () => {
     const existing = await Counter.findById(counterId);
@@ -87,29 +87,34 @@ function applyTransferMaps(rawList: any[], branches: any[], users: any[]): any[]
 async function decorateTransfers(rawList: any[]): Promise<any[]> {
   if (!rawList || rawList.length === 0) return [];
   const [branches, users] = await Promise.all([
-    withTenant('PP', () => Branch.find({}).select('_id name code').lean()),
-    withTenant('PP', () => User.find({}).select('_id name username').lean())
+    withPrimary(() => Branch.find({}).select('_id name code').lean()),
+    withPrimary(() => User.find({}).select('_id name username').lean())
   ]);
   return applyTransferMaps(rawList, branches, users);
 }
 
 async function resolvePairedTransferPair(id: string): Promise<{
-  primary: { tenant: 'PP' | 'SECONDARY'; doc: any };
-  counterpart: { tenant: 'PP' | 'SECONDARY'; doc: any } | null;
+  primary: { tenant: string; doc: any };
+  counterpart: { tenant: string; doc: any } | null;
 } | null> {
   const located = await findTenantForId(() => BranchTransfer.findById(id));
   if (!located || !located.doc) return null;
 
   const locatedDoc: any = located.doc;
-  let counterpart: { tenant: 'PP' | 'SECONDARY'; doc: any } | null = null;
+  let counterpart: { tenant: string; doc: any } | null = null;
   if (locatedDoc.pairedTransferId) {
-    const otherTenant: 'PP' | 'SECONDARY' = located.tenant === 'PP' ? 'SECONDARY' : 'PP';
-    const otherDoc = await withTenant(otherTenant, () =>
-      BranchTransfer.findById(locatedDoc.pairedTransferId)
-    ).catch(() => null);
-    if (otherDoc) {
-      counterpart = { tenant: otherTenant, doc: otherDoc };
-    } else {
+    const targets = getAllTenantTargets();
+    for (const t of targets) {
+      if (t.key === located.tenant) continue;
+      const otherDoc = await withTenant(t.key, () =>
+        BranchTransfer.findById(locatedDoc.pairedTransferId)
+      ).catch(() => null);
+      if (otherDoc) {
+        counterpart = { tenant: t.key, doc: otherDoc };
+        break;
+      }
+    }
+    if (!counterpart) {
       const sameTenantDoc = await withTenant(located.tenant, () =>
         BranchTransfer.findById(locatedDoc.pairedTransferId)
       ).catch(() => null);
@@ -136,7 +141,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
   const receiverWasCredited = doc.status === 'COMPLETED';
 
   if (senderWasDebited && srcId) {
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Branch.findByIdAndUpdate(srcId, { $inc: { [balField]: amt } })
     );
     const senderEntityIds = [doc._id, doc.pairedTransferId].filter(Boolean);
@@ -147,7 +152,7 @@ async function reverseTransferLedgerEffects(doc: any): Promise<void> {
   }
 
   if (receiverWasCredited && dstId) {
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Branch.findByIdAndUpdate(dstId, { $inc: { [balField]: -amt } })
     );
     const recvEntityIds = [doc._id, doc.pairedTransferId].filter(Boolean);
@@ -174,14 +179,13 @@ router.get('/', async (req: Request, res: Response) => {
         .sort({ transferDate: -1, createdAt: -1 })
         .lean();
 
-    const [plTransfers, mdTransfers, branches, users] = await Promise.all([
-      withTenant('PP', fetchFromTenant),
-      getSecondaryConnection() ? withTenant('SECONDARY', fetchFromTenant) : Promise.resolve([]),
-      withTenant('PP', () => Branch.find({}).select('_id name code').lean()),
-      withTenant('PP', () => User.find({}).select('_id name username').lean())
+    const [transferLists, branches, users] = await Promise.all([
+      Promise.all(getAllTenantTargets().map((t) => withTenant(t.key, fetchFromTenant))),
+      withPrimary(() => Branch.find({}).select('_id name code').lean()),
+      withPrimary(() => User.find({}).select('_id name username').lean())
     ]);
 
-    const rawCombined = applyTransferMaps([...plTransfers, ...mdTransfers], branches, users);
+    const rawCombined = applyTransferMaps(transferLists.flat(), branches, users);
 
     const seenIds = new Set<string>();
     const pairedIdsSeen = new Set<string>();
@@ -250,7 +254,7 @@ router.post('/', requirePagePermission('transfers', 'EDIT'), async (req: Request
 
     if (!assertBranchActionPermission(req, res, 'transfers', 'EDIT', sourceBranchId)) return;
 
-    const [srcBranch, dstBranch] = await withTenant('PP', () =>
+    const [srcBranch, dstBranch] = await withPrimary(() =>
       Promise.all([
         Branch.findById(sourceBranchId).select('_id name code cashBalance bankBalance').lean(),
         Branch.findById(destinationBranchId).select('_id name code').lean()
@@ -279,8 +283,8 @@ router.post('/', requirePagePermission('transfers', 'EDIT'), async (req: Request
     const cleanPurpose = purpose || 'Inter-branch cash settlement';
 
     const [senderTransferNumber, receiverTransferNumber] = await Promise.all([
-      getNextBranchTransferNumber(srcCode),
-      getNextBranchTransferNumber(dstCode)
+      getNextBranchTransferNumber(srcCode, sourceBranchId),
+      getNextBranchTransferNumber(dstCode, destinationBranchId)
     ]);
 
     const senderDocId = new mongoose.Types.ObjectId();
@@ -595,7 +599,7 @@ router.put('/:id', requirePagePermission('transfers', 'EDIT'), async (req: Reque
           })
         )
       ]);
-      pair.primary = { tenant: (isSecondaryBranch(String(newSourceId)) ? 'SECONDARY' : 'PP') as any, doc: outPlain };
+      pair.primary = { tenant: String(newSourceId), doc: outPlain };
     } else {
       for (const item of docsInvolved) {
         await withTenant(item.tenant, () =>

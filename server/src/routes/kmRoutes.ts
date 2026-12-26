@@ -14,7 +14,7 @@ import {
   getRequestTargetBranchId
 } from '../middleware/roles';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
-import { withTenant } from '../config/tenantContext';
+import { withTenant, withPrimary } from '../config/tenantContext';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 
@@ -187,7 +187,7 @@ router.post('/', async (req: Request, res: Response) => {
     let targetStaffId = req.user?.id || req.user?._id;
     let targetStaffName = req.user?.name || req.user?.username || 'Staff';
     if (isManagerOrAdminRole(req.user?.role) && req.body.staffId) {
-      const staffUser = await withTenant('PP', () =>
+      const staffUser = await withPrimary(() =>
         User.findById(req.body.staffId).select('_id name username').lean()
       ).catch(() => null);
       if (!staffUser) {
@@ -396,7 +396,7 @@ router.post('/pay', async (req: Request, res: Response) => {
         throw err;
       }
 
-      const branchDoc = await withTenant('PP', () => Branch.findById(branchId).lean());
+      const branchDoc = await withPrimary(() => Branch.findById(branchId).lean());
       const bCode = ((branchDoc as any)?.code || 'PP').trim().toUpperCase();
       const expDateKey = paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(String(paymentDate)) ? String(paymentDate) : getIstTodayDateKey();
       const expenseDate = new Date(`${expDateKey}T12:00:00.000Z`);

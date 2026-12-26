@@ -60,6 +60,9 @@ export interface IBranch extends Document {
   caUpdatedAt?: Date | null;
   manualCaUpdatedAt?: Date | null;
   cardConfig?: IBranchCardConfig;
+  dbMode?: 'PRIMARY' | 'DEDICATED';
+  mongoUriEncrypted?: string;
+  dbHostMasked?: string;
   active: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -110,6 +113,9 @@ const BranchSchema: Schema = new Schema(
     caUpdatedAt: { type: Date, default: null },
     manualCaUpdatedAt: { type: Date, default: null },
     cardConfig: { type: BranchCardConfigSchema, default: () => ({ ...EMPTY_COLLECTION_CARD_CONFIG, pledgeItems: [], rulesItems: [] }) },
+    dbMode: { type: String, enum: ['PRIMARY', 'DEDICATED'], default: 'PRIMARY' },
+    mongoUriEncrypted: { type: String, default: '', select: false },
+    dbHostMasked: { type: String, default: '' },
     active: { type: Boolean, default: true }
   },
   { timestamps: true }

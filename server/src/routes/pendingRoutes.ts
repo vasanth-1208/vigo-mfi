@@ -15,7 +15,7 @@ import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
-import { withTenant } from '../config/tenantContext';
+import { withTenant, withPrimary } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { findTenantForId, mapAcrossUserBranches } from '../utils/branchScope';
@@ -558,7 +558,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       let attempts = 0;
       while (attempts < 5) {
         try {
-          const loanBranch = await withTenant('PP', () => Branch.findById(loan.branchId));
+          const loanBranch = await withPrimary(() => Branch.findById(loan.branchId));
           const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PP');
           paymentRecord = await Payment.create({
             receiptNumber,
@@ -773,7 +773,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
             'Staff'
         ).trim() || 'Staff';
 
-      const [branchDoc, assignedStaffUser] = await withTenant('PP', async () => {
+      const [branchDoc, assignedStaffUser] = await withPrimary(async () => {
         const bPromise = targetBranchId
           ? Branch.findById(targetBranchId).select('name code').lean()
           : Promise.resolve(null);
@@ -819,7 +819,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       const notifTitle = `Next Action (${actionDateDisplay}) • ${pageLabel}: ${followUp.customerName}`;
       const notifMessage = `Customer: ${followUp.customerName} | Group: ${followUp.groupName || '-'} | Staff: ${assignedStaffName} | Amount: ${amountText} | Next Action Date: ${actionDateDisplay} | Remarks: ${notifRemark}`;
 
-      await withTenant('PP', () =>
+      await withPrimary(() =>
         Notification.deleteMany({
           type: 'FOLLOW_UP_ACTION',
           relatedEntityId: String(followUp._id),

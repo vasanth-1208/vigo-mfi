@@ -10,7 +10,7 @@ import { FollowUp } from '../models/FollowUp';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { CashTransaction } from '../models/CashTransaction';
 import { User } from '../models/User';
-import { withTenant } from '../config/tenantContext';
+import { withTenant, withPrimary } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, getCachedActiveBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, enforceBranchScope, requirePagePermission } from '../middleware/roles';
@@ -753,7 +753,7 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
         const { User } = await import('../models/User');
         const incomingStaffId = String(req.body.assignedStaffId || '').trim();
         if (incomingStaffId) {
-          const st = await withTenant('PP', () => User.findById(incomingStaffId).select('_id name').lean());
+          const st = await withPrimary(() => User.findById(incomingStaffId).select('_id name').lean());
           if (!st) {
             const err: any = new Error('Assigned collection staff member not found');
             err.statusCode = 404;
@@ -771,7 +771,7 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
         const trimmed = String(req.body.assignedStaffName || '').trim();
         if (trimmed) {
           const { User } = await import('../models/User');
-          const st = await withTenant('PP', () => User.findOne({ name: trimmed }).select('_id').lean());
+          const st = await withPrimary(() => User.findOne({ name: trimmed }).select('_id').lean());
           if (st) loan.assignedStaffId = st._id;
         } else {
           loan.assignedStaffId = null;
@@ -868,7 +868,7 @@ router.get('/loans/:id/installments', async (req: Request, res: Response) => {
       .populate('customerId', 'customerId name phone')
       .populate('groupId', 'name groupCode collectionDay');
 
-    let resolvedTenant: 'PP' | 'SECONDARY' | null = null;
+    let resolvedTenant: string | null = null;
     if (!loan) {
       const found = await findTenantForId(() =>
         Loan.findById(req.params.id)
@@ -997,7 +997,7 @@ router.get('/payments', async (req: Request, res: Response) => {
               ...(numericGroupCode !== null ? [{ groupCode: numericGroupCode }] : [])
             ]
           }).select('_id').lean(),
-          withTenant('PP', () => User.find({ name: searchRegex }).select('_id').lean())
+          withPrimary(() => User.find({ name: searchRegex }).select('_id').lean())
         ]);
 
         const amtNum = /^\d+(\.\d+)?$/.test(sTrim) ? Number(sTrim) : null;
@@ -1083,7 +1083,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
     const nextRef = referenceNo !== undefined ? String(referenceNo) : String(payment.referenceNo || '');
 
     if (targetMethod === 'BANK_TRANSFER') {
-      const brDoc: any = await withTenant('PP', () =>
+      const brDoc: any = await withPrimary(() =>
         Branch.findById(payment.branchId).select('currentAccounts').lean()
       );
       const cas: any[] = Array.isArray(brDoc?.currentAccounts) ? brDoc.currentAccounts : [];
@@ -1243,7 +1243,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
                 else rCash += Number(rt.amount || 0);
               }
               if (rCash > 0 || rBank > 0) {
-                await withTenant('PP', () => Branch.findByIdAndUpdate(payment.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
+                await withPrimary(() => Branch.findByIdAndUpdate(payment.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
                 await CashTransaction.deleteMany(refFilt);
               }
             }
@@ -1273,7 +1273,7 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
         const cashDelta = (newAccCash ? (payment.amount || 0) : 0) - (oldAccCash ? oldAmount : 0);
         const bankDelta = (!newAccCash ? (payment.amount || 0) : 0) - (!oldAccCash ? oldAmount : 0);
         if (cashDelta !== 0 || bankDelta !== 0) {
-          await withTenant('PP', () =>
+          await withPrimary(() =>
             Branch.findByIdAndUpdate(payment.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
           );
         }
@@ -1634,7 +1634,7 @@ router.put('/cash-transactions/:id', requirePagePermission('master-data', 'EDIT'
       if (newAccountType === 'CASH') cashDelta += newSigned;
       else bankDelta += newSigned;
       if (cashDelta !== 0 || bankDelta !== 0) {
-        await withTenant('PP', () =>
+        await withPrimary(() =>
           Branch.findByIdAndUpdate(tx.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
         );
       }
@@ -1700,7 +1700,7 @@ router.delete('/cash-transactions/:id', requirePagePermission('master-data', 'DE
     const amt = Number(tx.amount || 0);
     const revDelta = tx.type === 'CREDIT' ? -amt : amt;
     if (amt > 0 && branchId) {
-      await withTenant('PP', () =>
+      await withPrimary(() =>
         Branch.findByIdAndUpdate(branchId, {
           $inc: tx.accountType === 'BANK' ? { bankBalance: revDelta } : { cashBalance: revDelta }
         })
@@ -1942,7 +1942,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             else rCash += Number(rt.amount || 0);
           }
           if (rCash > 0 || rBank > 0) {
-            await withTenant('PP', () => Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
+            await withPrimary(() => Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: rCash, bankBalance: rBank } }));
             await CashTransaction.deleteMany(refFilter);
           }
         }
@@ -2000,7 +2000,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             latestP.paymentDate = inst.paidDate || inst.dueDate;
             await latestP.save();
           } else {
-            const loanBranch = await withTenant('PP', () => Branch.findById(loan.branchId).lean());
+            const loanBranch = await withPrimary(() => Branch.findById(loan.branchId).lean());
             const bCode = loanBranch?.code || 'PP';
             let candidateRcpt = rcpt;
             if (await Payment.exists({ receiptNumber: candidateRcpt })) {
@@ -2102,7 +2102,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
               });
             }
             if (cRev !== 0 || bRev !== 0) {
-              await withTenant('PP', () =>
+              await withPrimary(() =>
                 Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cRev, bankBalance: bRev } })
               );
             }
@@ -2499,7 +2499,7 @@ async function deleteLoanCascadeInTenant(loan: any): Promise<{ minAffectedDate: 
   }
 
   if (cashDelta !== 0 || bankDelta !== 0) {
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
     );
   }

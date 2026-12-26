@@ -45,7 +45,7 @@ import { Enquiry } from '../models/Enquiry';
 import { AuditLog } from '../models/AuditLog';
 import { LoanTier } from '../models/LoanTier';
 import { Counter } from '../models/Counter';
-import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
+import { tenantContext, withPrimary, withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import {
@@ -680,7 +680,7 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
     const gId = (loan.groupId as any)?._id || loan.groupId;
     const [branchDoc, { installments, rawPayments, groupMemberCount }] = await Promise.all([
       loan.branchId
-        ? withTenant('PP', () => Branch.findById(loan.branchId).lean())
+        ? withPrimary(() => Branch.findById(loan.branchId).lean())
         : Promise.resolve(null),
       withTenant(located.tenant, async () => {
         const [insts, pays, activeCount] = await Promise.all([
@@ -824,7 +824,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
         monthlyWeekday: group.monthlyWeekday
       });
 
-      const branch = await withTenant('PP', () => Branch.findById(group.branchId).lean());
+      const branch = await withPrimary(() => Branch.findById(group.branchId).lean());
       const bCode = (branch?.code || 'PP').trim().toUpperCase();
       const priorCustomerLoansCount = await Loan.countDocuments({ customerId: customer._id });
       const parsedCycle = cycle !== undefined ? Math.floor(Number(cycle)) : 0;
@@ -836,7 +836,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
       let assignedDate: Date | null = null;
 
       if (assignedStaffId) {
-        const staffUser = await withTenant('PP', () => User.findById(assignedStaffId).lean());
+        const staffUser = await withPrimary(() => User.findById(assignedStaffId).lean());
         if (staffUser) {
           staffName = staffUser.name;
           initialStatus = 'PENDING_VERIFICATION';
@@ -915,7 +915,7 @@ router.put('/:id/assign-staff', requirePagePermission('loans', 'EDIT'), async (r
     let targetStaffName = req.user?.name || req.user?.username || 'Branch Manager';
 
     if (staffId && staffId !== 'MANAGER') {
-      const staffUser = await withTenant('PP', () => User.findById(staffId).lean());
+      const staffUser = await withPrimary(() => User.findById(staffId).lean());
       if (!staffUser) {
         res.status(404).json({ success: false, message: 'Collection staff member not found' });
         return;
@@ -973,7 +973,7 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
     let targetStaffName = 'Branch Manager';
 
     if (staffId && staffId !== 'MANAGER') {
-      const staffUser = await withTenant('PP', () => User.findById(staffId).lean());
+      const staffUser = await withPrimary(() => User.findById(staffId).lean());
       if (!staffUser) {
         res.status(404).json({ success: false, message: 'Collection staff member not found' });
         return;
@@ -1189,7 +1189,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
           if (assignedStaffName !== undefined) {
             loan.assignedStaffName = assignedStaffName;
           } else {
-            const st = await withTenant('PP', () => User.findById(assignedStaffId).select('name').lean());
+            const st = await withPrimary(() => User.findById(assignedStaffId).select('name').lean());
             if (st) loan.assignedStaffName = st.name;
           }
         }
@@ -1197,7 +1197,7 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
         loan.assignedStaffName = assignedStaffName;
         const trimmedName = String(assignedStaffName || '').trim();
         if (trimmedName) {
-          const st = await withTenant('PP', () => User.findOne({ name: trimmedName }).select('_id name').lean());
+          const st = await withPrimary(() => User.findOne({ name: trimmedName }).select('_id name').lean());
           if (st) loan.assignedStaffId = st._id;
         } else {
           loan.assignedStaffId = null;
@@ -1373,7 +1373,7 @@ router.delete('/:id', requirePagePermission('loans', 'DELETE'), async (req: Requ
       }
 
       if (cashDelta !== 0 || bankDelta !== 0) {
-        await withTenant('PP', () =>
+        await withPrimary(() =>
           Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
         );
       }
@@ -1655,7 +1655,7 @@ router.post('/:id/disburse', requirePagePermission('loans', 'EDIT'), async (req:
       return;
     }
 
-    const branchForDisb = await withTenant('PP', () => Branch.findById(loan.branchId).select('cashBalance name code').lean());
+    const branchForDisb = await withPrimary(() => Branch.findById(loan.branchId).select('cashBalance name code').lean());
     const availableVaultCash = Number((branchForDisb as any)?.cashBalance || 0);
     const netCashRequired = Math.max(0, Number(loan.principal || 0) - Number(loan.docCharges || 0));
     if (netCashRequired > availableVaultCash) {
@@ -1767,9 +1767,8 @@ router.get('/:id/settlement-quote', requirePagePermission('loans', 'VIEW'), asyn
   try {
     let loan = await Loan.findById(req.params.id);
     if (!loan) {
-      const currentStore = tenantContext.getStore();
-      const altTenant = currentStore?.isSecondaryCluster ? 'PP' : 'SECONDARY';
-      loan = await withTenant(altTenant, async () => Loan.findById(req.params.id));
+      const found = await findTenantForId(() => Loan.findById(req.params.id));
+      loan = found?.doc || null;
     }
 
     if (!loan) {
@@ -1793,9 +1792,8 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
     const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, returnSavings = true, settlementAmount, settlementDate } = req.body;
     let loan = await Loan.findById(req.params.id).populate('groupId');
     if (!loan) {
-      const currentStore = tenantContext.getStore();
-      const altTenant = currentStore?.isSecondaryCluster ? 'PP' : 'SECONDARY';
-      loan = await withTenant(altTenant, async () => Loan.findById(req.params.id).populate('groupId'));
+      const found = await findTenantForId(() => Loan.findById(req.params.id).populate('groupId'));
+      loan = found?.doc || null;
     }
 
     if (!loan) {
@@ -1900,7 +1898,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
         }
       }
 
-      const loanBranch = await withTenant('PP', () => Branch.findById(loan!.branchId).lean());
+      const loanBranch = await withPrimary(() => Branch.findById(loan!.branchId).lean());
       const bCode = (loanBranch?.code || 'PP').trim().toUpperCase();
 
       // Create payment receipt for full collection amount (before discount) with unique collision-proof number
@@ -2313,7 +2311,7 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
     }
     if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', branchId)) return;
 
-    const branchDoc = await withTenant('PP', () => Branch.findById(branchId).lean());
+    const branchDoc = await withPrimary(() => Branch.findById(branchId).lean());
     const bCode = (branchDoc?.code || 'PP').trim().toUpperCase();
 
     let resolvedCustomCustId = '';

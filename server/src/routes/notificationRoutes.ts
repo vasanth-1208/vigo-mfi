@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { authenticate } from '../middleware/auth';
-import { getSecondaryConnection, withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { Notification } from '../models/Notification';
 import { BranchTransfer } from '../models/BranchTransfer';
 import { Branch } from '../models/Branch';
@@ -66,7 +66,7 @@ router.get('/', async (req: Request, res: Response) => {
     const filter = buildNotificationFilter(user);
 
     const [storedDocs, totalStoredUnread, branches] = await Promise.all([
-      withTenant('PP', () =>
+      withPrimary(() =>
         Notification.aggregate([
           { $match: filter },
           {
@@ -84,10 +84,10 @@ router.get('/', async (req: Request, res: Response) => {
           { $limit: limit }
         ])
       ),
-      withTenant('PP', () =>
+      withPrimary(() =>
         Notification.countDocuments({ ...filter, readBy: { $ne: new mongoose.Types.ObjectId(userIdStr) } })
       ),
-      withTenant('PP', () => Branch.find({}).select('_id name code').lean())
+      withPrimary(() => Branch.find({}).select('_id name code').lean())
     ]);
 
     const branchMap = new Map<string, any>(branches.map((b: any) => [String(b._id), b]));
@@ -129,12 +129,11 @@ router.get('/', async (req: Request, res: Response) => {
         destinationBranchId: { $in: allowedTransferBranchIds }
       };
 
-      const [plPending, mdPending] = await Promise.all([
-        withTenant('PP', () => BranchTransfer.find(pendingFilter).sort({ sentDate: -1 }).lean()).catch(() => []),
-        getSecondaryConnection()
-          ? withTenant('SECONDARY', () => BranchTransfer.find(pendingFilter).sort({ sentDate: -1 }).lean()).catch(() => [])
-          : Promise.resolve([])
-      ]);
+      const pendingLists = await Promise.all(
+        getAllTenantTargets().map((t) =>
+          withTenant(t.key, () => BranchTransfer.find(pendingFilter).sort({ sentDate: -1 }).lean()).catch(() => [])
+        )
+      );
 
       const storedTransferEntityIds = new Set(
         formatted
@@ -145,7 +144,7 @@ router.get('/', async (req: Request, res: Response) => {
       const seenTransferKeys = new Set<string>();
       const liveTransfers: any[] = [];
 
-      for (const trf of [...plPending, ...mdPending]) {
+      for (const trf of pendingLists.flat()) {
         const idStr = String(trf._id);
         const pairedStr = trf.pairedTransferId ? String(trf.pairedTransferId) : '';
         if (storedTransferEntityIds.has(idStr) || (pairedStr && storedTransferEntityIds.has(pairedStr))) {
@@ -199,7 +198,7 @@ router.patch('/:id/read', async (req: Request, res: Response) => {
       return;
     }
     const userId = new mongoose.Types.ObjectId(String(req.user!.id || req.user!._id));
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.findByIdAndUpdate(id, { $addToSet: { readBy: userId } })
     );
     res.json({ success: true });
@@ -213,7 +212,7 @@ router.post('/mark-all-read', async (req: Request, res: Response) => {
   try {
     const userId = new mongoose.Types.ObjectId(String(req.user!.id || req.user!._id));
     const filter = buildNotificationFilter(req.user!);
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.updateMany(filter, { $addToSet: { readBy: userId } })
     );
     res.json({ success: true, message: 'All notifications marked as read' });
@@ -233,7 +232,7 @@ router.delete('/all', async (req: Request, res: Response) => {
       return;
     }
 
-    const result = await withTenant('PP', () => Notification.deleteMany({}));
+    const result = await withPrimary(() => Notification.deleteMany({}));
     res.json({
       success: true,
       deletedCount: result.deletedCount || 0,
@@ -264,7 +263,7 @@ router.delete('/:id/all', async (req: Request, res: Response) => {
       return;
     }
 
-    await withTenant('PP', async () => {
+    await withPrimary(async () => {
       const doc: any = await Notification.findById(id).lean();
       if (!doc) return;
       if (doc.type === 'FOLLOW_UP_ACTION' && doc.relatedEntityId) {
@@ -294,7 +293,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
       return;
     }
     const userId = new mongoose.Types.ObjectId(String(req.user!.id || req.user!._id));
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.findByIdAndUpdate(id, { $addToSet: { dismissedBy: userId, readBy: userId } })
     );
     res.json({ success: true });

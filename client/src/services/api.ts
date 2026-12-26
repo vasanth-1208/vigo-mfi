@@ -252,6 +252,8 @@ export const api = {
 
   // Branches
   getBranches: () => apiRequest('/branches'),
+  testBranchConnection: (mongoUri: string, excludeBranchId?: string) =>
+    apiRequest('/branches/test-connection', { method: 'POST', body: JSON.stringify({ mongoUri, excludeBranchId }) }),
   createBranch: (data: any) => apiRequest('/branches', { method: 'POST', body: JSON.stringify(data) }),
   updateBranch: (id: string, data: any) => apiRequest(`/branches/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteBranch: (id: string) => apiRequest(`/branches/${id}`, { method: 'DELETE' }),

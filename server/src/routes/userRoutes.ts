@@ -14,7 +14,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { AuthSecurityLog } from '../models/AuthSecurityLog';
-import { getSecondaryConnection, withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { validatePhone10 } from '../utils/phoneValidation';
 import {
   ALL_PAGE_KEYS,
@@ -61,7 +61,7 @@ router.get('/', async (req: Request, res: Response) => {
       query.active = true;
     }
 
-    const users = await withTenant('PP', () =>
+    const users = await withPrimary(() =>
       User.find(query).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId').sort({ name: 1 }).lean()
     );
     const enrichedUsers = users.map((u: any) => ({
@@ -77,7 +77,7 @@ router.get('/', async (req: Request, res: Response) => {
 // Single user detail (with live/last presence, device, IP & 7-day security logs for MAIN_ADMIN)
 router.get('/:id', requirePagePermission('staff', 'VIEW'), async (req: Request, res: Response) => {
   try {
-    const userDoc = await withTenant('PP', () =>
+    const userDoc = await withPrimary(() =>
       User.findById(req.params.id).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId').lean()
     );
     if (!userDoc) {
@@ -93,7 +93,7 @@ router.get('/:id', requirePagePermission('staff', 'VIEW'), async (req: Request, 
     };
     let securityLogs: any[] = [];
     if (req.user?.role === 'MAIN_ADMIN') {
-      securityLogs = await withTenant('PP', () =>
+      securityLogs = await withPrimary(() =>
         AuthSecurityLog.find({ targetUserId: userDoc._id })
           .sort({ createdAt: -1 })
           .limit(30)
@@ -133,7 +133,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
       }
     }
 
-    const existing = await withTenant('PP', () => User.findOne({ username: cleanUsername }));
+    const existing = await withPrimary(() => User.findOne({ username: cleanUsername }));
     if (existing) {
       res.status(400).json({ success: false, message: 'Username already in use' });
       return;
@@ -180,7 +180,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
     const resolvedViewMode = collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
     const parsedAutoLogout = Math.min(480, Math.max(0, Math.round(Number(autoLogoutMinutes || 0)) || 0));
 
-    const user = await withTenant('PP', () =>
+    const user = await withPrimary(() =>
       User.create({
         username: cleanUsername,
         passwordHash,
@@ -253,7 +253,7 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
       filter.branchId = scopeBranch;
     }
 
-    const matchingUsers = await withTenant('PP', () => User.find(filter));
+    const matchingUsers = await withPrimary(() => User.find(filter));
     let modifiedCount = 0;
 
     if (branchPermissions && typeof branchPermissions === 'object') {
@@ -261,7 +261,7 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
       const cleanIncoming = sanitizeBranchPermissions(branchPermissions, req.user!.role, role, scopeOwnBranchId || null);
       const specificTabBranch = targetPermissionBranchId ? String(targetPermissionBranchId).trim() : '';
 
-      await withTenant('PP', async () => {
+      await withPrimary(async () => {
         for (const u of matchingUsers) {
           if (req.user?.role !== 'MAIN_ADMIN') {
             if (u.branchId && !hasMinPermission(
@@ -306,7 +306,7 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
         : allowedPages.filter((p: string) => p !== 'branches' && p !== 'import');
       const sanitizedPages = filteredPages.length === 0 ? ['__NONE__'] : filteredPages;
 
-      await withTenant('PP', async () => {
+      await withPrimary(async () => {
         for (const u of matchingUsers) {
           if (req.user?.role !== 'MAIN_ADMIN') {
             if (u.branchId && !hasMinPermission(
@@ -325,7 +325,7 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
         }
       });
     } else if (validViewMode) {
-      await withTenant('PP', async () => {
+      await withPrimary(async () => {
         for (const u of matchingUsers) {
           if (req.user?.role !== 'MAIN_ADMIN') {
             if (u.branchId && !hasMinPermission(
@@ -362,7 +362,7 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
 
 router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const existing = await withTenant('PP', () => User.findById(req.params.id));
+    const existing = await withPrimary(() => User.findById(req.params.id));
     if (!existing) {
       res.status(404).json({ success: false, message: 'User not found' });
       return;
@@ -395,7 +395,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
         return;
       }
       if (cleanUsername !== existing.username) {
-        const duplicate = await withTenant('PP', () =>
+        const duplicate = await withPrimary(() =>
           User.exists({ username: cleanUsername, _id: { $ne: existing._id } })
         );
         if (duplicate) {
@@ -508,7 +508,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       hasPasswordReset = true;
     }
 
-    const user = await withTenant('PP', () =>
+    const user = await withPrimary(() =>
       User.findByIdAndUpdate(req.params.id, updates, { new: true }).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId')
     );
     invalidateUserAuthCache(String(req.params.id));
@@ -573,10 +573,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
         ]);
       };
 
-      await withTenant('PP', syncStaffName);
-      if (getSecondaryConnection()) {
-        await withTenant('SECONDARY', syncStaffName);
-      }
+      await Promise.all(getAllTenantTargets().map((t) => withTenant(t.key, syncStaffName)));
     }
 
     const enrichedUser = user ? { ...(user.toObject ? user.toObject() : user), ...resolveUserPresence(user) } : user;
@@ -593,12 +590,12 @@ router.post('/:id/force-logout', async (req: Request, res: Response) => {
       res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can force-logout a user session' });
       return;
     }
-    const target = await withTenant('PP', () => User.findById(req.params.id));
+    const target = await withPrimary(() => User.findById(req.params.id));
     if (!target) {
       res.status(404).json({ success: false, message: 'User not found' });
       return;
     }
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       User.updateOne(
         { _id: target._id },
         { $inc: { tokenVersion: 1 }, $set: { isExplicitlyOffline: true } }
@@ -632,7 +629,7 @@ router.post('/:id/approve-password-change', requirePagePermission('staff', 'EDIT
       res.status(403).json({ success: false, message: 'Forbidden: Only Administrators can approve password change requests' });
       return;
     }
-    const target = await withTenant('PP', () => User.findById(req.params.id));
+    const target = await withPrimary(() => User.findById(req.params.id));
     if (!target) {
       res.status(404).json({ success: false, message: 'User not found' });
       return;
@@ -656,7 +653,7 @@ router.post('/:id/approve-password-change', requirePagePermission('staff', 'EDIT
     }
 
     const nextTokenVersion = (typeof target.tokenVersion === 'number' ? target.tokenVersion : 1) + 1;
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       User.updateOne(
         { _id: target._id },
         {
@@ -673,7 +670,7 @@ router.post('/:id/approve-password-change', requirePagePermission('staff', 'EDIT
     await markUserOffline(String(target._id));
     invalidateUserAuthCache(String(target._id));
 
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.create({
         recipientUserId: target._id,
         recipientRoles: [],
@@ -713,7 +710,7 @@ router.post('/:id/reject-password-change', requirePagePermission('staff', 'EDIT'
       res.status(403).json({ success: false, message: 'Forbidden: Only Administrators can review password change requests' });
       return;
     }
-    const target = await withTenant('PP', () => User.findById(req.params.id));
+    const target = await withPrimary(() => User.findById(req.params.id));
     if (!target) {
       res.status(404).json({ success: false, message: 'User not found' });
       return;
@@ -736,11 +733,11 @@ router.post('/:id/reject-password-change', requirePagePermission('staff', 'EDIT'
       }
     }
 
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       User.updateOne({ _id: target._id }, { $set: { pendingPasswordChange: null } })
     );
 
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.create({
         recipientUserId: target._id,
         recipientRoles: [],
@@ -780,7 +777,7 @@ router.delete('/:id', requirePagePermission('staff', 'DELETE'), async (req: Requ
       res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can delete user accounts' });
       return;
     }
-    const user = await withTenant('PP', () => User.findById(req.params.id));
+    const user = await withPrimary(() => User.findById(req.params.id));
     if (!user) {
       res.status(404).json({ success: false, message: 'User not found' });
       return;
@@ -805,7 +802,7 @@ router.delete('/:id', requirePagePermission('staff', 'DELETE'), async (req: Requ
       return;
     }
 
-    await withTenant('PP', () => User.findByIdAndDelete(req.params.id));
+    await withPrimary(() => User.findByIdAndDelete(req.params.id));
     invalidateUserAuthCache(String(req.params.id));
     await archiveDeletedRecord({
       tenant: '',

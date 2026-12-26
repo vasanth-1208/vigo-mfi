@@ -18,7 +18,7 @@ import {
   validateVoterId
 } from '../utils/phoneValidation';
 import { parseGeoLocation } from '../utils/locationParser';
-import { withTenant } from '../config/tenantContext';
+import { withTenant, withPrimary } from '../config/tenantContext';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 
 const router = Router();
@@ -143,7 +143,7 @@ router.post('/', requirePagePermission('enquiries', 'EDIT'), async (req: Request
     const staffName = req.user?.name || req.user?.username || 'Field Staff';
 
     const { Branch } = await import('../models/Branch');
-    const branch = await withTenant('PP', () => Branch.findById(branchId).lean());
+    const branch = await withPrimary(() => Branch.findById(branchId).lean());
     const branchCode = branch?.code || 'PP';
 
     const counterId = `enquiry_${branchCode}`;

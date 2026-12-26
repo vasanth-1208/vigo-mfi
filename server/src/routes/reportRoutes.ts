@@ -5,11 +5,11 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { Group } from '../models/Group';
 import { Branch } from '../models/Branch';
-import { getSecondaryConnection, isSecondaryBranch, withTenant } from '../config/tenantContext';
+import { withTenant } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
 import { getPendingOverdueRegister } from '../services/pendingService';
-import { getCachedActiveBranches, resolveScopedBranchId } from '../utils/branchScope';
+import { getCachedActiveBranches, isBranchTenantReady, resolveScopedBranchId } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getFullDailyLedger, isTakeToCoverEntry } from './cashbookRoutes';
 import { onDashboardCacheInvalidate } from './dashboardRoutes';
@@ -65,11 +65,10 @@ const isValidOptionalDateParam = (val: any): boolean => {
 
 const getAllowedReportBranchIds = async (req: Request): Promise<string[]> => {
   const allBranches = await getCachedActiveBranches();
-  const hasMd = Boolean(getSecondaryConnection());
   return allBranches
     .filter((b: any) => {
       const bId = String(b._id);
-      if (isSecondaryBranch(bId) && !hasMd) return false;
+      if (!isBranchTenantReady(b)) return false;
       return req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'reports', bId), 'VIEW');
     })
     .map((b: any) => String(b._id));

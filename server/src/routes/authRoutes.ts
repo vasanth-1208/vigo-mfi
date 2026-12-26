@@ -14,7 +14,7 @@ import {
   sanitizeUserLocationInput,
   updateUserLiveLocation
 } from '../middleware/auth';
-import { withTenant } from '../config/tenantContext';
+import { withPrimary } from '../config/tenantContext';
 import { extractClientIp, extractDeviceSummary, recordSecurityEvent } from '../utils/securityLogger';
 
 const router = Router();
@@ -201,7 +201,7 @@ router.post('/login', async (req: Request, res: Response) => {
       return;
     }
 
-    const user = await withTenant('PP', () =>
+    const user = await withPrimary(() =>
       User.findOne({ username: cleanUsername }).populate('branchId')
     );
     if (!user) {
@@ -352,7 +352,7 @@ router.post('/login', async (req: Request, res: Response) => {
 
 router.get('/me', authenticate, async (req: Request, res: Response) => {
   try {
-    const user = await withTenant('PP', () =>
+    const user = await withPrimary(() =>
       User.findById(req.user?.id).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId')
     );
     if (!user || !user.active) {
@@ -400,7 +400,7 @@ router.post('/change-password', authenticate, async (req: Request, res: Response
       return;
     }
 
-    const user = await withTenant('PP', () => User.findById(uid).populate('branchId'));
+    const user = await withPrimary(() => User.findById(uid).populate('branchId'));
     if (!user || !user.active) {
       res.status(401).json({ success: false, message: 'User account not found or deactivated' });
       return;
@@ -422,7 +422,7 @@ router.post('/change-password', authenticate, async (req: Request, res: Response
     // Main Admin updates password directly; all other roles require Admin approval
     if (user.role === 'MAIN_ADMIN') {
       const nextTokenVersion = (typeof user.tokenVersion === 'number' ? user.tokenVersion : 1) + 1;
-      await withTenant('PP', () =>
+      await withPrimary(() =>
         User.updateOne(
           { _id: user._id },
           {
@@ -476,7 +476,7 @@ router.post('/change-password', authenticate, async (req: Request, res: Response
     }
 
     const requestedAt = new Date();
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       User.updateOne(
         { _id: user._id },
         {
@@ -497,7 +497,7 @@ router.post('/change-password', authenticate, async (req: Request, res: Response
         ? ['MAIN_ADMIN']
         : ['MAIN_ADMIN', 'BRANCH_ADMIN'];
 
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Notification.create({
         recipientRoles: approverRoles,
         recipientBranchId: branchObj?._id || null,
@@ -604,7 +604,7 @@ router.post('/logout-all', authenticate, async (req: Request, res: Response) => 
       res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can log out all users' });
       return;
     }
-    const result = await withTenant('PP', () =>
+    const result = await withPrimary(() =>
       User.updateMany({}, { $inc: { tokenVersion: 1 }, $set: { isExplicitlyOffline: true } })
     );
     await markUserOffline();

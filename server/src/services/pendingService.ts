@@ -66,7 +66,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
 
   // Auto-mark past due installments & sync LIVE_OD / CLOSED_OD per-tenant with 5-minute throttle
   const store = tenantContext.getStore();
-  const tenantKey = store?.isSecondaryCluster ? 'MD' : (branchId ? String(branchId) : 'PP');
+  const tenantKey = branchId ? String(branchId) : (store?.branchId || 'PRIMARY');
   const nowMs = Date.now();
   const lastSync = lastOverdueSyncMap.get(tenantKey) || 0;
   if (nowMs - lastSync > SYNC_INTERVAL_MS) {

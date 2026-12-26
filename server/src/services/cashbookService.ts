@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { Branch } from '../models/Branch';
 import { CashTransaction, TransactionType, AccountType } from '../models/CashTransaction';
-import { withTenant } from '../config/tenantContext';
+import { withTenant, withPrimary } from '../config/tenantContext';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 
 export interface RecordCashbookEntryInput {
@@ -44,7 +44,7 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
   // Atomically update branch balance first so we get the accurate runningBalance
   const delta = type === 'CREDIT' ? numAmount : -numAmount;
   const incField = accountType === 'CASH' ? 'cashBalance' : 'bankBalance';
-  const branch = await withTenant('PP', () =>
+  const branch = await withPrimary(() =>
     Branch.findByIdAndUpdate(
       branchId,
       { $inc: { [incField]: delta } },
@@ -78,7 +78,7 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     });
     return savedTx;
   } catch (err) {
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       Branch.findByIdAndUpdate(branchId, { $inc: { [incField]: -delta } })
     ).catch(() => null);
     throw err;
@@ -109,8 +109,8 @@ export async function recordBranchTransferSideEntry(opts: {
     transactionDate,
     transferNumber
   } = opts;
-  const sourceBranch = await withTenant('PP', () => Branch.findById(sourceBranchId));
-  const destBranch = await withTenant('PP', () => Branch.findById(destinationBranchId));
+  const sourceBranch = await withPrimary(() => Branch.findById(sourceBranchId));
+  const destBranch = await withPrimary(() => Branch.findById(destinationBranchId));
 
   if (!sourceBranch || !destBranch) {
     throw new Error('Invalid source or destination branch');
@@ -193,7 +193,7 @@ export async function adjustBranchCurrentAccountBalance(
 ): Promise<boolean> {
   const { currentAccountId, referenceNo = '', delta, fallbackSingleCa = false } = opts;
   if (!branchId || !Number.isFinite(delta) || delta === 0) return false;
-  const branchDoc = await withTenant('PP', () => Branch.findById(branchId)).catch(() => null);
+  const branchDoc = await withPrimary(() => Branch.findById(branchId)).catch(() => null);
   if (!branchDoc || !Array.isArray(branchDoc.currentAccounts) || branchDoc.currentAccounts.length === 0) {
     return false;
   }
@@ -213,7 +213,7 @@ export async function adjustBranchCurrentAccountBalance(
   branchDoc.currentAccounts[targetIdx].balance = Number(branchDoc.currentAccounts[targetIdx].balance || 0) + delta;
   branchDoc.caUpdatedAt = new Date();
   branchDoc.markModified('currentAccounts');
-  await withTenant('PP', () => branchDoc.save()).catch(() => {});
+  await withPrimary(() => branchDoc.save()).catch(() => {});
   return true;
 }
 

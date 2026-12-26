@@ -17,7 +17,7 @@ import { getFullDailyLedger, onLedgerCacheInvalidate } from './cashbookRoutes';
 import { ReportService } from '../services/reportService';
 import { authenticate } from '../middleware/auth';
 import { enforceBranchScope, requirePagePermission } from '../middleware/roles';
-import { getSecondaryConnection, withTenant } from '../config/tenantContext';
+import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { resolveScopedBranchId, mapAcrossUserBranches } from '../utils/branchScope';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { ACTIVE_PORTFOLIO_STATUSES, DISBURSED_LOAN_STATUSES, isLastInstallmentCrossed } from '../utils/loanStatus';
@@ -188,10 +188,9 @@ export function invalidateDashboardCache(
       const snapQuery: any = cutoffKey
         ? { $or: [{ dateKey: { $gte: cutoffKey } }, { isHistorical: { $ne: true } }] }
         : { $or: [{ dateKey: { $gte: todayKey } }, { isHistorical: { $ne: true } }] };
-      const p = Promise.all([
-        withTenant('PP', () => DashboardSnapshot.deleteMany(snapQuery)),
-        getSecondaryConnection() ? withTenant('SECONDARY', () => DashboardSnapshot.deleteMany(snapQuery)) : Promise.resolve()
-      ]).catch(() => {});
+      const p = Promise.all(
+        getAllTenantTargets().map((t) => withTenant(t.key, () => DashboardSnapshot.deleteMany(snapQuery)))
+      ).catch(() => {});
       trackPendingInvalidation(p);
       return p;
     }
@@ -203,31 +202,20 @@ export function invalidateDashboardCache(
       cutoffKey && cutoffKey < todayKey
         ? { dateKey: { $gte: cutoffKey, $lt: todayKey }, isHistorical: true }
         : null;
-    const p = Promise.all([
-      ...(histDelete
-        ? [
-            withTenant('PP', () => DashboardSnapshot.deleteMany(histDelete)),
-            getSecondaryConnection() ? withTenant('SECONDARY', () => DashboardSnapshot.deleteMany(histDelete)) : Promise.resolve()
-          ]
-        : []),
-      withTenant('PP', () =>
-        DashboardSnapshot.updateMany(
-          { dateKey: todayKey, isHistorical: { $ne: true } },
-          { $addToSet: { dirtySlices: { $each: targetSlices } } }
-        )
-      ),
-      getSecondaryConnection()
-        ? withTenant('SECONDARY', () =>
-            DashboardSnapshot.updateMany(
-              { dateKey: todayKey, isHistorical: { $ne: true } },
-              { $addToSet: { dirtySlices: { $each: targetSlices } } }
-            )
+    const p = Promise.all(
+      getAllTenantTargets().flatMap((t) => [
+        ...(histDelete ? [withTenant(t.key, () => DashboardSnapshot.deleteMany(histDelete))] : []),
+        withTenant(t.key, () =>
+          DashboardSnapshot.updateMany(
+            { dateKey: todayKey, isHistorical: { $ne: true } },
+            { $addToSet: { dirtySlices: { $each: targetSlices } } }
           )
-        : Promise.resolve()
-    ]).catch(() => {});
+        )
+      ])
+    ).catch(() => {});
     trackPendingInvalidation(p);
     if (!options?.skipPrewarm && process.env.NODE_ENV !== 'test') {
-      void withTenant('PP', () => Branch.find({ active: true }).select('_id').lean())
+      void withPrimary(() => Branch.find({ active: true }).select('_id').lean())
         .then((bs: any[]) => scheduleBranchPrewarm((bs || []).map((b) => String(b._id))))
         .catch(() => {});
     }
@@ -548,7 +536,7 @@ async function computePortfolioSlice(targetBranchId: any, todayDateKey: string) 
 
   const [selectedBranch, totalCustomers, activeGroups, activeLoanResult, loanFinancialsAgg, pendingApprovals] =
     await Promise.all([
-      targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).select('bankBalance').lean()) : Promise.resolve(null),
+      targetBranchId ? withPrimary(() => Branch.findById(targetBranchId).select('bankBalance').lean()) : Promise.resolve(null),
       Customer.countDocuments(query),
       Group.countDocuments({ ...query, status: 'LIVE' }),
       Loan.find({ ...query, status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] } })
@@ -769,7 +757,7 @@ async function computeCashbookSlice(targetBranchId: any, todayDateKey: string, k
   if (!targetBranchId) return { totalCashBalance: 0 };
   const [ledgerSummary, selectedBranch] = await Promise.all([
     getFullDailyLedger(targetBranchId, todayDateKey, true, knownBranchCode).catch(() => null),
-    withTenant('PP', () => Branch.findById(targetBranchId).select('cashBalance').lean()).catch(() => null)
+    withPrimary(() => Branch.findById(targetBranchId).select('cashBalance').lean()).catch(() => null)
   ]);
   const totalCashBalance = ledgerSummary
     ? Math.max(0, ledgerSummary.closingBalance || 0)
@@ -829,22 +817,16 @@ async function computeTransfersSlice(targetBranchId: any) {
   }
   const bObjId = new mongoose.Types.ObjectId(String(targetBranchId));
   const [trfIn, trfOut, pendingIncomingTransfers] = await Promise.all([
-    Promise.all([
-      withTenant('PP', () =>
-        BranchTransfer.aggregate([
-          { $match: { destinationBranchId: bObjId, status: 'COMPLETED', direction: { $ne: 'OUTGOING' } } },
-          { $group: { _id: null, total: { $sum: '$amount' } } }
-        ])
-      ),
-      getSecondaryConnection()
-        ? withTenant('SECONDARY', () =>
-            BranchTransfer.aggregate([
-              { $match: { destinationBranchId: bObjId, status: 'COMPLETED', direction: 'INCOMING' } },
-              { $group: { _id: null, total: { $sum: '$amount' } } }
-            ])
-          )
-        : Promise.resolve([])
-    ]).then(([a, b]) => [{ total: (a[0]?.total || 0) + (b[0]?.total || 0) }]),
+    Promise.all(
+      getAllTenantTargets().map((t) =>
+        withTenant(t.key, () =>
+          BranchTransfer.aggregate([
+            { $match: { destinationBranchId: bObjId, status: 'COMPLETED', direction: { $ne: 'OUTGOING' } } },
+            { $group: { _id: null, total: { $sum: '$amount' } } }
+          ])
+        )
+      )
+    ).then((results) => [{ total: results.reduce((sum, rows) => sum + (rows?.[0]?.total || 0), 0) }]),
     Promise.all([
       withTenant(String(targetBranchId), () =>
         BranchTransfer.aggregate([
@@ -852,7 +834,7 @@ async function computeTransfersSlice(targetBranchId: any) {
           { $group: { _id: null, total: { $sum: '$amount' } } }
         ])
       ),
-      withTenant('PP', () =>
+      withPrimary(() =>
         BranchTransfer.aggregate([
           { $match: { sourceBranchId: bObjId, status: { $in: ['PENDING', 'COMPLETED'] }, direction: { $exists: false } } },
           { $group: { _id: null, total: { $sum: '$amount' } } }
@@ -873,7 +855,7 @@ async function computeTransfersSlice(targetBranchId: any) {
           .sort({ sentDate: -1, transferDate: -1 })
           .lean()
       ),
-      withTenant('PP', () => Branch.find({}).select('_id name code').lean())
+      withPrimary(() => Branch.find({}).select('_id name code').lean())
     ]).then(([pendingDocs, allBranchList]) => {
       const bLookup = new Map<string, any>(allBranchList.map((b: any) => [String(b._id), b]));
       return pendingDocs.map((d: any) => ({
@@ -975,7 +957,7 @@ async function computeBranchMetricsAsOfDate(
     pendingApprovals,
     ledgerSummary
   ] = await Promise.all([
-    targetBranchId ? withTenant('PP', () => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
+    targetBranchId ? withPrimary(() => Branch.findById(targetBranchId).lean()) : Promise.resolve(null),
     Customer.countDocuments({ ...query, createdAt: { $lte: dayEnd } }),
     Group.countDocuments({ ...query, createdAt: { $lte: dayEnd }, status: 'LIVE' }),
     Loan.find({
@@ -1600,7 +1582,7 @@ router.get('/metrics', async (req: Request, res: Response) => {
     }
 
     // Consolidated across permitted active branches
-    const allBranches = await withTenant('PP', () => Branch.find({ active: true }).select('_id code').sort({ createdAt: 1 }).lean());
+    const allBranches = await withPrimary(() => Branch.find({ active: true }).select('_id code').sort({ createdAt: 1 }).lean());
     const branches = allBranches.filter((b: any) =>
       req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'dashboard', b._id), 'VIEW')
     );
@@ -1840,7 +1822,7 @@ router.get('/charts', async (req: Request, res: Response) => {
     // Branch performance comparison (for users with dashboard permission)
     const branchComparison: any[] = [];
     const todayDateKey = getIstDateKey();
-    const allBranches = await withTenant('PP', () => Branch.find({ active: true }).lean());
+    const allBranches = await withPrimary(() => Branch.find({ active: true }).lean());
     const branches = allBranches.filter((b: any) =>
       req.user?.role === 'MAIN_ADMIN' || hasMinPermission(getUserPagePermission(req.user, 'dashboard', b._id), 'VIEW')
     );
@@ -1909,7 +1891,7 @@ export async function warmRecentDashboardSnapshots(
   if (snapshotWarmupInFlight) return snapshotWarmupInFlight;
   snapshotWarmupInFlight = (async () => {
     const { todayKey, dateKeys } = buildIstDateKeysBack(days, includeToday);
-    const branches: any[] = await withTenant('PP', () =>
+    const branches: any[] = await withPrimary(() =>
       Branch.find({ active: true }).select('_id code name').sort({ createdAt: 1 }).lean()
     );
     let generated = 0;

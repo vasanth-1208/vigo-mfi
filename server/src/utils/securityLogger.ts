@@ -1,7 +1,7 @@
 import { Request } from 'express';
 import mongoose from 'mongoose';
 import { AuthSecurityLog, SecurityEventType } from '../models/AuthSecurityLog';
-import { withTenant } from '../config/tenantContext';
+import { withPrimary } from '../config/tenantContext';
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -82,7 +82,7 @@ export async function recordSecurityEvent(input: RecordSecurityEventInput): Prom
       input.clientType ??
       (hdrClient === 'PWA' ? 'PWA' : hdrClient === 'BROWSER' ? 'BROWSER' : null);
 
-    await withTenant('PP', () =>
+    await withPrimary(() =>
       AuthSecurityLog.create({
         eventType: input.eventType,
         targetUserId: toOptionalObjectId(input.targetUserId),

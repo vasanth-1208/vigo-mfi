@@ -15,7 +15,7 @@ import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsRe
 import { getNextReceiptNumber } from '../services/receiptService';
 import { createNotification } from '../services/notificationService';
 import { invalidateLedgerCache, onLedgerCacheInvalidate } from './cashbookRoutes';
-import { isSecondaryBranch, tenantContext, withTenant } from '../config/tenantContext';
+import { tenantContext, withPrimary, withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
 import {
@@ -91,9 +91,10 @@ onLedgerCacheInvalidate((branchId, _cutoffKey, slices) => {
 });
 
 const getCollectionsTenantKey = (req: Request): string => {
-  if (tenantContext.getStore()?.isSecondaryCluster) return 'SECONDARY';
-  const branchHint = String(req.query.branchId || req.headers['x-branch-id'] || req.user?.branchId || '');
-  return isSecondaryBranch(branchHint) ? 'SECONDARY' : 'PP';
+  const store = tenantContext.getStore();
+  if (store?.branchId) return String(store.branchId);
+  const branchHint = String(req.query.branchId || req.headers['x-branch-id'] || req.user?.branchId || '').trim();
+  return branchHint || 'PRIMARY';
 };
 
 const ROUTE_LOAN_SELECT =
@@ -1168,7 +1169,7 @@ router.get('/staff-list', async (req: Request, res: Response) => {
       branchFilter.branchId = targetBranch;
     }
 
-    const staff = await withTenant('PP', () =>
+    const staff = await withPrimary(() =>
       User.find({ ...branchFilter, role: 'COLLECTION_STAFF', active: true })
         .select('_id name username role branchId phone')
         .sort({ name: 1 })
@@ -1700,7 +1701,7 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
 
     const perBranchStaff = await mapAcrossUserBranches(req, targetBranchId, 'collections', async (branch) => {
       const branchFilter: any = branch._id ? { branchId: branch._id } : {};
-      const staffList = await withTenant('PP', () =>
+      const staffList = await withPrimary(() =>
         User.find({ ...branchFilter, active: true }).select('-passwordHash').sort({ role: 1, name: 1 })
       );
 
@@ -2258,7 +2259,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
   let attempts = 0;
   while (attempts < 5) {
     try {
-      const loanBranch = await withTenant('PP', () => Branch.findById(loan.branchId));
+      const loanBranch = await withPrimary(() => Branch.findById(loan.branchId));
       const receiptNumber = await getNextReceiptNumber(loanBranch?.code || 'PP');
       payment = await Payment.create({
         receiptNumber,
@@ -2615,7 +2616,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
     }
 
     const [loanBranch, loans] = await Promise.all([
-      withTenant('PP', () => Branch.findById(grp.branchId).select('code').lean()),
+      withPrimary(() => Branch.findById(grp.branchId).select('code').lean()),
       Loan.find(loanFilter)
     ]);
 
@@ -3189,7 +3190,7 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
 
   // Adjust branch cash/bank balance: deduct full payment amount, restore reversed discount expense & savings refund outflows
   const netBranchDelta = payment.amount - reversedDiscountExpenseAmt;
-  const branch = await withTenant('PP', () => Branch.findById(payment.branchId));
+  const branch = await withPrimary(() => Branch.findById(payment.branchId));
   if (branch) {
     if (payment.paymentMethod === 'CASH') {
       branch.cashBalance = (branch.cashBalance || 0) - netBranchDelta + reversedSavingsRefundCash;
@@ -3322,13 +3323,13 @@ router.post('/reversal-requests', requirePagePermission('collections', 'EDIT'), 
         Loan.findById(payment.loanId).select('loanNumber').lean(),
         Customer.findById(payment.customerId).select('name customerId phone').lean(),
         payment.groupId ? Group.findById(payment.groupId).select('name groupCode').lean() : Promise.resolve(null),
-        payment.collectorId ? withTenant('PP', () => User.findById(payment.collectorId).select('name').lean()) : Promise.resolve(null),
+        payment.collectorId ? withPrimary(() => User.findById(payment.collectorId).select('name').lean()) : Promise.resolve(null),
         Installment.find({
           _id: { $in: (payment.allocations || []).map((a: any) => a.installmentId).filter(Boolean) }
         })
           .select('_id installmentNumber dueDate')
           .lean(),
-        withTenant('PP', () => Branch.findById(payment.branchId).select('_id name code').lean())
+        withPrimary(() => Branch.findById(payment.branchId).select('_id name code').lean())
       ]);
 
       const instLookup = new Map<string, any>(instDocs.map((i: any) => [String(i._id), i]));
@@ -3488,7 +3489,7 @@ router.post('/reversal-requests/:id/approve', async (req: Request, res: Response
       await delReq.save();
 
       const [branch, loanDoc] = await Promise.all([
-        withTenant('PP', () => Branch.findById(delReq.branchId).select('_id name code').lean()),
+        withPrimary(() => Branch.findById(delReq.branchId).select('_id name code').lean()),
         delReq.loanId ? Loan.findById(delReq.loanId).select('repaymentFrequency collectionDay').lean() : Promise.resolve(null)
       ]);
       const isMonthlyLoanDoc = Boolean(

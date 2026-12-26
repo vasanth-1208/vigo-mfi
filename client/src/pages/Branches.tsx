@@ -1,8 +1,24 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Building2, Plus, Phone, MapPin, Wallet, BookOpen, Edit3, Trash2, X } from 'lucide-react';
+import {
+  Building2,
+  Plus,
+  Phone,
+  MapPin,
+  Wallet,
+  BookOpen,
+  Edit3,
+  Trash2,
+  X,
+  Database,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Eye,
+  EyeOff
+} from 'lucide-react';
 import { api } from '../services/api';
-import { useBranch } from '../context/appContexts';
+import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { sanitizePhoneInput, validateOptionalPhone10, validateBranchCode } from '../utils/phoneValidation';
 import { BranchCardConfig, EMPTY_COLLECTION_CARD_CONFIG, mergeCardConfig } from '../utils/collectionCardConfig';
@@ -10,20 +26,28 @@ import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 
 export const Branches: React.FC = () => {
+  const { user } = useAuth();
+  const isMainAdmin = user?.role === 'MAIN_ADMIN';
   const { refreshBranches } = useBranch();
   const { canCreate, canEdit, canDelete } = usePagePermission('branches');
   const queryClient = useQueryClient();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [showCreateUri, setShowCreateUri] = useState(false);
+  const [createDbTest, setCreateDbTest] = useState<{ testing: boolean; ok?: boolean; message?: string } | null>(null);
   const [formData, setFormData] = useState({
     code: '',
     name: '',
     address: '',
     phone: '',
+    dbMode: 'PRIMARY' as 'PRIMARY' | 'DEDICATED',
+    mongoUri: '',
     currentAccounts: [{ label: 'Primary CA', accountNumber: '', balance: 0 }] as Array<{ label: string; accountNumber: string; balance: number }>
   });
 
   // Edit Branch State (Admin Only - All Fields)
   const [editingBranch, setEditingBranch] = useState<any | null>(null);
+  const [showEditUri, setShowEditUri] = useState(false);
+  const [editDbTest, setEditDbTest] = useState<{ testing: boolean; ok?: boolean; message?: string } | null>(null);
   const [editBranchForm, setEditBranchForm] = useState<{
     code: string;
     name: string;
@@ -33,6 +57,8 @@ export const Branches: React.FC = () => {
     cashBalance: number | string;
     bankBalance: number | string;
     active: boolean;
+    dbMode: 'PRIMARY' | 'DEDICATED';
+    mongoUri: string;
     cardConfig: BranchCardConfig;
   }>({
     code: '',
@@ -43,6 +69,8 @@ export const Branches: React.FC = () => {
     cashBalance: 0,
     bankBalance: 0,
     active: true,
+    dbMode: 'PRIMARY',
+    mongoUri: '',
     cardConfig: { ...EMPTY_COLLECTION_CARD_CONFIG }
   });
   const [editBranchError, setEditBranchError] = useState('');
@@ -59,11 +87,15 @@ export const Branches: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['branches'] });
       refreshBranches();
       setIsModalOpen(false);
+      setCreateDbTest(null);
+      setShowCreateUri(false);
       setFormData({
         code: '',
         name: '',
         address: '',
         phone: '',
+        dbMode: 'PRIMARY',
+        mongoUri: '',
         currentAccounts: [{ label: 'Primary CA', accountNumber: '', balance: 0 }]
       });
     },
@@ -98,8 +130,43 @@ export const Branches: React.FC = () => {
     }
   });
 
+  const handleTestMongoUri = async (mode: 'create' | 'edit') => {
+    const uri = (mode === 'create' ? formData.mongoUri : editBranchForm.mongoUri).trim();
+    const excludeId = mode === 'edit' ? editingBranch?._id : undefined;
+    if (!uri) {
+      const msg = { testing: false, ok: false, message: 'Enter a MongoDB URI first.' };
+      if (mode === 'create') setCreateDbTest(msg);
+      else setEditDbTest(msg);
+      return;
+    }
+    if (mode === 'create') setCreateDbTest({ testing: true });
+    else setEditDbTest({ testing: true });
+    try {
+      const res: any = await api.testBranchConnection(uri, excludeId);
+      const status = {
+        testing: false,
+        ok: Boolean(res?.ok),
+        message: res?.ok
+          ? `Connected (${res.latencyMs}ms) • ${res.maskedHost}`
+          : res?.message || 'Connection test failed'
+      };
+      if (mode === 'create') setCreateDbTest(status);
+      else setEditDbTest(status);
+    } catch (err: any) {
+      const status = {
+        testing: false,
+        ok: false,
+        message: err?.message || 'Connection test failed'
+      };
+      if (mode === 'create') setCreateDbTest(status);
+      else setEditDbTest(status);
+    }
+  };
+
   const handleOpenEditBranch = (b: any) => {
     setEditingBranch(b);
+    setEditDbTest(null);
+    setShowEditUri(false);
     const existingCAs = Array.isArray(b.currentAccounts) && b.currentAccounts.length > 0
       ? b.currentAccounts.map((ca: any) => ({
           _id: ca._id,
@@ -119,6 +186,8 @@ export const Branches: React.FC = () => {
       cashBalance: b.cashBalance ?? 0,
       bankBalance: b.bankBalance ?? 0,
       active: b.active !== false,
+      dbMode: b.dbMode === 'DEDICATED' ? 'DEDICATED' : 'PRIMARY',
+      mongoUri: '',
       cardConfig: mergeCardConfig(b.cardConfig, b)
     });
     setEditBranchError('');
@@ -172,6 +241,13 @@ export const Branches: React.FC = () => {
       setEditBranchError('Bank Balance cannot be negative.');
       return;
     }
+    const existingMode = editingBranch?.dbMode === 'DEDICATED' ? 'DEDICATED' : 'PRIMARY';
+    const nextDbMode = isMainAdmin ? editBranchForm.dbMode : existingMode;
+    const trimmedUri = editBranchForm.mongoUri.trim();
+    if (isMainAdmin && nextDbMode === 'DEDICATED' && existingMode !== 'DEDICATED' && !trimmedUri) {
+      setEditBranchError('MongoDB URI is required when enabling Dedicated Database mode.');
+      return;
+    }
     const cleanedCAs = editBranchForm.currentAccounts
       .map((ca) => ({
         ...(ca._id ? { _id: ca._id } : {}),
@@ -181,10 +257,19 @@ export const Branches: React.FC = () => {
       }))
       .filter((ca) => ca.accountNumber.length > 0);
     const fallbackBank = Number.isFinite(parsedBank) ? parsedBank : 0;
+    const dbPayload =
+      isMainAdmin && (nextDbMode !== existingMode || trimmedUri.length > 0)
+        ? {
+            dbMode: nextDbMode,
+            ...(trimmedUri.length > 0 ? { mongoUri: trimmedUri } : {})
+          }
+        : {};
+    const { dbMode: _omitMode, mongoUri: _omitUri, ...restEditForm } = editBranchForm;
     updateBranchMutation.mutate({
       id: editingBranch._id,
       data: {
-        ...editBranchForm,
+        ...restEditForm,
+        ...dbPayload,
         code: cleanCode,
         name: cleanName,
         address: editBranchForm.address.trim(),
@@ -246,6 +331,10 @@ export const Branches: React.FC = () => {
         return;
       }
     }
+    if (isMainAdmin && formData.dbMode === 'DEDICATED' && !formData.mongoUri.trim()) {
+      uiAlert('Please enter a MongoDB URI for Dedicated Database mode.');
+      return;
+    }
     const cleanedCAs = formData.currentAccounts
       .map((ca) => ({
         label: (ca.label || '').trim() || 'CA',
@@ -259,7 +348,13 @@ export const Branches: React.FC = () => {
       address: formData.address.trim(),
       phone: formData.phone.trim(),
       currentAccounts: cleanedCAs,
-      currentAccountNumber: cleanedCAs[0]?.accountNumber || ''
+      currentAccountNumber: cleanedCAs[0]?.accountNumber || '',
+      ...(isMainAdmin
+        ? {
+            dbMode: formData.dbMode,
+            ...(formData.dbMode === 'DEDICATED' ? { mongoUri: formData.mongoUri.trim() } : {})
+          }
+        : {})
     });
   };
 
@@ -399,6 +494,29 @@ export const Branches: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <Phone className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0" />
                   <span className="font-mono">{b.phone || 'Phone not configured'}</span>
+                </div>
+                <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                  <Database className={`w-3.5 h-3.5 shrink-0 ${b.hasDedicatedDb ? 'text-emerald-600 dark:text-emerald-400' : 'text-stone-400 dark:text-stone-500'}`} />
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      b.hasDedicatedDb
+                        ? b.dbConnected !== false
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700/60'
+                          : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-700/60'
+                        : 'bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733]'
+                    }`}
+                  >
+                    {b.hasDedicatedDb
+                      ? b.dbConnected !== false
+                        ? 'Dedicated DB • Connected'
+                        : 'Dedicated DB • Offline'
+                      : 'Shared Primary DB'}
+                  </span>
+                  {b.dbHostMasked && (
+                    <span className="font-mono text-[10px] text-stone-500 dark:text-stone-400 truncate max-w-[210px]" title={b.dbHostMasked}>
+                      {b.dbHostMasked}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -572,6 +690,104 @@ export const Branches: React.FC = () => {
                   className="w-full px-3 py-2 bg-[#f9fcfa] dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] text-stone-900 dark:text-stone-100 placeholder:text-stone-400 dark:placeholder:text-stone-600 rounded-xl focus:outline-none focus:border-emerald-500"
                 />
               </div>
+
+              {isMainAdmin && (
+                <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-[#cde0d3] dark:border-[#244733] space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black text-emerald-900 dark:text-emerald-200 uppercase tracking-wide">
+                    <Database className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Database Storage (Main Admin)</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormData({ ...formData, dbMode: 'PRIMARY' });
+                        setCreateDbTest(null);
+                      }}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                        formData.dbMode === 'PRIMARY'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                          : 'bg-white dark:bg-[#09150e] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
+                      }`}
+                    >
+                      <div>Shared Primary DB</div>
+                      <div className="text-[10px] font-normal opacity-80">Scoped by Branch ID</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, dbMode: 'DEDICATED' })}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                        formData.dbMode === 'DEDICATED'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                          : 'bg-white dark:bg-[#09150e] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
+                      }`}
+                    >
+                      <div>Dedicated MongoDB</div>
+                      <div className="text-[10px] font-normal opacity-80">Own cluster / DB URI</div>
+                    </button>
+                  </div>
+
+                  {formData.dbMode === 'DEDICATED' && (
+                    <div className="space-y-2 pt-1">
+                      <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300">
+                        MongoDB Connection URI *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showCreateUri ? 'text' : 'password'}
+                          value={formData.mongoUri}
+                          onChange={(e) => {
+                            setFormData({ ...formData, mongoUri: e.target.value });
+                            setCreateDbTest(null);
+                          }}
+                          placeholder="mongodb+srv://user:pass@cluster.mongodb.net/branch_db"
+                          className="w-full pl-3 pr-9 py-2 bg-white dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-lg font-mono text-[11px] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateUri(!showCreateUri)}
+                          className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                          title={showCreateUri ? 'Hide URI' : 'Show URI'}
+                        >
+                          {showCreateUri ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTestMongoUri('create')}
+                          disabled={createDbTest?.testing}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#09150e] hover:bg-emerald-100 dark:hover:bg-[#173122] text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-[#244733] rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {createDbTest?.testing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Database className="w-3.5 h-3.5" />
+                          )}
+                          <span>{createDbTest?.testing ? 'Testing...' : 'Test Connection'}</span>
+                        </button>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400">AES-256 encrypted at rest</span>
+                      </div>
+                      {createDbTest && !createDbTest.testing && (
+                        <div
+                          className={`flex items-start gap-1.5 p-2 rounded-lg text-[11px] font-semibold border ${
+                            createDbTest.ok
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                          }`}
+                        >
+                          {createDbTest.ok ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          )}
+                          <span>{createDbTest.message}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
                 <button
@@ -791,6 +1007,117 @@ export const Branches: React.FC = () => {
                   <option value="INACTIVE" className="dark:bg-[#112419]">INACTIVE (Closed / Suspended)</option>
                 </select>
               </div>
+
+              {isMainAdmin && (
+                <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-[#cde0d3] dark:border-[#244733] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-black text-emerald-900 dark:text-emerald-200 uppercase tracking-wide">
+                      <Database className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                      <span>Database Storage (Main Admin)</span>
+                    </div>
+                    {editingBranch?.dbHostMasked && (
+                      <span className="font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-300 truncate max-w-[165px]" title={editingBranch.dbHostMasked}>
+                        {editingBranch.dbHostMasked}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditBranchForm({ ...editBranchForm, dbMode: 'PRIMARY' });
+                        setEditDbTest(null);
+                      }}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                        editBranchForm.dbMode === 'PRIMARY'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                          : 'bg-white dark:bg-[#09150e] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
+                      }`}
+                    >
+                      <div>Shared Primary DB</div>
+                      <div className="text-[10px] font-normal opacity-80">Scoped by Branch ID</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditBranchForm({ ...editBranchForm, dbMode: 'DEDICATED' })}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                        editBranchForm.dbMode === 'DEDICATED'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                          : 'bg-white dark:bg-[#09150e] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] hover:bg-[#edf5ef] dark:hover:bg-[#173122]'
+                      }`}
+                    >
+                      <div>Dedicated MongoDB</div>
+                      <div className="text-[10px] font-normal opacity-80">Own cluster / DB URI</div>
+                    </button>
+                  </div>
+
+                  {editBranchForm.dbMode === 'DEDICATED' && (
+                    <div className="space-y-2 pt-1">
+                      <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300">
+                        {editingBranch?.dbMode === 'DEDICATED'
+                          ? 'Replace MongoDB URI (Leave blank to keep existing)'
+                          : 'MongoDB Connection URI *'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showEditUri ? 'text' : 'password'}
+                          value={editBranchForm.mongoUri}
+                          onChange={(e) => {
+                            setEditBranchForm({ ...editBranchForm, mongoUri: e.target.value });
+                            setEditDbTest(null);
+                          }}
+                          placeholder={
+                            editingBranch?.dbMode === 'DEDICATED'
+                              ? 'Leave blank to keep current saved URI...'
+                              : 'mongodb+srv://user:pass@cluster.mongodb.net/branch_db'
+                          }
+                          className="w-full pl-3 pr-9 py-2 bg-white dark:bg-[#09150e] border border-[#cde0d3] dark:border-[#244733] rounded-lg font-mono text-[11px] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEditUri(!showEditUri)}
+                          className="absolute right-2.5 top-2 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 cursor-pointer"
+                          title={showEditUri ? 'Hide URI' : 'Show URI'}
+                        >
+                          {showEditUri ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTestMongoUri('edit')}
+                          disabled={editDbTest?.testing}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#09150e] hover:bg-emerald-100 dark:hover:bg-[#173122] text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-[#244733] rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {editDbTest?.testing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Database className="w-3.5 h-3.5" />
+                          )}
+                          <span>{editDbTest?.testing ? 'Testing...' : 'Test Connection'}</span>
+                        </button>
+                        <span className="text-[10px] text-stone-500 dark:text-stone-400">Locked once loans/customers exist</span>
+                      </div>
+                      {editDbTest && !editDbTest.testing && (
+                        <div
+                          className={`flex items-start gap-1.5 p-2 rounded-lg text-[11px] font-semibold border ${
+                            editDbTest.ok
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800'
+                          }`}
+                        >
+                          {editDbTest.ok ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          )}
+                          <span>{editDbTest.message}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="p-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-[#cde0d3] dark:border-[#244733] space-y-2">
                 <div className="text-[11px] font-black text-emerald-900 dark:text-emerald-200 uppercase tracking-wide">

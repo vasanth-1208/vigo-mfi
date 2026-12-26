@@ -17,7 +17,7 @@ import {
   requirePagePermission
 } from '../middleware/roles';
 import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
-import { tenantContext, withTenant, isSecondaryBranch } from '../config/tenantContext';
+import { tenantContext, withPrimary, withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import {
   validatePhone10,
@@ -933,7 +933,7 @@ router.get('/check-duplicate', requireDuplicateCheckView, async (req: Request, r
     }
 
     const dupBranch = existingCustomer.branchId
-      ? await withTenant('PP', () => Branch.findById(existingCustomer.branchId).select('name code').lean()).catch(() => null)
+      ? await withPrimary(() => Branch.findById(existingCustomer.branchId).select('name code').lean()).catch(() => null)
       : null;
 
     const { fieldLabel: matchedField, matchedValue } = detectMatch(existingCustomer);
@@ -985,7 +985,7 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
     const custBranchCode = located.tenant;
     const [branchObj, { loans, activeLoan, installments, payments, followUps }] = await Promise.all([
       rawBranchId
-        ? withTenant('PP', () => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
+        ? withPrimary(() => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
         : Promise.resolve(null),
       withTenant(custBranchCode, async () => {
         const [lList, fUps] = await Promise.all([
@@ -1124,7 +1124,7 @@ router.post('/', requirePagePermission('customers', 'EDIT'), async (req: Request
     }
     if (!assertBranchActionPermission(req, res, 'customers', 'EDIT', branchId)) return;
 
-    const branch = await withTenant('PP', () => Branch.findById(branchId));
+    const branch = await withPrimary(() => Branch.findById(branchId));
     const customerId = await getNextCustomerId(branch?.code || 'PP');
 
     const customer = await Customer.create({
