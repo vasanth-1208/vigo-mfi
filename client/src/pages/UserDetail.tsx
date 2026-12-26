@@ -1286,7 +1286,7 @@ export const UserDetail: React.FC = () => {
                         permCollectionsViewMode === mode
                           ? mode === 'MODERN'
                             ? 'bg-emerald-700 text-white shadow-xs'
-                            : 'bg-amber-600 text-stone-950 shadow-xs'
+                            : 'bg-amber-600 text-white shadow-xs'
                           : 'text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-[#173122]'
                       }`}
                     >

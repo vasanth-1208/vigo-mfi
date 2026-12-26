@@ -412,10 +412,10 @@ html.dark table tbody td {
   border-bottom: none !important;
 }
 
-/* Preserve crisp dark text if any amber/gold CTA uses text-stone-950 in Dark Mode */
-html.dark [class*="from-amber-"].text-stone-950,
-html.dark [class*="from-amber-"].text-stone-950 :is(span, svg) {
-  color: #0c0a09 !important;
+/* Keep crisp white text on gold/amber gradient CTAs & active nav items in Dark Mode */
+html.dark [class*="from-amber-"].text-white,
+html.dark [class*="from-amber-"].text-white :is(span, svg) {
+  color: #ffffff !important;
 }
 
 /* Boost muted light-mode text readability (WCAG AA contrast) without darkening decorative icons */

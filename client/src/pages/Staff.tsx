@@ -406,7 +406,7 @@ export const Staff: React.FC = () => {
               onClick={() => setRoleFilter(r)}
               className={`px-3 py-1.5 rounded-xl font-semibold transition cursor-pointer text-xs ${
                 roleFilter === r
-                  ? 'bg-[#163322] dark:bg-amber-500 text-amber-300 dark:text-stone-950 font-bold shadow-xs border border-emerald-800/60 dark:border-amber-400'
+                  ? 'bg-[#163322] dark:bg-amber-500 text-amber-300 dark:text-white font-bold shadow-xs border border-emerald-800/60 dark:border-amber-400'
                   : 'bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-stone-300 hover:bg-[#dcebe0] dark:hover:bg-[#244733] border border-[#cde0d3] dark:border-[#244733]'
               }`}
             >
