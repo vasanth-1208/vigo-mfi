@@ -1107,6 +1107,7 @@ async function computeCollectedEntriesForPeriod(opts: {
       groupName: p.groupId?.name || 'Unknown Group',
       groupCode: p.groupId?.groupCode || null,
       collectionDay: grpDay,
+      repaymentFrequency: String(p.loanId?.repaymentFrequency || (grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
       isOffRoute: Boolean(offRouteWeekdayStr && grpDay && grpDay !== offRouteWeekdayStr && (offRouteWeekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
       staffName: assignedNameStr,
       assignedStaffName: assignedNameStr,
@@ -1147,6 +1148,7 @@ async function computeCollectedEntriesForPeriod(opts: {
       groupName: inst.groupId?.name || 'Unknown Group',
       groupCode: inst.groupId?.groupCode || null,
       collectionDay: grpDay,
+      repaymentFrequency: String(inst.loanId?.repaymentFrequency || (grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
       isOffRoute: Boolean(offRouteWeekdayStr && grpDay && grpDay !== offRouteWeekdayStr && (offRouteWeekdayStr === 'MONTHLY' || grpDay !== 'MONTHLY')),
       staffName: inst.loanId?.assignedStaffName || inst.groupId?.staffName || 'Branch Staff',
       installmentNumbers: inst.installmentNumber ? [inst.installmentNumber] : [],
@@ -1347,6 +1349,10 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           (maxT: number, m: any) => Math.max(maxT, m.lastInstallmentDueDate ? new Date(m.lastInstallmentDueDate).getTime() : 0),
           0
         );
+        const dueUpToTodayTotal = memberRows.reduce((sum: number, m: any) => {
+          if (m.isBadDebt || m.installmentStatus === 'BAD_DEBT' || m.isCurrentPeriodPaid) return sum;
+          return sum + Math.max(0, Number(m.balanceDueUpToToday || 0));
+        }, 0);
 
         summaries.push({
           group: attachBranchRef(grp, branch),
@@ -1355,6 +1361,7 @@ router.get('/daily-sheet', async (req: Request, res: Response) => {
           remainingDue: groupRemaining,
           liveRemainingDue: groupLiveRemaining,
           paidAfterRoute: groupPaidAfterRoute,
+          dueUpToTodayTotal,
           outstandingTotal: groupOutstanding,
           latestLastInstallmentDate,
           members: memberRows
@@ -1559,6 +1566,10 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             (maxT: number, m: any) => Math.max(maxT, m.lastInstallmentDueDate ? new Date(m.lastInstallmentDueDate).getTime() : 0),
             0
           );
+          const dueUpToTodayTotal = memberRows.reduce((sum: number, m: any) => {
+            if (m.isBadDebt || m.installmentStatus === 'BAD_DEBT' || m.isCurrentPeriodPaid) return sum;
+            return sum + Math.max(0, Number(m.balanceDueUpToToday || 0));
+          }, 0);
 
           const summaryItem = {
             group: attachBranchRef(grp, branch),
@@ -1568,6 +1579,7 @@ router.get('/weekly-sheet', async (req: Request, res: Response) => {
             remainingDue: groupRemaining,
             liveRemainingDue: groupLiveRemaining,
             paidAfterRoute: groupPaidAfterRoute,
+            dueUpToTodayTotal,
             outstandingTotal: groupOutstanding,
             latestLastInstallmentDate,
             members: memberRows
@@ -2091,12 +2103,13 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     if (installmentId) {
       const targetInst = await Installment.findById(installmentId);
       if (targetInst) {
+        const instUnitLabel = (loan.repaymentFrequency === 'MONTHLY' || loan.collectionDay === 'MONTHLY') ? 'Month' : 'Week';
         if (targetInst.status === 'PAID' || (targetInst.balanceAmount || 0) <= 0) {
           const existingPaymentInfo = await getRecentPaymentInfo();
           return {
             status: 'CONFLICT',
             conflictReason: 'INSTALLMENT_ALREADY_PAID',
-            message: `Week #${targetInst.installmentNumber} was already marked paid while offline${existingPaymentInfo?.receiptNumber ? ` (${existingPaymentInfo.receiptNumber})` : ''}.`,
+            message: `${instUnitLabel} #${targetInst.installmentNumber} was already marked paid while offline${existingPaymentInfo?.receiptNumber ? ` (${existingPaymentInfo.receiptNumber})` : ''}.`,
             existingPaymentInfo
           };
         }
@@ -2111,7 +2124,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
           return {
             status: 'CONFLICT',
             conflictReason: 'PARTIAL_PAYMENT_CHANGED',
-            message: `Week #${targetInst.installmentNumber} remaining due changed online from ₹${expectedInstallmentBalance} to ₹${targetInst.balanceAmount}.`,
+            message: `${instUnitLabel} #${targetInst.installmentNumber} remaining due changed online from ₹${expectedInstallmentBalance} to ₹${targetInst.balanceAmount}.`,
             existingPaymentInfo
           };
         }

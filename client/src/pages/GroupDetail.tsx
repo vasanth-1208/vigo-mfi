@@ -8,7 +8,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
-import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
+import { formatMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatShortCustomerId, formatShortGroupCode, formatShortLoanNumber, validateShortOrCanonicalGroupCode } from '../utils/loanNumber';
 import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
 import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
@@ -390,7 +390,7 @@ export const GroupDetail: React.FC = () => {
                 <SortableTh label="Nominee & Phone" sortKey="nomineeName" sortState={memberSortState} onSort={toggleMemberSort} />
                 <SortableTh label="Loan Account" sortKey="loanNumber" sortState={memberSortState} onSort={toggleMemberSort} />
                 <SortableTh label="Loan Amount" sortKey="principal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
-                <SortableTh label="Total / Bal Weeks" sortKey="balanceWeeks" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
+                <SortableTh label={isMonthlyLoan(group) ? 'Total / Bal Months' : 'Total / Bal Weeks'} sortKey="balanceWeeks" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <SortableTh label="Paid" sortKey="totalPaid" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <SortableTh label="Outstanding" sortKey="outstandingTotal" sortState={memberSortState} onSort={toggleMemberSort} defaultDir="desc" />
                 <th className="px-4 py-3 text-right">Action</th>

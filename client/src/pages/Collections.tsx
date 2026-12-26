@@ -186,9 +186,14 @@ const getMemberExpectedDisplayForMode = (
   if (mode === 'OVERDUE' || (mode === 'ALL' && isClosedOdMemberRow(m))) {
     return Number(m?.totalOverdueDue ?? m?.expectedAmount ?? 0);
   }
-  return m?.routeExpected !== undefined
-    ? Number(m.routeExpected)
-    : Number(isCurrentPeriodPaid ? 0 : (m?.installmentExpected || m?.expectedAmount || m?.todayPaid || 0));
+  if (m?.routeExpected !== undefined) {
+    const routeExp = Number(m.routeExpected);
+    if (routeExp === 0 && !m?.hasScheduledOnRoute && !isCurrentPeriodPaid && Number(m?.balanceDueUpToToday || 0) > 0) {
+      return Number(m?.expectedAmount || m?.balanceDueUpToToday || 0);
+    }
+    return routeExp;
+  }
+  return Number(isCurrentPeriodPaid ? 0 : (m?.installmentExpected || m?.expectedAmount || m?.todayPaid || 0));
 };
 
 const getNextAdvanceInstallment = (member: any, routeDateStr: string, queuedOutbox?: OfflineCollectionItem[]) => {
@@ -2005,6 +2010,7 @@ export const Collections: React.FC = () => {
             groupKey: String(g.group?._id || g.group?.groupCode || ''),
             groupName: g.group?.name || 'Group',
             collectionDay: grpDay,
+            repaymentFrequency: String(m.repaymentFrequency || (grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
             staffName: g.group?.staffName || 'Branch Staff',
             installmentNumber: m.installmentNumber || null,
             tenureWeeks: m.tenureWeeks || null,
@@ -2039,6 +2045,7 @@ export const Collections: React.FC = () => {
             groupKey: String(g.group?._id || g.group?.groupCode || ''),
             groupName: g.group?.name || 'Group',
             collectionDay: grpDay,
+            repaymentFrequency: String(m.repaymentFrequency || (grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
             staffName: g.group?.staffName || 'Branch Staff',
             installmentNumber: m.installmentNumber || null,
             tenureWeeks: m.tenureWeeks || null,
@@ -2074,6 +2081,7 @@ export const Collections: React.FC = () => {
               groupKey: String(g.group?._id || g.group?.groupCode || ''),
               groupName: g.group?.name || 'Group',
               collectionDay: grpDay,
+              repaymentFrequency: String(m.repaymentFrequency || (grpDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
               isOffRoute: false,
               staffName: g.group?.staffName || 'Branch Staff',
               installmentNumbers: m.installmentNumber ? [m.installmentNumber] : [],
@@ -2115,6 +2123,7 @@ export const Collections: React.FC = () => {
               groupKey: String(g.group?._id || g.group?.groupCode || ''),
               groupName: g.group?.name || 'Group',
               collectionDay: String(g.group?.collectionDay || '').toUpperCase(),
+              repaymentFrequency: String(m.repaymentFrequency || (String(g.group?.collectionDay || '').toUpperCase() === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY')).toUpperCase(),
               isOffRoute: false,
               staffName: g.group?.staffName || 'Branch Staff',
               installmentNumbers: m.installmentNumber ? [m.installmentNumber] : [],
@@ -3087,75 +3096,84 @@ export const Collections: React.FC = () => {
                               )}
                             </td>
                             <td className="py-2.5 px-3">
-                              {isCollectedTab ? (
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="font-mono font-bold text-stone-900 dark:text-stone-100">
-                                      {row.receiptNumber || '—'}
-                                    </span>
-                                    <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                                      row.paymentMethod === 'CASH'
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : 'bg-sky-100 text-sky-800'
-                                    }`}>
-                                      {row.paymentMethod || 'CASH'}
-                                    </span>
-                                    {row.directToOfficeCa && (
-                                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
-                                        Office CA
+                              {(() => {
+                                const rowUnits = getInstallmentUnits(row);
+                                if (isCollectedTab) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-mono font-bold text-stone-900 dark:text-stone-100">
+                                          {row.receiptNumber || '—'}
+                                        </span>
+                                        <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                          row.paymentMethod === 'CASH'
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : 'bg-sky-100 text-sky-800'
+                                        }`}>
+                                          {row.paymentMethod || 'CASH'}
+                                        </span>
+                                        {row.directToOfficeCa && (
+                                          <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
+                                            Office CA
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-stone-500">
+                                        {row.installmentNumbers?.length > 0 ? `${rowUnits.isMonthly ? 'Mo' : 'Wk'} ${row.installmentNumbers.join(', ')} • ` : ''}
+                                        {row.recordedAt ? new Date(row.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                if (isShortfallTab) {
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <div className="font-semibold text-stone-800 dark:text-stone-200">
+                                        {row.installmentNumber ? `${rowUnits.singular} ${row.installmentNumber}${row.tenureWeeks ? ` of ${row.tenureWeeks}` : ''}` : 'Due'}
+                                      </div>
+                                      <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
+                                        <span className="text-stone-500">
+                                          Due: {row.dueDate ? new Date(row.dueDate).toLocaleDateString('en-IN') : '—'}
+                                        </span>
+                                        {row.isClearedLater ? (
+                                          <span className="px-1.5 py-0.5 rounded font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                            Paid Later{row.paidLaterDate ? ` (${new Date(row.paidLaterDate).toLocaleDateString('en-IN')})` : ''}
+                                          </span>
+                                        ) : row.paidLaterAmt > 0 ? (
+                                          <span className="px-1.5 py-0.5 rounded font-black bg-sky-100 text-sky-900 border border-sky-300">
+                                            ₹{row.paidLaterAmt.toLocaleString('en-IN')} Paid Later • ₹{row.liveDueAmt.toLocaleString('en-IN')} Still Due
+                                          </span>
+                                        ) : (
+                                          <span className="px-1.5 py-0.5 rounded font-black bg-rose-100 text-rose-800 border border-rose-300">
+                                            Still Unpaid
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                                return (
+                                  <div className="space-y-0.5">
+                                    <div className="font-semibold text-stone-800 dark:text-stone-200">
+                                      {row.installmentNumber ? `${rowUnits.singular} ${row.installmentNumber}${row.tenureWeeks ? ` of ${row.tenureWeeks}` : ''}` : 'Due'}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[10px]">
+                                      <span className="text-stone-500">
+                                        {row.dueDate ? new Date(row.dueDate).toLocaleDateString('en-IN') : '—'}
                                       </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10px] text-stone-500">
-                                    {row.installmentNumbers?.length > 0 ? `Wk ${row.installmentNumbers.join(', ')} • ` : ''}
-                                    {row.recordedAt ? new Date(row.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''}
-                                  </div>
-                                </div>
-                              ) : isShortfallTab ? (
-                                <div className="space-y-0.5">
-                                  <div className="font-semibold text-stone-800 dark:text-stone-200">
-                                    {row.installmentNumber ? `Week ${row.installmentNumber}${row.tenureWeeks ? ` of ${row.tenureWeeks}` : ''}` : 'Due'}
-                                  </div>
-                                  <div className="flex items-center gap-1.5 text-[10px] flex-wrap">
-                                    <span className="text-stone-500">
-                                      Due: {row.dueDate ? new Date(row.dueDate).toLocaleDateString('en-IN') : '—'}
-                                    </span>
-                                    {row.isClearedLater ? (
-                                      <span className="px-1.5 py-0.5 rounded font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                        Paid Later{row.paidLaterDate ? ` (${new Date(row.paidLaterDate).toLocaleDateString('en-IN')})` : ''}
+                                      <span className={`px-1.5 py-0.5 rounded font-black ${
+                                        row.status === 'OVERDUE'
+                                          ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                          : row.status === 'BAD DEBTS'
+                                          ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                          : 'bg-amber-100 text-amber-900 border border-amber-300'
+                                      }`}>
+                                        {row.status}{row.overdueWeeks > 0 && (row.status === 'PENDING' || row.status === 'OVERDUE') ? ` (${row.overdueWeeks}${rowUnits.shortCode})` : ''}
                                       </span>
-                                    ) : row.paidLaterAmt > 0 ? (
-                                      <span className="px-1.5 py-0.5 rounded font-black bg-sky-100 text-sky-900 border border-sky-300">
-                                        ₹{row.paidLaterAmt.toLocaleString('en-IN')} Paid Later • ₹{row.liveDueAmt.toLocaleString('en-IN')} Still Due
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded font-black bg-rose-100 text-rose-800 border border-rose-300">
-                                        Still Unpaid
-                                      </span>
-                                    )}
+                                    </div>
                                   </div>
-                                </div>
-                              ) : (
-                                <div className="space-y-0.5">
-                                  <div className="font-semibold text-stone-800 dark:text-stone-200">
-                                    {row.installmentNumber ? `Week ${row.installmentNumber}${row.tenureWeeks ? ` of ${row.tenureWeeks}` : ''}` : 'Due'}
-                                  </div>
-                                  <div className="flex items-center gap-1.5 text-[10px]">
-                                    <span className="text-stone-500">
-                                      {row.dueDate ? new Date(row.dueDate).toLocaleDateString('en-IN') : '—'}
-                                    </span>
-                                    <span className={`px-1.5 py-0.5 rounded font-black ${
-                                      row.status === 'OVERDUE'
-                                        ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                                        : row.status === 'BAD DEBTS'
-                                        ? 'bg-purple-100 text-purple-900 border border-purple-300'
-                                        : 'bg-amber-100 text-amber-900 border border-amber-300'
-                                    }`}>
-                                      {row.status}{row.overdueWeeks > 0 && (row.status === 'PENDING' || row.status === 'OVERDUE') ? ` (${row.overdueWeeks}W)` : ''}
-                                    </span>
-                                  </div>
-                                </div>
-                              )}
+                                );
+                              })()}
                             </td>
                             <td className={`py-2.5 px-3 text-right font-black font-mono ${isCollectedTab ? 'pr-7 sm:pr-10' : ''} ${
                               isCollectedTab
@@ -3272,7 +3290,10 @@ export const Collections: React.FC = () => {
                     }
                     const qa = getMemberQueuedAmounts(mem);
                     const dueAmt = getMemberDueAmountForMode(mem, collectionMode);
-                    const liveBase = collectionMode === 'OVERDUE' ? dueAmt : Number(mem.liveRemaining ?? dueAmt ?? 0);
+                    const offRouteDue = !mem.hasScheduledOnRoute ? Number(mem.balanceDueUpToToday || 0) : 0;
+                    const liveBase = collectionMode === 'OVERDUE'
+                      ? dueAmt
+                      : Math.max(Number(mem.liveRemaining ?? dueAmt ?? 0), offRouteDue);
                     const netDue = Math.max(0, liveBase - qa.totalLiveAdded);
                     if (collectionMode === 'OVERDUE') {
                       return netDue > 0;
@@ -3281,7 +3302,9 @@ export const Collections: React.FC = () => {
                     return !isPeriodDone && netDue > 0;
                   })
                 );
-                const isGroupPaid = grpRemaining <= 0 && !hasUnpaidMemberDues;
+                const offRouteArrearsDue = Math.max(0, Number(item.dueUpToTodayTotal || 0) - optLiveGroup);
+                const isGroupNoDue = grpExpected <= 0 && grpCollected <= 0 && grpRemaining <= 0 && !hasUnpaidMemberDues;
+                const isGroupPaid = !isGroupNoDue && grpRemaining <= 0 && !hasUnpaidMemberDues;
                 const showMembersTable = !isModernView || isGroupExpanded;
                 const canCollectThisGroup = canEdit && getPageCapabilities(user, 'collections', extractBranchId(item.group?.branchId) || selectedBranchId).canEdit;
                 const markFullPayAmt = item.members?.reduce((sum: number, mem: any) => {
@@ -3378,13 +3401,18 @@ export const Collections: React.FC = () => {
                           <strong className={`${grpRemaining <= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'} font-black text-sm`}>
                             ₹{grpRemaining.toLocaleString('en-IN')}
                           </strong>
+                          {grpRemaining <= 0 && offRouteArrearsDue > 0 && collectionMode !== 'OVERDUE' && (
+                            <span className="block text-[9.5px] font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                              Off-route arrears: ₹{offRouteArrearsDue.toLocaleString('en-IN')}
+                            </span>
+                          )}
                         </div>
 
                         {/* Group Collection Action Button (Mobile swaps Pay/Close Pay left <-> Mark Full Paid right to prevent accidental taps) */}
                         <div className="w-full sm:w-auto sm:ml-auto flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2">
                           {isModernView ? (
                             <>
-                              {isGroupExpanded && canCollectThisGroup && grpRemaining > 0 && hasUnpaidMemberDues && markFullPayAmt > 0 && (
+                              {isGroupExpanded && canCollectThisGroup && (grpRemaining > 0 || offRouteArrearsDue > 0) && hasUnpaidMemberDues && markFullPayAmt > 0 && (
                                 <button
                                   type="button"
                                   onClick={() => handleMarkWholeGroupPaid(item)}
@@ -3409,6 +3437,8 @@ export const Collections: React.FC = () => {
                                     ? 'bg-[#163322] hover:bg-[#1f422e] text-amber-300 border-amber-700/70'
                                     : isGroupPaid
                                     ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 dark:text-emerald-300 dark:border-emerald-700'
+                                    : isGroupNoDue
+                                    ? 'bg-stone-100 hover:bg-stone-200 text-stone-700 border-stone-300 dark:bg-stone-800/70 dark:hover:bg-stone-800 dark:text-stone-300 dark:border-stone-700'
                                     : 'bg-gradient-to-r from-emerald-700 to-teal-800 hover:from-emerald-600 hover:to-teal-700 text-white border-emerald-800'
                                 }`}
                                 title={
@@ -3416,6 +3446,8 @@ export const Collections: React.FC = () => {
                                     ? 'Close customer list'
                                     : isGroupPaid
                                     ? 'View or manage paid group installments'
+                                    : isGroupNoDue
+                                    ? 'No installments due for this period — click to view members'
                                     : 'Open group customer list for collection'
                                 }
                               >
@@ -3429,6 +3461,11 @@ export const Collections: React.FC = () => {
                                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     <span>Paid</span>
                                   </>
+                                ) : isGroupNoDue ? (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400" />
+                                    <span>No Due</span>
+                                  </>
                                 ) : (
                                   <>
                                     <HandCoins className="w-3.5 h-3.5 text-emerald-200" />
@@ -3439,7 +3476,7 @@ export const Collections: React.FC = () => {
                             </>
                           ) : !canCollectThisGroup ? (
                             <span className="text-stone-400 font-mono text-[11px]">Read-Only</span>
-                          ) : grpRemaining > 0 && hasUnpaidMemberDues && markFullPayAmt > 0 ? (
+                          ) : (grpRemaining > 0 || offRouteArrearsDue > 0) && hasUnpaidMemberDues && markFullPayAmt > 0 ? (
                             <button
                               type="button"
                               onClick={() => handleMarkWholeGroupPaid(item)}
@@ -3450,6 +3487,11 @@ export const Collections: React.FC = () => {
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
                               <span>{payingGroupId === item.group?._id ? 'Marking...' : `Mark Full Paid (₹${markFullPayAmt.toLocaleString('en-IN')})`}</span>
                             </button>
+                          ) : isGroupNoDue ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-stone-100 text-stone-700 rounded-lg text-xs font-bold border border-stone-300">
+                              <Clock className="w-3.5 h-3.5 text-stone-500" />
+                              <span>No Due</span>
+                            </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold border border-emerald-300">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -4981,7 +5023,7 @@ export const Collections: React.FC = () => {
             {(payModePrompt.closingSavings || 0) > 0 && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 space-y-1.5">
                 <p className="text-[11px] font-black text-amber-950 dark:text-amber-300 uppercase tracking-wider">
-                  Final Week Closure — Return Savings (₹{Number(payModePrompt.closingSavings || 0).toLocaleString('en-IN')})?
+                  Final Installment Closure — Return Savings (₹{Number(payModePrompt.closingSavings || 0).toLocaleString('en-IN')})?
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -5794,7 +5836,7 @@ export const Collections: React.FC = () => {
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1f6337] hover:bg-[#164b29] text-white font-black shadow-xs cursor-pointer"
                             >
                               <FastForward className="w-3.5 h-3.5" />
-                              <span>Apply as Next {item.weekday === 'MONTHLY' ? 'Month' : 'Week'} Advance</span>
+                              <span>Apply as Next {item.weekday === 'MONTHLY' || (item as any).repaymentFrequency === 'MONTHLY' ? 'Month' : 'Week'} Advance</span>
                             </button>
                           )}
                         </div>

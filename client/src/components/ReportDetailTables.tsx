@@ -19,6 +19,7 @@ import { GlassTableSkeleton } from './GlassTableSkeleton';
 import { sortRowsByKey, SortDirection, SortState, useTableSort } from '../utils/tableSort';
 import { formatShortLoanNumber, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { getInstallmentUnits } from '../utils/scheduleLabel';
 
 const formatInr = (val: number | undefined | null) => {
   const num = Math.round(val || 0);
@@ -472,10 +473,19 @@ export const PendingCollectionsDetailTable: React.FC<PendingCollectionsDetailTab
                     <span className="text-[10px] font-bold uppercase text-[#1f6337] dark:text-[#ecc26a]">{item.groupId?.collectionDay || '-'}</span>
                   </td>
                   <td className="px-4 py-3 font-mono text-[11px] text-stone-700 whitespace-nowrap">
-                    {item.installmentNumber ? `W${item.installmentNumber}` : '-'}
-                    {item.overdueWeeks > 1 && (
-                      <span className="block text-[10px] font-bold text-rose-700">{item.overdueWeeks} wks due</span>
-                    )}
+                    {(() => {
+                      const u = getInstallmentUnits(item);
+                      return (
+                        <>
+                          {item.installmentNumber ? `${u.shortCode}${item.installmentNumber}` : '-'}
+                          {item.overdueWeeks > 1 && (
+                            <span className="block text-[10px] font-bold text-rose-700">
+                              {item.overdueWeeks} {u.isMonthly ? 'mos' : 'wks'} due
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </td>
                   <td className="px-4 py-3 font-medium text-stone-700">{item.collectorName || 'Staff'}</td>
                   <td className="px-4 py-3 text-right font-bold text-stone-800 whitespace-nowrap">

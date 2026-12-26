@@ -495,29 +495,6 @@ export const Branches: React.FC = () => {
                   <Phone className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0" />
                   <span className="font-mono">{b.phone || 'Phone not configured'}</span>
                 </div>
-                <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
-                  <Database className={`w-3.5 h-3.5 shrink-0 ${b.hasDedicatedDb ? 'text-emerald-600 dark:text-emerald-400' : 'text-stone-400 dark:text-stone-500'}`} />
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                      b.hasDedicatedDb
-                        ? b.dbConnected !== false
-                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700/60'
-                          : 'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-700/60'
-                        : 'bg-[#edf5ef] dark:bg-[#173122] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733]'
-                    }`}
-                  >
-                    {b.hasDedicatedDb
-                      ? b.dbConnected !== false
-                        ? 'Dedicated DB • Connected'
-                        : 'Dedicated DB • Offline'
-                      : 'Shared Primary DB'}
-                  </span>
-                  {b.dbHostMasked && (
-                    <span className="font-mono text-[10px] text-stone-500 dark:text-stone-400 truncate max-w-[210px]" title={b.dbHostMasked}>
-                      {b.dbHostMasked}
-                    </span>
-                  )}
-                </div>
               </div>
 
               {(canEdit || canDelete) && (

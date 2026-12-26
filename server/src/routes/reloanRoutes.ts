@@ -427,6 +427,7 @@ router.get('/', async (req: Request, res: Response) => {
             status: refLoan.status,
             productType: refLoan.productType || 'CUSTOM',
             collectionDay: effectiveDay,
+            repaymentFrequency: refLoan.repaymentFrequency || (effectiveDay === 'MONTHLY' ? 'MONTHLY' : 'WEEKLY'),
             interestDiscount: Number(refLoan.interestDiscount || 0),
             earlyClosed: Boolean(refLoan.earlyClosed)
           }

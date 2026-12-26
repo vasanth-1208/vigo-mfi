@@ -28,6 +28,7 @@ import { useBranch, useAuth } from '../context/appContexts';
 import { useScopedState } from '../hooks/useScopedState';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { getPageCapabilities } from '../utils/permissions';
+import { getInstallmentUnits } from '../utils/scheduleLabel';
 import { useDebounce } from '../hooks/useDebounce';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
@@ -674,30 +675,33 @@ export const ReloanEligible: React.FC = () => {
                             )}
                             {grpRow.finishingCount > 0 && (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800 border border-sky-200">
-                                {grpRow.finishingCount} &le; {maxWeeks}W
+                                {grpRow.finishingCount} &le; {maxWeeks}{String(grpRow.collectionDay || '').toUpperCase() === 'MONTHLY' ? 'M' : 'W'}
                               </span>
                             )}
                           </div>
                         </td>
 
                         <td className="px-2 py-3 whitespace-nowrap">
-                          {grpRow.minBalanceWeeks === 0 ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                              <span>
-                                {grpRow.maxBalanceWeeks > 0 ? `0 – ${grpRow.maxBalanceWeeks} Wks Left` : 'Ready (0 Wks)'}
+                          {(() => {
+                            const grpUnitPlural = String(grpRow.collectionDay || '').toUpperCase() === 'MONTHLY' ? 'Mos' : 'Wks';
+                            return grpRow.minBalanceWeeks === 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                <span>
+                                  {grpRow.maxBalanceWeeks > 0 ? `0 – ${grpRow.maxBalanceWeeks} ${grpUnitPlural} Left` : `Ready (0 ${grpUnitPlural})`}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
-                              <Clock className="w-3 h-3 text-amber-600" />
-                              <span>
-                                {grpRow.minBalanceWeeks === grpRow.maxBalanceWeeks
-                                  ? `${grpRow.minBalanceWeeks} Wks Left`
-                                  : `${grpRow.minBalanceWeeks} – ${grpRow.maxBalanceWeeks} Wks Left`}
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                                <Clock className="w-3 h-3 text-amber-600" />
+                                <span>
+                                  {grpRow.minBalanceWeeks === grpRow.maxBalanceWeeks
+                                    ? `${grpRow.minBalanceWeeks} ${grpUnitPlural} Left`
+                                    : `${grpRow.minBalanceWeeks} – ${grpRow.maxBalanceWeeks} ${grpUnitPlural} Left`}
+                                </span>
                               </span>
-                            </span>
-                          )}
+                            );
+                          })()}
                         </td>
 
                         <td className="px-2 py-3">
@@ -854,39 +858,50 @@ export const ReloanEligible: React.FC = () => {
                           )}
                         </td>
 
-                        <td className="px-2 py-2.5 whitespace-nowrap">
-                          {row.stage === 'CLOSED' ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                              Closed (0 Wks)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
-                              <Clock className="w-3 h-3 text-amber-600" />
-                              {row.balanceWeeks} / {row.totalWeeks} Wks Left
-                            </span>
-                          )}
-                          <div className="text-[10px] text-slate-500 mt-0.5">
-                            Paid: {row.paidWeeks} Wks
-                          </div>
-                        </td>
+                        {(() => {
+                          const rowUnits = getInstallmentUnits({
+                            collectionDay: row.group?.collectionDay || row.loan?.collectionDay,
+                            repaymentFrequency: row.loan?.repaymentFrequency
+                          });
+                          const unitShortPlural = rowUnits.isMonthly ? 'Mos' : 'Wks';
+                          return (
+                            <>
+                              <td className="px-2 py-2.5 whitespace-nowrap">
+                                {row.stage === 'CLOSED' ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    Closed (0 {unitShortPlural})
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                                    <Clock className="w-3 h-3 text-amber-600" />
+                                    {row.balanceWeeks} / {row.totalWeeks} {unitShortPlural} Left
+                                  </span>
+                                )}
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  Paid: {row.paidWeeks} {unitShortPlural}
+                                </div>
+                              </td>
 
-                        <td className="px-2 py-2.5">
-                          <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${trackInfo.badgeClass}`}>
-                            {trackInfo.label}
-                            {row.trackStatus === 'DELAYED' && row.overdueWeeksCount > 0 ? ` (${row.overdueWeeksCount}W)` : ''}
-                          </span>
-                          {row.isHidden && (
-                            <div className="mt-1 text-[10px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 rounded px-1.5 py-0.5 max-w-[200px]">
-                              <span className="font-bold block truncate" title={cust.noReloanReason || 'No reason given'}>
-                                No Reloan: {cust.noReloanReason || 'Marked excluded'}
-                              </span>
-                              {cust.noReloanByName && (
-                                <span className="text-[9px] text-rose-500 block">By {cust.noReloanByName}</span>
-                              )}
-                            </div>
-                          )}
-                        </td>
+                              <td className="px-2 py-2.5">
+                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${trackInfo.badgeClass}`}>
+                                  {trackInfo.label}
+                                  {row.trackStatus === 'DELAYED' && row.overdueWeeksCount > 0 ? ` (${row.overdueWeeksCount}${rowUnits.shortCode})` : ''}
+                                </span>
+                                {row.isHidden && (
+                                  <div className="mt-1 text-[10px] text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 rounded px-1.5 py-0.5 max-w-[200px]">
+                                    <span className="font-bold block truncate" title={cust.noReloanReason || 'No reason given'}>
+                                      No Reloan: {cust.noReloanReason || 'Marked excluded'}
+                                    </span>
+                                    {cust.noReloanByName && (
+                                      <span className="text-[9px] text-rose-500 block">By {cust.noReloanByName}</span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            </>
+                          );
+                        })()}
 
                         <td className="px-2 py-2.5 text-slate-700 dark:text-stone-300 font-medium">
                           {row.assignedStaffName || '-'}
