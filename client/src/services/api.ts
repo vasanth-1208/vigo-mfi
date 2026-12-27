@@ -59,6 +59,17 @@ function getApiBase(): string {
 
 export const API_BASE = getApiBase();
 
+function getAbsoluteApiBase(): string {
+  if (API_BASE.startsWith('http://') || API_BASE.startsWith('https://')) {
+    return API_BASE.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    const cleanPath = API_BASE.startsWith('/') ? API_BASE : `/${API_BASE}`;
+    return `${window.location.origin}${cleanPath}`.replace(/\/+$/, '');
+  }
+  return RENDER_BACKEND_API.replace(/\/+$/, '');
+}
+
 // Pre-warm Render backend while unauthenticated users enter login credentials
 if (
   typeof window !== 'undefined' &&
@@ -252,6 +263,56 @@ export const api = {
 
   // Branches
   getBranches: () => apiRequest('/branches'),
+  getBackupStatus: () => apiRequest('/branches/backup/status'),
+  getDatabaseBackupCommand: (payload: { scope: 'ALL' | 'BRANCH'; branchId?: string; password: string }) => {
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const platform = /Macintosh|Mac OS X|Linux|X11/i.test(ua) && !/Windows/i.test(ua) ? 'unix' : 'windows';
+    return apiRequest('/branches/backup/command', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, apiBase: getAbsoluteApiBase(), platform })
+    });
+  },
+  downloadDatabaseBackup: async (payload: { scope: 'ALL' | 'BRANCH'; branchId?: string; password: string }) => {
+    const token = authStorage.getToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Client-Type': isMobilePwa() ? 'PWA' : 'BROWSER'
+    };
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch(`${API_BASE}/branches/backup`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+
+    if (res.status === 401) {
+      authStorage.clearAuth();
+      if (!window.location.pathname.includes('/login')) {
+        window.location.href = '/login';
+      }
+      throw new ApiError('Session expired. Please log in again.', 401, false);
+    }
+
+    if (!res.ok) {
+      let msg = `Backup failed (HTTP ${res.status})`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.message) msg = errBody.message;
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(msg, res.status, false);
+    }
+
+    const blob = await res.blob();
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="?([^"]+)"?/i);
+    const fileName = match ? match[1] : `VIGO_DB_Backup_${new Date().toISOString().slice(0, 10)}.zip`;
+    const totalDocsHeader = res.headers.get('x-backup-docs');
+    const totalDocs = totalDocsHeader ? Number(totalDocsHeader) : null;
+    return { blob, fileName, totalDocs };
+  },
   testBranchConnection: (mongoUri: string, excludeBranchId?: string) =>
     apiRequest('/branches/test-connection', { method: 'POST', body: JSON.stringify({ mongoUri, excludeBranchId }) }),
   createBranch: (data: any) => apiRequest('/branches', { method: 'POST', body: JSON.stringify(data) }),

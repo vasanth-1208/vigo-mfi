@@ -1,22 +1,69 @@
 import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { Branch, EMPTY_COLLECTION_CARD_CONFIG, IBranchCardConfig } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
 import { Loan } from '../models/Loan';
 import { Customer } from '../models/Customer';
+import { AuthSecurityLog } from '../models/AuthSecurityLog';
+import { BackupTicket } from '../models/BackupTicket';
 import { authenticate } from '../middleware/auth';
 import { assertBranchActionPermission, requirePagePermission } from '../middleware/roles';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { invalidateBranchScopeCache } from '../utils/branchScope';
 import { validatePhone10, validateBranchCode } from '../utils/phoneValidation';
-import { hasDedicatedConnection, withTenant } from '../config/tenantContext';
+import { hasDedicatedConnection, withPrimary, withTenant } from '../config/tenantContext';
 import { closeBranchDedicatedDb, connectBranchDedicatedDb, testMongoUriConnection } from '../config/db';
 import { decryptMongoUri, encryptMongoUri, extractMongoTargetKey, maskMongoUri, validateMongoUriFormat } from '../utils/uriCrypto';
 import { archiveDeletedRecord } from '../utils/auditLogger';
+import { recordSecurityEvent } from '../utils/securityLogger';
+import { createDatabaseBackupArchive, buildBackupFileName, BackupScope } from '../services/backupService';
 import { ENV } from '../config/env';
 
 const router = Router();
+
+// Short-lived CLI backup download authenticated by single-purpose 5-minute code (no long JWT in URL)
+router.get('/backup/cli', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query?.code || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,24}$/.test(code)) {
+      res.status(403).json({ success: false, message: 'Forbidden: Valid 5-minute Main Admin CLI backup code required.' });
+      return;
+    }
+
+    const ticket = await withPrimary(() =>
+      BackupTicket.findOne({ code, expiresAt: { $gt: new Date() } }).lean()
+    );
+    if (!ticket) {
+      res.status(403).json({ success: false, message: 'Backup link is invalid or expired. Please generate a new CLI command.' });
+      return;
+    }
+
+    const adminUser = await withPrimary(() =>
+      User.findById(ticket.userId).select('username name role active tokenVersion').lean()
+    );
+    if (!adminUser || !adminUser.active || adminUser.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Main Admin account is inactive or unauthorized.' });
+      return;
+    }
+
+    const currentTv = typeof (adminUser as any).tokenVersion === 'number' ? (adminUser as any).tokenVersion : 1;
+    if (ticket.tokenVersion < currentTv) {
+      res.status(403).json({ success: false, message: 'Session invalidated. Please sign in and generate a new backup link.' });
+      return;
+    }
+
+    const scope: BackupScope = ticket.backupScope === 'BRANCH' ? 'BRANCH' : 'ALL';
+    const branchId = ticket.backupBranchId ? String(ticket.backupBranchId).trim() : undefined;
+
+    await executeAndSendBackupArchive({ req, res, adminUser, scope, branchId, viaCli: true });
+  } catch (error: any) {
+    const statusCode = error?.statusCode || 500;
+    res.status(statusCode).json({ success: false, message: error.message || 'CLI database backup export failed' });
+  }
+});
 
 router.use(authenticate);
 
@@ -95,6 +142,246 @@ router.post('/test-connection', async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     res.status(500).json({ success: false, ok: false, message: error.message });
+  }
+});
+
+const BACKUP_OVERDUE_DAYS = 3;
+const BACKUP_OVERDUE_MS = BACKUP_OVERDUE_DAYS * 24 * 60 * 60 * 1000;
+
+router.get('/backup/status', async (req: Request, res: Response) => {
+  try {
+    if (req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({ success: false, message: 'Only Main Admin can check database backup status.' });
+      return;
+    }
+
+    const [settingsDoc, latestLog] = await withPrimary(() =>
+      Promise.all([
+        Settings.findOne({ branchId: null }).select('lastDbBackup').lean(),
+        AuthSecurityLog.findOne({ eventType: 'DB_BACKUP_EXPORTED' })
+          .sort({ createdAt: -1 })
+          .select('createdAt actorUsername actorName details')
+          .lean()
+      ])
+    );
+
+    const meta = (settingsDoc as any)?.lastDbBackup || null;
+    const lastBackupAtRaw = meta?.exportedAt || (latestLog as any)?.createdAt || null;
+    const lastBackupAt = lastBackupAtRaw ? new Date(lastBackupAtRaw) : null;
+    const ageMs = lastBackupAt && !isNaN(lastBackupAt.getTime()) ? Math.max(0, Date.now() - lastBackupAt.getTime()) : null;
+    const daysSinceBackup = ageMs !== null ? Math.floor(ageMs / (24 * 60 * 60 * 1000)) : null;
+    const isOverdue = ageMs === null || ageMs >= BACKUP_OVERDUE_MS;
+
+    res.json({
+      success: true,
+      status: {
+        lastBackupAt: lastBackupAt ? lastBackupAt.toISOString() : null,
+        lastBackupBy: meta?.exportedByName || meta?.exportedByUsername || (latestLog as any)?.actorName || (latestLog as any)?.actorUsername || null,
+        lastBackupScope: meta?.scope || null,
+        lastBackupBranchCode: meta?.branchCode || null,
+        lastBackupBranchName: meta?.branchName || null,
+        lastBackupFileName: meta?.fileName || null,
+        totalDocs: typeof meta?.totalDocs === 'number' ? meta.totalDocs : null,
+        sizeBytes: typeof meta?.sizeBytes === 'number' ? meta.sizeBytes : null,
+        daysSinceBackup,
+        isOverdue,
+        overdueThresholdDays: BACKUP_OVERDUE_DAYS
+      }
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+async function verifyMainAdminBackupPassword(req: Request, res: Response): Promise<any | null> {
+  if (req.user?.role !== 'MAIN_ADMIN') {
+    res.status(403).json({ success: false, message: 'Forbidden: Only Main Admin can authorize database backups.' });
+    return null;
+  }
+
+  const password = String(req.body?.password || '');
+  if (!password) {
+    res.status(400).json({ success: false, message: 'Please enter your Main Admin password to continue.' });
+    return null;
+  }
+
+  const adminId = req.user?.id || req.user?._id;
+  const adminUser = await withPrimary(() => User.findById(adminId).lean());
+  if (!adminUser || !adminUser.active) {
+    res.status(403).json({ success: false, message: 'Main Admin account is inactive or missing.' });
+    return null;
+  }
+
+  const passwordOk = await bcrypt.compare(password, adminUser.passwordHash);
+  if (!passwordOk) {
+    // Return 403 (never 401) so the user's active login session stays intact and inline error displays cleanly.
+    res.status(403).json({ success: false, message: 'Incorrect Main Admin password. Backup authorization denied.' });
+    return null;
+  }
+
+  return adminUser;
+}
+
+function resolveBackupApiBase(req: Request): string {
+  const rawBodyBase = typeof req.body?.apiBase === 'string' ? req.body.apiBase.trim().replace(/\/+$/, '') : '';
+  if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[a-z0-9._~/-]*)?$/i.test(rawBodyBase)) {
+    return rawBodyBase.endsWith('/api') ? rawBodyBase : `${rawBodyBase}/api`;
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  if (/^[a-z0-9.-]+(?::\d+)?$/i.test(host)) {
+    return `${forwardedProto === 'http' ? 'http' : 'https'}://${host}/api`;
+  }
+  return '/api';
+}
+
+async function executeAndSendBackupArchive(opts: {
+  req: Request;
+  res: Response;
+  adminUser: any;
+  scope: BackupScope;
+  branchId?: string;
+  viaCli?: boolean;
+}): Promise<void> {
+  const { req, res, adminUser, scope, branchId, viaCli } = opts;
+
+  if (scope === 'BRANCH' && (!branchId || !mongoose.Types.ObjectId.isValid(branchId))) {
+    res.status(400).json({ success: false, message: 'Valid branchId is required for a branch backup.' });
+    return;
+  }
+
+  const archive = await createDatabaseBackupArchive({
+    scope,
+    branchId,
+    actor: {
+      username: adminUser.username,
+      name: adminUser.name,
+      role: adminUser.role
+    }
+  });
+
+  await withPrimary(() =>
+    Settings.findOneAndUpdate(
+      { branchId: null },
+      {
+        $set: {
+          lastDbBackup: {
+            exportedAt: archive.exportedAt,
+            exportedByUsername: adminUser.username,
+            exportedByName: adminUser.name,
+            scope: archive.scope,
+            branchCode: archive.branchCode,
+            branchName: archive.branchName,
+            totalDocs: archive.totalDocs,
+            sizeBytes: archive.sizeBytes,
+            fileName: archive.fileName
+          }
+        }
+      },
+      { upsert: true }
+    )
+  );
+
+  const sizeKb = (archive.sizeBytes / 1024).toFixed(1);
+  const channelLabel = viaCli ? ' via Live CLI' : '';
+  await recordSecurityEvent({
+    eventType: 'DB_BACKUP_EXPORTED',
+    req,
+    targetUserId: adminUser._id,
+    targetUsername: adminUser.username,
+    targetName: adminUser.name,
+    targetRole: adminUser.role,
+    branchId: scope === 'BRANCH' ? branchId : null,
+    details: `${scope === 'BRANCH' ? `Branch ${archive.branchName} (${archive.branchCode})` : 'All Branches + Shared DB'}${channelLabel} • ${archive.totalDocs.toLocaleString('en-IN')} docs • ${sizeKb} KB • ${archive.fileName}`
+  });
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${archive.fileName}"`);
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Backup-Docs, X-Backup-Files');
+  res.setHeader('X-Backup-Docs', String(archive.totalDocs));
+  res.setHeader('X-Backup-Files', String(archive.totalFiles));
+  res.send(archive.zipBuffer);
+}
+
+router.post('/backup/command', async (req: Request, res: Response) => {
+  try {
+    const adminUser = await verifyMainAdminBackupPassword(req, res);
+    if (!adminUser) return;
+
+    const rawScope = String(req.body?.scope || (req.body?.branchId ? 'BRANCH' : 'ALL')).toUpperCase();
+    const scope: BackupScope = rawScope === 'BRANCH' ? 'BRANCH' : 'ALL';
+    const branchId = req.body?.branchId ? String(req.body.branchId).trim() : undefined;
+
+    let branchCode = 'ALL';
+    let branchName = 'All Branches';
+    if (scope === 'BRANCH') {
+      if (!branchId || !mongoose.Types.ObjectId.isValid(branchId)) {
+        res.status(400).json({ success: false, message: 'Valid branchId is required for a branch backup command.' });
+        return;
+      }
+      const b = await withPrimary(() => Branch.findById(branchId).select('code name').lean());
+      if (!b) {
+        res.status(404).json({ success: false, message: 'Selected branch was not found.' });
+        return;
+      }
+      branchCode = String(b.code || '').toUpperCase();
+      branchName = String(b.name || branchCode);
+    }
+
+    const code = crypto.randomBytes(8).toString('base64url').slice(0, 10);
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const tokenVersion = typeof (adminUser as any).tokenVersion === 'number' ? (adminUser as any).tokenVersion : 1;
+
+    await withPrimary(() =>
+      BackupTicket.create({
+        code,
+        userId: adminUser._id,
+        tokenVersion,
+        backupScope: scope,
+        backupBranchId: scope === 'BRANCH' && branchId ? branchId : null,
+        branchCode,
+        expiresAt
+      })
+    );
+
+    const fileName = buildBackupFileName(scope, branchCode);
+    const apiBase = resolveBackupApiBase(req);
+    const downloadUrl = `${apiBase}/branches/backup/cli?code=${code}`;
+    const platform = String(req.body?.platform || 'windows').toLowerCase();
+    const command =
+      platform === 'unix'
+        ? `curl -fL -o "${fileName}" "${downloadUrl}" && echo "Backup saved to: $(pwd)/${fileName}"`
+        : `powershell -NoProfile -Command "if (((Get-Location).Path -match 'system32') -and (Test-Path (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads'))) { Set-Location (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads') }; curl.exe -fL -o '${fileName}' '${downloadUrl}'; if (((Get-Variable LASTEXITCODE -ValueOnly) -eq 0) -and (Test-Path '${fileName}')) { Write-Host ('Backup saved to: ' + (Resolve-Path '${fileName}').Path) -ForegroundColor Green }"`;
+
+    res.json({
+      success: true,
+      scope,
+      branchCode,
+      branchName,
+      fileName,
+      downloadUrl,
+      command,
+      expiresInMinutes: 5,
+      note: 'Works on any PC via the live website API and prints the exact saved path — link expires in 5 minutes.'
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message || 'Failed to generate backup command' });
+  }
+});
+
+router.post('/backup', async (req: Request, res: Response) => {
+  try {
+    const adminUser = await verifyMainAdminBackupPassword(req, res);
+    if (!adminUser) return;
+
+    const rawScope = String(req.body?.scope || (req.body?.branchId ? 'BRANCH' : 'ALL')).toUpperCase();
+    const scope: BackupScope = rawScope === 'BRANCH' ? 'BRANCH' : 'ALL';
+    const branchId = req.body?.branchId ? String(req.body.branchId).trim() : undefined;
+
+    await executeAndSendBackupArchive({ req, res, adminUser, scope, branchId, viaCli: false });
+  } catch (error: any) {
+    const code = error?.statusCode || 500;
+    res.status(code).json({ success: false, message: error.message || 'Database backup export failed' });
   }
 });
 

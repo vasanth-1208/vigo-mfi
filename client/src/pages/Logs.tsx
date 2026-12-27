@@ -19,6 +19,7 @@ import { formatCustomerIdIfCanonical, formatShortCustomerId, formatShortGroupCod
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
+import { DbBackupStatusPill } from '../components/DbBackupStatusPill';
 
 export const Logs: React.FC = () => {
   const { user } = useAuth();
@@ -265,15 +266,18 @@ export const Logs: React.FC = () => {
           </p>
         </div>
 
-        <div
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold self-start sm:self-auto ${
-            canDeleteLog
-              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-              : 'bg-amber-50 dark:bg-[#13291c] border-[#cde0d3] dark:border-[#244733] text-amber-900 dark:text-amber-300'
-          }`}
-        >
-          {canDeleteLog ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
-          <span>{canDeleteLog ? 'Main Admin Mode (Can Delete Logs)' : 'View-Only Audit Policy (Main Admin Delete Only)'}</span>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {isMainAdmin && <DbBackupStatusPill />}
+          <div
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold ${
+              canDeleteLog
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                : 'bg-amber-50 dark:bg-[#13291c] border-[#cde0d3] dark:border-[#244733] text-amber-900 dark:text-amber-300'
+            }`}
+          >
+            {canDeleteLog ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
+            <span>{canDeleteLog ? 'Main Admin Mode (Can Delete Logs)' : 'View-Only Audit Policy (Main Admin Delete Only)'}</span>
+          </div>
         </div>
       </div>
 
@@ -683,6 +687,7 @@ export const Logs: React.FC = () => {
                 <option value="PERMISSION_CHANGED">Permission Changed</option>
                 <option value="USER_CREATED">User Created</option>
                 <option value="USER_DELETED">User Deleted</option>
+                <option value="DB_BACKUP_EXPORTED">DB Backup Exported</option>
               </select>
               <div className="relative w-52">
                 <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -734,7 +739,7 @@ export const Logs: React.FC = () => {
                           className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                             s.eventType === 'LOGIN_FAILED' || s.eventType === 'FORCE_LOGOUT_USER' || s.eventType === 'FORCE_LOGOUT_ALL' || s.eventType === 'USER_DELETED' || s.eventType === 'PASSWORD_CHANGE_REJECTED'
                               ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border-rose-300 dark:border-rose-800'
-                              : s.eventType === 'LOGIN_SUCCESS' || s.eventType === 'PASSWORD_CHANGED'
+                              : s.eventType === 'LOGIN_SUCCESS' || s.eventType === 'PASSWORD_CHANGED' || s.eventType === 'DB_BACKUP_EXPORTED'
                               ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                               : 'bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-800'
                           }`}
@@ -1049,7 +1054,7 @@ export const Logs: React.FC = () => {
         )}
 
         {logPagination.pages > 1 && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#e8dfcf] dark:border-[#382316] text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733] text-xs">
             <span className="text-stone-500 dark:text-stone-400 font-medium">
               Page <strong className="text-stone-800 dark:text-amber-200">{logPagination.page}</strong> of{' '}
               <strong className="text-stone-800 dark:text-amber-200">{logPagination.pages}</strong> ({logPagination.total} total)

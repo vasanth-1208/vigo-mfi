@@ -3659,7 +3659,7 @@ export const MasterData: React.FC = () => {
                   value={custForm.customerId || ''}
                   onChange={(e) => setCustForm({ ...custForm, customerId: e.target.value.toUpperCase() })}
                   placeholder="e.g. CUST-0045"
-                  className="w-full px-3 py-2 bg-white border border-[#ded3be] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-amber-600"
+                  className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono font-bold uppercase text-stone-900 focus:outline-none focus:border-emerald-600"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">

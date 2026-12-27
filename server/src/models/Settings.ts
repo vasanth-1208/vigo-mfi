@@ -18,6 +18,17 @@ export interface ISettings extends Document {
   expenseCategories?: string[];
   expenseCategoriesInitialized?: boolean;
   collectionCardTemplate?: Record<string, any> | null;
+  lastDbBackup?: {
+    exportedAt: Date;
+    exportedByUsername: string;
+    exportedByName: string;
+    scope: 'ALL' | 'BRANCH';
+    branchCode?: string;
+    branchName?: string;
+    totalDocs: number;
+    sizeBytes: number;
+    fileName: string;
+  } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,7 +53,8 @@ const SettingsSchema: Schema = new Schema(
     address: { type: String, default: 'Punjai Puliyampatti, Tamil Nadu' },
     expenseCategories: { type: [String], default: [] },
     expenseCategoriesInitialized: { type: Boolean, default: false },
-    collectionCardTemplate: { type: Schema.Types.Mixed, default: null }
+    collectionCardTemplate: { type: Schema.Types.Mixed, default: null },
+    lastDbBackup: { type: Schema.Types.Mixed, default: null }
   },
   { timestamps: true }
 );

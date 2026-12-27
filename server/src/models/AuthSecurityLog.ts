@@ -15,7 +15,8 @@ export type SecurityEventType =
   | 'PERMISSION_CHANGED'
   | 'USER_CREATED'
   | 'USER_UPDATED'
-  | 'USER_DELETED';
+  | 'USER_DELETED'
+  | 'DB_BACKUP_EXPORTED';
 
 export interface IAuthSecurityLog extends Document {
   eventType: SecurityEventType;
@@ -53,7 +54,8 @@ const AuthSecurityLogSchema: Schema = new Schema(
         'PERMISSION_CHANGED',
         'USER_CREATED',
         'USER_UPDATED',
-        'USER_DELETED'
+        'USER_DELETED',
+        'DB_BACKUP_EXPORTED'
       ],
       required: true
     },

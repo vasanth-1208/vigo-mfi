@@ -1295,6 +1295,10 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       if (nomineeName !== undefined) loanSync.nomineeName = customer.nomineeName;
       if (nomineePhone !== undefined) loanSync.nomineePhone = customer.nomineePhone;
       if (area !== undefined) loanSync.area = customer.area;
+      if (smartCardNumber !== undefined) loanSync['verification.smartCardNumber'] = customer.smartCardNumber;
+      if (aadharNumber !== undefined) loanSync['verification.aadharNumber'] = customer.aadharNumber;
+      if (voterIdNumber !== undefined) loanSync['verification.voterIdNumber'] = customer.voterIdNumber;
+      if (panNumber !== undefined) loanSync['verification.panNumber'] = customer.panNumber;
       if (Object.keys(loanSync).length > 0) {
         await Loan.updateMany({ customerId: customer._id }, { $set: loanSync });
       }
