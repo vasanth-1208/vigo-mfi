@@ -2046,8 +2046,12 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
   const validCollectionLocation = buildValidCollectionLocation(collectionLocation);
   const shouldReturnSavings = returnSavings !== false && String(returnSavings) !== 'false';
 
+  // Reject query-operator objects (e.g. { $ne: null }) before they reach a database filter
+  if (clientMutationId && typeof clientMutationId !== 'string') {
+    return { status: 'FAILED', message: 'Invalid clientMutationId' };
+  }
   const payAmt = parseFloat(amount);
-  if (!loanId || isNaN(payAmt) || payAmt <= 0) {
+  if (!loanId || !Number.isFinite(payAmt) || payAmt <= 0) {
     return { status: 'FAILED', message: 'Valid loanId and amount are required' };
   }
   const gpsErr = isStaffLocationMissing(user, validCollectionLocation);

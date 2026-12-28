@@ -384,7 +384,7 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
     let fuelRate = parseFloat(customFuelRate) || 0;
     let travelDistance = parseFloat(travelKM) || 0;
 
-    if (isNaN(finalAmount) || finalAmount === 0) {
+    if (!Number.isFinite(finalAmount) || finalAmount === 0) {
       res.status(400).json({ success: false, message: 'Expense amount cannot be zero' });
       return;
     }

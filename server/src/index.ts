@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { ENV } from './config/env';
 import { connectDB } from './config/db';
 import { errorHandler } from './middleware/errorHandler';
+import { moneyLock } from './middleware/moneyLock';
 
 import authRoutes from './routes/authRoutes';
 import branchRoutes from './routes/branchRoutes';
@@ -36,6 +37,10 @@ app.use((req, res, next) => {
   const acceptEnc = String(req.headers['accept-encoding'] || '');
   const origJson = res.json.bind(res);
   res.json = ((body: any) => {
+    if (res.statusCode >= 500 && ENV.NODE_ENV === 'production' && body?.message) {
+      console.error(`[Error] ${req.method} ${req.path}:`, body.message);
+      body = { success: false, message: 'Internal server error occurred' };
+    }
     if (res.headersSent) {
       return origJson(body);
     }
@@ -83,6 +88,7 @@ app.use((req, res, next) => {
   }) as any;
   next();
 });
+app.use(moneyLock);
 app.use(tenantMiddleware);
 
 // Health checks

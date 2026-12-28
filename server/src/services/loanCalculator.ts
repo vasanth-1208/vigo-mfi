@@ -288,7 +288,9 @@ export async function calculateLoanSchedule(input: LoanCalculationInput): Promis
   const totalPayable = principal + interestAmount + savingsAmount;
   const weeklyInstallments: number[] = [];
 
-  const weeklyBase = Math.round(totalPayable / tenureWeeks);
+  // Rounding up can collect more than totalPayable on small, long loans; round down only then
+  const rounded = Math.round(totalPayable / tenureWeeks);
+  const weeklyBase = rounded * (tenureWeeks - 1) > totalPayable ? Math.floor(totalPayable / tenureWeeks) : rounded;
   let assignedWeeklyTotal = 0;
   for (let w = 1; w <= tenureWeeks; w++) {
     if (w === tenureWeeks) {

@@ -25,6 +25,23 @@ const LOGIN_MAX_FAILS = 5;
 const LOGIN_COOLDOWN_MS = 90 * 1000;
 const LOGIN_FAIL_TRACKER = new Map<string, { fails: number; firstAt: number; blockedUntil: number }>();
 
+// Second limiter keyed by username only: client IP headers can be spoofed.
+const USER_FAIL_WINDOW_MS = 10 * 60 * 1000;
+const USER_MAX_FAILS = 20;
+const USER_FAIL_TRACKER = new Map<string, { fails: number; firstAt: number; blockedUntil: number }>();
+
+function noteUsernameFailure(username: string, now: number): void {
+  const prev = USER_FAIL_TRACKER.get(username);
+  const inWindow = Boolean(prev && now - prev.firstAt < USER_FAIL_WINDOW_MS);
+  const fails = inWindow ? prev!.fails + 1 : 1;
+  if (USER_FAIL_TRACKER.size > 5000) USER_FAIL_TRACKER.clear();
+  USER_FAIL_TRACKER.set(username, {
+    fails,
+    firstAt: inWindow ? prev!.firstAt : now,
+    blockedUntil: fails >= USER_MAX_FAILS ? now + LOGIN_COOLDOWN_MS : 0
+  });
+}
+
 function formatSafePendingPwd(user: any) {
   const p = user?.pendingPasswordChange;
   if (!p || !p.requestedAt) return null;
@@ -170,7 +187,7 @@ router.post('/setup-initial', async (req: Request, res: Response) => {
 router.post('/login', async (req: Request, res: Response) => {
   try {
     const { username, password, clientType, deviceLabel } = req.body;
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       res.status(400).json({ success: false, message: 'Username and password are required' });
       return;
     }
@@ -183,8 +200,9 @@ router.post('/login', async (req: Request, res: Response) => {
     const rateKey = `${ipAddress || 'unknown'}:${cleanUsername}`;
     const nowMs = Date.now();
     const failEntry = LOGIN_FAIL_TRACKER.get(rateKey);
-    if (failEntry && failEntry.blockedUntil > nowMs) {
-      const waitSecs = Math.max(1, Math.ceil((failEntry.blockedUntil - nowMs) / 1000));
+    const blockedUntil = Math.max(failEntry?.blockedUntil || 0, USER_FAIL_TRACKER.get(cleanUsername)?.blockedUntil || 0);
+    if (blockedUntil > nowMs) {
+      const waitSecs = Math.max(1, Math.ceil((blockedUntil - nowMs) / 1000));
       void recordSecurityEvent({
         eventType: 'LOGIN_FAILED',
         req,
@@ -207,6 +225,7 @@ router.post('/login', async (req: Request, res: Response) => {
     if (!user) {
       const prevFails = failEntry && nowMs - failEntry.firstAt < LOGIN_FAIL_WINDOW_MS ? failEntry.fails + 1 : 1;
       const firstAt = failEntry && nowMs - failEntry.firstAt < LOGIN_FAIL_WINDOW_MS ? failEntry.firstAt : nowMs;
+      noteUsernameFailure(cleanUsername, nowMs);
       LOGIN_FAIL_TRACKER.set(rateKey, {
         fails: prevFails,
         firstAt,
@@ -248,6 +267,7 @@ router.post('/login', async (req: Request, res: Response) => {
       const prevFails = failEntry && nowMs - failEntry.firstAt < LOGIN_FAIL_WINDOW_MS ? failEntry.fails + 1 : 1;
       const firstAt = failEntry && nowMs - failEntry.firstAt < LOGIN_FAIL_WINDOW_MS ? failEntry.firstAt : nowMs;
       const hitCooldown = prevFails >= LOGIN_MAX_FAILS;
+      noteUsernameFailure(cleanUsername, nowMs);
       LOGIN_FAIL_TRACKER.set(rateKey, {
         fails: prevFails,
         firstAt,
@@ -273,6 +293,7 @@ router.post('/login', async (req: Request, res: Response) => {
     }
 
     LOGIN_FAIL_TRACKER.delete(rateKey);
+    USER_FAIL_TRACKER.delete(cleanUsername);
 
     const branchObj = user.branchId as any;
     const branchIdStr = branchObj ? ((branchObj._id || branchObj).toString()) : null;
@@ -548,6 +569,8 @@ router.post('/logout', authenticate, async (req: Request, res: Response) => {
     const isAutoLogout = req.body?.reason === 'AUTO_LOGOUT';
     if (uid) {
       await markUserOffline(uid, loc);
+      // Revoke the signed token so a copied JWT stops working after logout
+      await withPrimary(() => User.updateOne({ _id: uid }, { $inc: { tokenVersion: 1 } }));
       invalidateUserAuthCache(uid);
       void recordSecurityEvent({
         eventType: isAutoLogout ? 'AUTO_LOGOUT' : 'LOGOUT',

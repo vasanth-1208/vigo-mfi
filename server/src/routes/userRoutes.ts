@@ -17,6 +17,10 @@ import { AuthSecurityLog } from '../models/AuthSecurityLog';
 import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { validatePhone10 } from '../utils/phoneValidation';
 import {
+  canCallerManageTargetRole,
+  getDefaultPagePermissionForRole,
+  getUserPagePermission,
+  isValidUserRole,
   ALL_PAGE_KEYS,
   extractBranchIdString,
   hasMinPermission,
@@ -31,6 +35,16 @@ import { recordSecurityEvent } from '../utils/securityLogger';
 const router = Router();
 
 router.use(authenticate);
+
+async function getFreshCallerPermissionUser(req: Request): Promise<any> {
+  if (!req.user || req.user.role === 'MAIN_ADMIN') return req.user;
+  const uid = String(req.user.id || req.user._id || '');
+  if (!uid) return req.user;
+  const doc = await withPrimary(() =>
+    User.findById(uid).select('role branchId allowedPages branchPermissions').lean()
+  );
+  return doc || req.user;
+}
 
 router.param('id', (_req: Request, res: Response, next, idVal) => {
   if (!mongoose.Types.ObjectId.isValid(String(idVal))) {
@@ -64,10 +78,17 @@ router.get('/', async (req: Request, res: Response) => {
     const users = await withPrimary(() =>
       User.find(query).select('-passwordHash -pendingPasswordChange.passwordHash').populate('branchId').sort({ name: 1 }).lean()
     );
-    const enrichedUsers = users.map((u: any) => ({
-      ...u,
-      ...resolveUserPresence(u)
-    }));
+    const canSeeSessionDetails =
+      req.user?.role === 'MAIN_ADMIN' ||
+      hasMinPermission(
+        getUserPagePermission(req.user, 'staff', scopedBranch || extractBranchIdString(req.user?.branchId)),
+        'VIEW'
+      );
+    const enrichedUsers = users.map((u: any) => {
+      const full = { ...u, ...resolveUserPresence(u) };
+      if (canSeeSessionDetails || String(u._id) === String(req.user?.id)) return full;
+      return { ...full, lastLoginIp: null, lastDevice: null, lastLocation: null, pendingPasswordChange: null };
+    });
     res.json({ success: true, users: enrichedUsers });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
@@ -126,11 +147,14 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
       return;
     }
 
-    if (req.user?.role !== 'MAIN_ADMIN') {
-      if (role === 'MAIN_ADMIN' || role === 'BRANCH_ADMIN') {
-        res.status(403).json({ success: false, message: 'Forbidden: Cannot create administrator accounts' });
-        return;
-      }
+    if (!isValidUserRole(role)) {
+      res.status(400).json({ success: false, message: 'Invalid role' });
+      return;
+    }
+
+    if (!canCallerManageTargetRole(req.user!.role, role)) {
+      res.status(403).json({ success: false, message: 'Forbidden: Cannot create an account with equal or higher role than your own' });
+      return;
     }
 
     const existing = await withPrimary(() => User.findOne({ username: cleanUsername }));
@@ -159,6 +183,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
       return;
     }
 
+    const callerPermUser = await getFreshCallerPermissionUser(req);
     let sanitizedBp: Record<string, any> | undefined;
     let syncedAllowedPages: string[] | undefined;
     if (branchPermissions && typeof branchPermissions === 'object' && !Array.isArray(branchPermissions)) {
@@ -166,12 +191,28 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         branchPermissions,
         req.user!.role,
         role,
-        effectiveBranchId ? String(effectiveBranchId) : null
+        effectiveBranchId ? String(effectiveBranchId) : null,
+        callerPermUser
       );
       syncedAllowedPages = syncAllowedPagesFromBranchPermissions(
         sanitizedBp,
         effectiveBranchId ? String(effectiveBranchId) : null
       );
+    } else if (req.user?.role !== 'MAIN_ADMIN' && effectiveBranchId) {
+      // Ensure omitted branchPermissions also stay strictly capped at the creator's own branch permissions
+      const defaultMap: Record<string, string> = {};
+      for (const k of ALL_PAGE_KEYS) {
+        defaultMap[k] = getDefaultPagePermissionForRole(role, k, true);
+      }
+      const bidStr = String(effectiveBranchId);
+      sanitizedBp = sanitizeBranchPermissions(
+        { [bidStr]: defaultMap },
+        req.user!.role,
+        role,
+        bidStr,
+        callerPermUser
+      );
+      syncedAllowedPages = syncAllowedPagesFromBranchPermissions(sanitizedBp, bidStr);
     }
 
     const salt = await bcrypt.genSalt(10);
@@ -237,11 +278,14 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
       return;
     }
 
-    if (req.user?.role !== 'MAIN_ADMIN') {
-      if (role === 'MAIN_ADMIN' || role === 'BRANCH_ADMIN') {
-        res.status(403).json({ success: false, message: 'Forbidden: Cannot edit administrator permissions' });
-        return;
-      }
+    if (!isValidUserRole(role)) {
+      res.status(400).json({ success: false, message: 'Invalid role' });
+      return;
+    }
+
+    if (!canCallerManageTargetRole(req.user!.role, role)) {
+      res.status(403).json({ success: false, message: 'Forbidden: Cannot edit equal or higher role permissions' });
+      return;
     }
 
     const scopeBranch = branchId || (getRequestTargetBranchId(req) !== 'ALL' ? getRequestTargetBranchId(req) : '');
@@ -253,12 +297,17 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
       filter.branchId = scopeBranch;
     }
 
-    const matchingUsers = await withPrimary(() => User.find(filter));
+    const callerId = String(req.user?.id || req.user?._id || '');
+    const matchingUsers = (await withPrimary(() => User.find(filter))).filter(
+      // Non-Main Admins can never rewrite their own permissions through a role-wide update
+      (u) => req.user?.role === 'MAIN_ADMIN' || String(u._id) !== callerId
+    );
     let modifiedCount = 0;
 
+    const callerPermUser = await getFreshCallerPermissionUser(req);
     if (branchPermissions && typeof branchPermissions === 'object') {
       const scopeOwnBranchId = branchId && String(branchId) !== 'ALL' ? String(branchId) : '';
-      const cleanIncoming = sanitizeBranchPermissions(branchPermissions, req.user!.role, role, scopeOwnBranchId || null);
+      const cleanIncoming = sanitizeBranchPermissions(branchPermissions, req.user!.role, role, scopeOwnBranchId || null, callerPermUser);
       const specificTabBranch = targetPermissionBranchId ? String(targetPermissionBranchId).trim() : '';
 
       await withPrimary(async () => {
@@ -276,7 +325,8 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
             branchPermissions,
             req.user!.role,
             u.role,
-            extractBranchIdString(u.branchId)
+            extractBranchIdString(u.branchId),
+            callerPermUser
           );
           const existingMap = u.branchPermissions && typeof u.branchPermissions === 'object'
             ? { ...u.branchPermissions }
@@ -303,7 +353,14 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
     } else if (Array.isArray(allowedPages)) {
       const filteredPages = req.user?.role === 'MAIN_ADMIN'
         ? allowedPages
-        : allowedPages.filter((p: string) => p !== 'branches' && p !== 'import');
+        : allowedPages.filter((p: string) =>
+            p !== 'branches' &&
+            p !== 'import' &&
+            hasMinPermission(
+              getUserPagePermission(callerPermUser, p, scopeBranch || extractBranchIdString(req.user?.branchId)),
+              'VIEW'
+            )
+          );
       const sanitizedPages = filteredPages.length === 0 ? ['__NONE__'] : filteredPages;
 
       await withPrimary(async () => {
@@ -379,8 +436,8 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
         res.status(403).json({ success: false, message: 'Forbidden: Cannot edit Main Administrator' });
         return;
       }
-      if (existing.role === 'BRANCH_ADMIN' && !isSelf) {
-        res.status(403).json({ success: false, message: 'Forbidden: Cannot edit other Branch Administrator accounts' });
+      if (!isSelf && !canCallerManageTargetRole(req.user!.role, existing.role)) {
+        res.status(403).json({ success: false, message: 'Forbidden: Cannot edit an account with equal or higher role than your own' });
         return;
       }
     }
@@ -461,13 +518,15 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       updates.forcePasswordChange = Boolean(forcePasswordChange);
     }
 
+    const callerPermUser = await getFreshCallerPermissionUser(req);
     if (branchPermissions && typeof branchPermissions === 'object' && !Array.isArray(branchPermissions)) {
       if (req.user?.role === 'MAIN_ADMIN' || !isSelf) {
         const sanitizedBp = sanitizeBranchPermissions(
           branchPermissions,
           req.user!.role,
           effectiveRole,
-          effectiveBranchId
+          effectiveBranchId,
+          callerPermUser
         );
         // Ensure MAIN_ADMIN keeps staff & branches DELETE
         if (effectiveRole === 'MAIN_ADMIN') {
@@ -487,13 +546,24 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       if (req.user?.role === 'MAIN_ADMIN') {
         updates.allowedPages = allowedPages.length === 0 ? ['__NONE__'] : allowedPages;
       } else if (!isSelf) {
-        const filtered = allowedPages.filter((p: string) => p !== 'branches' && p !== 'import');
+        const filtered = allowedPages.filter((p: string) =>
+          p !== 'branches' &&
+          p !== 'import' &&
+          hasMinPermission(
+            getUserPagePermission(callerPermUser, p, effectiveBranchId || extractBranchIdString(req.user?.branchId)),
+            'VIEW'
+          )
+        );
         updates.allowedPages = filtered.length === 0 ? ['__NONE__'] : filtered;
       }
     }
 
     let hasPasswordReset = false;
     if (password !== undefined && String(password).length > 0) {
+      if (isSelf && req.user?.role !== 'MAIN_ADMIN') {
+        res.status(403).json({ success: false, message: 'Use Change Password to update your own password (requires approval).' });
+        return;
+      }
       const trimmedPwd = String(password).trim();
       if (trimmedPwd.length < 6) {
         res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });

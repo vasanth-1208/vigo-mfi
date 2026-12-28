@@ -385,7 +385,11 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
     token = authHeader.split(' ')[1];
-  } else if (req.query && typeof req.query.token === 'string') {
+  } else if (
+    req.query &&
+    typeof req.query.token === 'string' &&
+    String(req.originalUrl || '').split('?')[0].endsWith('/backup/cli')
+  ) {
     token = req.query.token;
   }
 

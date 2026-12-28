@@ -9,6 +9,23 @@ export const PERMISSION_RANK: Record<PermissionLevel, number> = {
   DELETE: 3
 };
 
+export const ROLE_RANK: Record<UserRole, number> = {
+  COLLECTION_STAFF: 1,
+  BRANCH_MANAGER: 2,
+  BRANCH_ADMIN: 3,
+  MAIN_ADMIN: 4
+};
+
+export function isValidUserRole(val: any): val is UserRole {
+  return val === 'MAIN_ADMIN' || val === 'BRANCH_ADMIN' || val === 'BRANCH_MANAGER' || val === 'COLLECTION_STAFF';
+}
+
+export function canCallerManageTargetRole(callerRole: UserRole, targetRole: UserRole): boolean {
+  if (!isValidUserRole(callerRole) || !isValidUserRole(targetRole)) return false;
+  if (callerRole === 'MAIN_ADMIN') return true;
+  return ROLE_RANK[targetRole] < ROLE_RANK[callerRole];
+}
+
 export const ALL_PAGE_KEYS = [
   'dashboard',
   'customers',
@@ -348,7 +365,8 @@ export function sanitizeBranchPermissions(
   raw: any,
   callerRole: UserRole,
   targetUserRole: UserRole,
-  targetUserBranchId?: string | null
+  targetUserBranchId?: string | null,
+  callerUser?: PermissionUserLike | null
 ): BranchPermissionsMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
@@ -387,6 +405,14 @@ export function sanitizeBranchPermissions(
       if ((isOtherBranch || branchId === 'ALL') && targetUserRole !== 'MAIN_ADMIN') {
         if (level === 'EDIT' || level === 'DELETE') {
           level = 'VIEW';
+        }
+      }
+
+      // Strict cap: non-MAIN_ADMIN callers cannot grant higher access on a page than their own permission
+      if (callerRole !== 'MAIN_ADMIN' && callerUser) {
+        const callerLevel = getUserPagePermission(callerUser, pageKey, branchId);
+        if (PERMISSION_RANK[level] > PERMISSION_RANK[callerLevel]) {
+          level = callerLevel;
         }
       }
 
