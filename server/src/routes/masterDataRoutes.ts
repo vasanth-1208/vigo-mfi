@@ -9,6 +9,7 @@ import { Branch } from '../models/Branch';
 import { FollowUp } from '../models/FollowUp';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { CashTransaction } from '../models/CashTransaction';
+import { DailyLedgerSnapshot } from '../models/DailyLedgerSnapshot';
 import { User } from '../models/User';
 import { resolveGroupHeadFields, resolveStaffAssignment } from '../utils/entitySyncHelpers';
 import { withTenant, withPrimary } from '../config/tenantContext';
@@ -31,7 +32,7 @@ import { updateCustomerIdAndSyncLoans } from '../services/customerService';
 import { invalidateLedgerCache } from './cashbookRoutes';
 import { invalidateDashboardCache } from './dashboardRoutes';
 import { hardDeleteAndRevertPayment } from './collectionRoutes';
-import { adjustBranchCurrentAccountBalance, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
+import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { ACTIVE_PORTFOLIO_STATUSES, resolveOverdueLoanStatus } from '../utils/loanStatus';
 import {
   buildCustomerIdSearchRegex,
@@ -1963,6 +1964,78 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
         const hasLiveLoans = groupLoans.some((l: any) => ['ACTIVE', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'].includes(l.status));
         await Group.findByIdAndUpdate(loan.groupId, { status: hasLiveLoans ? 'LIVE' : 'CLOSED' });
 
+        const syncLiveCashBalanceForEditedPayment = async (
+          paymentDoc: any,
+          oldPayAmount: number,
+          newPayAmount: number,
+          txDate?: Date | null
+        ) => {
+          const amountDelta = Number(newPayAmount || 0) - Number(oldPayAmount || 0);
+          let linkedTxs = await CashTransaction.find({ relatedEntityId: paymentDoc._id }).lean();
+          if (linkedTxs.length === 0 && paymentDoc.receiptNumber) {
+            linkedTxs = await CashTransaction.find({
+              branchId: loan.branchId,
+              vNo: paymentDoc.receiptNumber,
+              relatedEntityType: 'COLLECTION'
+            }).lean();
+          }
+          if (linkedTxs.length > 0) {
+            await CashTransaction.updateMany(
+              { _id: { $in: linkedTxs.map((t: any) => t._id) } },
+              {
+                $set: {
+                  amount: newPayAmount,
+                  ...(txDate ? { transactionDate: txDate } : {})
+                }
+              }
+            );
+            if (amountDelta !== 0) {
+              const usesBank = linkedTxs.some((t: any) => t.accountType === 'BANK');
+              const cashDelta = usesBank ? 0 : amountDelta;
+              const bankDelta = usesBank ? amountDelta : 0;
+              await withPrimary(() =>
+                Branch.findByIdAndUpdate(loan.branchId, { $inc: { cashBalance: cashDelta, bankBalance: bankDelta } })
+              );
+              if (usesBank && paymentDoc.paymentMethod === 'BANK_TRANSFER') {
+                await adjustBranchCurrentAccountBalance(loan.branchId, {
+                  currentAccountId: paymentDoc.currentAccountId,
+                  referenceNo: paymentDoc.referenceNo,
+                  delta: amountDelta,
+                  fallbackSingleCa: true
+                });
+              }
+            }
+          } else if (amountDelta !== 0) {
+            const effectiveDate = txDate || paymentDoc.paymentDate;
+            const dateKey = effectiveDate
+              ? new Date(new Date(effectiveDate).getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0]
+              : '';
+            const latestHist: any = dateKey
+              ? await DailyLedgerSnapshot.findOne({ branchId: loan.branchId, isHistorical: true })
+                  .sort({ dateKey: -1 })
+                  .select('dateKey')
+                  .lean()
+              : null;
+            const isLiveLedgerDate = Boolean(dateKey && (!latestHist || dateKey > latestHist.dateKey));
+            if (isLiveLedgerDate) {
+              const isBank = paymentDoc.paymentMethod && paymentDoc.paymentMethod !== 'CASH';
+              await withPrimary(() =>
+                Branch.findByIdAndUpdate(loan.branchId, {
+                  $inc: isBank ? { bankBalance: amountDelta } : { cashBalance: amountDelta }
+                })
+              );
+              if (isBank && paymentDoc.paymentMethod === 'BANK_TRANSFER') {
+                await adjustBranchCurrentAccountBalance(loan.branchId, {
+                  currentAccountId: paymentDoc.currentAccountId,
+                  referenceNo: paymentDoc.referenceNo,
+                  delta: amountDelta,
+                  fallbackSingleCa: true
+                });
+              }
+            }
+          }
+        };
+
         // Sync Payment records supporting multi-week and multi-part receipts cleanly
         const rcpt = `RCP-${loan.loanNumber}-W${inst.installmentNumber}`;
         if (inst.paidAmount > 0) {
@@ -1978,6 +2051,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
 
           if (existingPayments.length === 1) {
             const p = existingPayments[0];
+            const oldPayAmount = Number(p.amount || 0);
             const syncedDate = inst.paidDate || inst.dueDate;
             p.paymentDate = syncedDate;
             if (p.allocations && p.allocations.length > 1) {
@@ -1997,16 +2071,7 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
               }
             }
             await p.save();
-            const txRes = await CashTransaction.updateMany(
-              { relatedEntityId: p._id },
-              { $set: { amount: p.amount, transactionDate: syncedDate } }
-            );
-            if (txRes.matchedCount === 0 && p.receiptNumber) {
-              await CashTransaction.updateMany(
-                { branchId: loan.branchId, vNo: p.receiptNumber, relatedEntityType: 'COLLECTION' },
-                { $set: { amount: p.amount, transactionDate: syncedDate } }
-              );
-            }
+            await syncLiveCashBalanceForEditedPayment(p, oldPayAmount, p.amount, syncedDate);
           } else if (existingPayments.length > 1) {
             const latestP = existingPayments[0];
             latestP.paymentDate = inst.paidDate || inst.dueDate;
@@ -2048,6 +2113,31 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
                     { $set: { createdAt: new Date(syncedDate), updatedAt: new Date(syncedDate) } }
                   );
                 }
+                const syncedDateKey = syncedDate
+                  ? new Date(new Date(syncedDate).getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0]
+                  : '';
+                const latestHist: any = syncedDateKey
+                  ? await DailyLedgerSnapshot.findOne({ branchId: loan.branchId, isHistorical: true })
+                      .sort({ dateKey: -1 })
+                      .select('dateKey')
+                      .lean()
+                  : null;
+                if (syncedDateKey && (!latestHist || syncedDateKey > latestHist.dateKey)) {
+                  const grpDoc: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
+                  await recordCashbookEntry({
+                    branchId: loan.branchId,
+                    transactionDate: syncedDate,
+                    type: 'CREDIT',
+                    accountType: 'CASH',
+                    category: `${grpDoc?.name || loan.groupName || 'LOAN'} COLLECTION RECEIVED`,
+                    amount: inst.paidAmount,
+                    vNo: createdPay.receiptNumber,
+                    relatedEntityType: 'COLLECTION',
+                    relatedEntityId: createdPay._id,
+                    description: `Collection receipt ${createdPay.receiptNumber} (CASH). Master Data installment sync`,
+                    createdById: req.user?.id
+                  });
+                }
                 break;
               } catch (err: any) {
                 if (err.code === 11000) {
@@ -2074,12 +2164,13 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
           const fullDeleteRcpts: string[] = [rcpt];
           for (const p of paymentsToModify) {
             if (p.allocations && p.allocations.length > 1) {
+              const oldPayAmount = Number(p.amount || 0);
               p.allocations = p.allocations.filter((a: any) =>
                 String(a.installmentId) !== String(inst._id) && a.installmentNumber !== inst.installmentNumber
               );
               p.amount = p.allocations.reduce((s: number, a: any) => s + Number(a.amount || 0), 0);
               await p.save();
-              await CashTransaction.updateMany({ relatedEntityId: p._id }, { $set: { amount: p.amount } });
+              await syncLiveCashBalanceForEditedPayment(p, oldPayAmount, p.amount);
             } else {
               fullDeleteIds.push(p._id);
               if (p.receiptNumber) fullDeleteRcpts.push(p.receiptNumber);
