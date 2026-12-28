@@ -21,6 +21,7 @@ import {
 import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { toLoanNavItems } from '../utils/loanNavQueue';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
@@ -99,6 +100,7 @@ export const LoanDetail: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     },
     onError: (err: any) => uiAlert(err?.message || 'Failed to approve loan')
   });
@@ -108,6 +110,7 @@ export const LoanDetail: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
     },
     onError: (err: any) => uiAlert(err?.message || 'Failed to reject loan')
   });
@@ -134,11 +137,7 @@ export const LoanDetail: React.FC = () => {
   const disburseMutation = useMutation({
     mutationFn: () => api.disburseLoan(id!),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loan', id] });
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [['loan', id], ['loans']]);
     },
     onError: (err: any) => uiAlert(err?.message || 'Failed to disburse loan')
   });
@@ -146,11 +145,7 @@ export const LoanDetail: React.FC = () => {
   const settleMutation = useMutation({
     mutationFn: (settleData: any) => api.settleLoan(id!, settleData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loan', id] });
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [['loan', id], ['loans'], ['expenses']]);
       setIsSettleModalOpen(false);
     },
     onError: (err: any) => uiAlert(err?.message || 'Failed to settle loan')
@@ -168,6 +163,11 @@ export const LoanDetail: React.FC = () => {
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['loan', id] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['pendingFollowUps'] });
       setIsAssignModalOpen(false);
       uiAlert(res?.message || 'Staff transferred successfully!');
     },
@@ -179,13 +179,14 @@ export const LoanDetail: React.FC = () => {
   const updateLoanMutation = useMutation({
     mutationFn: (updateData: any) => api.updateLoan(id!, updateData),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loan', id] });
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['customer'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['loan', id],
+        ['loans'],
+        ['customer'],
+        ['customers'],
+        ['groups'],
+        ['collections']
+      ]);
       setIsEditModalOpen(false);
       setEditLoanError('');
     },

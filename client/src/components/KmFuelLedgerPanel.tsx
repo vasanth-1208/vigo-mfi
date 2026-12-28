@@ -18,6 +18,7 @@ import { SortableTh } from './SortableTh';
 import { DateInputWithArrows } from './DateInputWithArrows';
 import { useTableSort } from '../utils/tableSort';
 import { uiConfirm, uiPrompt, uiAlert } from '../utils/uiConfirm';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 
 interface KmFuelLedgerPanelProps {
   embeddedInCashbook?: boolean;
@@ -172,11 +173,7 @@ export const KmFuelLedgerPanel: React.FC<KmFuelLedgerPanelProps> = ({ embeddedIn
     mutationFn: (payload: { logIds: string[]; ratePerKm: number; paymentMethod: 'CASH' | 'BANK'; paymentDate: string }) =>
       api.payKmLogs(payload),
     onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['kmLogs'] });
-      queryClient.invalidateQueries({ queryKey: ['expenses'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [['kmLogs'], ['expenses']]);
       setSelectedPayIds({});
       setRatePerKmInput('');
       uiAlert(res?.message || 'Fuel allowance paid and booked in Expenses & Cashbook');

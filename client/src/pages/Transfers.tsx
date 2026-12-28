@@ -20,6 +20,7 @@ import {
   ChevronsRight
 } from 'lucide-react';
 import { api } from '../services/api';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
@@ -91,12 +92,7 @@ export const Transfers: React.FC = () => {
   });
 
   const invalidateTransferCaches = () => {
-    queryClient.invalidateQueries({ queryKey: ['transfers'] });
-    queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-    queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-    queryClient.invalidateQueries({ queryKey: ['denominations'] });
-    queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-    queryClient.invalidateQueries({ queryKey: ['branches'] });
+    invalidateLedgerAndDashboardQueries(queryClient, [['transfers']]);
   };
 
   const transferMutation = useMutation({

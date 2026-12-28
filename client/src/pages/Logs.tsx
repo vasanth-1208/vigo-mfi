@@ -20,6 +20,7 @@ import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { SortableTh } from '../components/SortableTh';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { DbBackupStatusPill } from '../components/DbBackupStatusPill';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 
 export const Logs: React.FC = () => {
   const { user } = useAuth();
@@ -166,12 +167,15 @@ export const Logs: React.FC = () => {
     onSuccess: () => {
       setReviewingReq(null);
       setReviewNotes('');
-      queryClient.invalidateQueries({ queryKey: ['collectionReversalRequests'] });
-      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
-      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['collectionReversalRequests'],
+        ['auditLogs'],
+        ['dailySheet'],
+        ['weeklySheet'],
+        ['staffCollections'],
+        ['loans'],
+        ['notifications']
+      ]);
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to approve deletion request')
   });

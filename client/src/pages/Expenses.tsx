@@ -11,6 +11,7 @@ import { getLocalDateString } from '../utils/dateUtils';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 
 const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number; hasActionColumn?: boolean }> = ({
   columnsCount,
@@ -175,17 +176,12 @@ export const Expenses: React.FC = () => {
   });
 
   const invalidateExpenseCaches = () => {
-    queryClient.invalidateQueries({ queryKey: ['expenses'] });
-    queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-    queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-    queryClient.invalidateQueries({ queryKey: ['denominations'] });
-    queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-    queryClient.invalidateQueries({ queryKey: ['branches'] });
-    queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-    queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-    queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-    queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-    queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
+    invalidateLedgerAndDashboardQueries(queryClient, [
+      ['expenses'],
+      ['reportWeekly'],
+      ['reportMonthly'],
+      ['reportPendingEmi']
+    ]);
   };
 
   const createExpenseMutation = useMutation({

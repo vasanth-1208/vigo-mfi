@@ -135,9 +135,10 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pendingFollowUps'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
       setFollowUpError(null);
       setSelectedFollowUp(null);
       setRemarks('');

@@ -103,6 +103,12 @@ export const Groups: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateGroup(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['pendingFollowUps'] });
       setEditingGroup(null);
       setEditGroupError('');
     },

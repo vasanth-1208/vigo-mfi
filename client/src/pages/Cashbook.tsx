@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -319,9 +320,6 @@ export const Cashbook: React.FC = () => {
     onSuccess: (_res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       uiAlert(vars.action === 'APPROVE' ? `${vars.staffName} Session #${vars.sessionNumber || 1} handover approved.` : `${vars.staffName} Session #${vars.sessionNumber || 1} handover rejected.`);
     },
     onError: (err: any) => {
@@ -484,11 +482,7 @@ export const Cashbook: React.FC = () => {
   const entryMutation = useMutation({
     mutationFn: (newTx: any) => api.createCashbookEntry(newTx),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyReport'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateLedgerAndDashboardQueries(queryClient);
       setIsEntryModalOpen(false);
       setPartnerFormData({
         type: 'CREDIT',

@@ -285,7 +285,14 @@ export const Dashboard: React.FC = () => {
                 title="Total Collected Amount"
                 value={`₹${totalCollectedAmount.toLocaleString('en-IN')}`}
                 subtitle={(metrics?.savingsPendingReturnCount || 0) > 0
-                  ? `Savings Held (Pending Return): ₹${(metrics?.savingsPendingReturnAmount || 0).toLocaleString('en-IN')} (${metrics?.savingsPendingReturnCount} loan${metrics?.savingsPendingReturnCount === 1 ? '' : 's'})`
+                  ? (
+                    <span
+                      className="block whitespace-nowrap truncate"
+                      title={`Savings Held (Pending Return): ₹${(metrics?.savingsPendingReturnAmount || 0).toLocaleString('en-IN')} (${metrics?.savingsPendingReturnCount} loan${metrics?.savingsPendingReturnCount === 1 ? '' : 's'})`}
+                    >
+                      {`Savings Held: ₹${(metrics?.savingsPendingReturnAmount || 0).toLocaleString('en-IN')} • ${metrics?.savingsPendingReturnCount} loan${metrics?.savingsPendingReturnCount === 1 ? '' : 's'}`}
+                    </span>
+                  )
                   : 'Closed: Minus Savings • Live: With Savings'}
                 icon={<Coins className="w-5 h-5" />}
                 color="emerald"

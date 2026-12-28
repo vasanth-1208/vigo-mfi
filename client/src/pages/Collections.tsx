@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import {
   Calendar,
   CheckCircle2,
@@ -742,9 +743,8 @@ export const Collections: React.FC = () => {
     onSuccess: (_res, vars) => {
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       setRejectTargetStaff(null);
       setRejectReasonText('');
       uiAlert(
@@ -1031,15 +1031,12 @@ export const Collections: React.FC = () => {
           return next;
         });
       }
-      void queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      void queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
-      void queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboardCharts'] });
-      void queryClient.invalidateQueries({ queryKey: ['loans'] });
-      void queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      void queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['dailySheet'],
+        ['weeklySheet'],
+        ['staffCollections'],
+        ['loans']
+      ]);
     },
     onError: async (err: any, variables: any) => {
       if (variables?.loanId) {
@@ -1421,14 +1418,12 @@ export const Collections: React.FC = () => {
         unpaidMembers.forEach((m: any) => delete next[m.loanId]);
         return next;
       });
-      void queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      void queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
-      void queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
-      void queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      void queryClient.invalidateQueries({ queryKey: ['loans'] });
-      void queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      void queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      void queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['dailySheet'],
+        ['weeklySheet'],
+        ['staffCollections'],
+        ['loans']
+      ]);
     } catch (err: any) {
       // Clear optimistic marks if falling back to IndexedDB queue or failing
       setOptimisticPaidLoans(prev => {

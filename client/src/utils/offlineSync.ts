@@ -391,12 +391,17 @@ export async function syncOfflineOutbox(
       await queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       await queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
       await queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      await queryClient.invalidateQueries({ queryKey: ['dashboardCharts'] });
       await queryClient.invalidateQueries({ queryKey: ['loans'] });
       await queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      await queryClient.invalidateQueries({ queryKey: ['cashbook'] });
       await queryClient.invalidateQueries({ queryKey: ['denominations'] });
       await queryClient.invalidateQueries({ queryKey: ['pending'] });
+      await queryClient.invalidateQueries({ queryKey: ['branches'] });
+      await queryClient.invalidateQueries({ queryKey: ['branchesList'] });
+      await queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
+      await queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
+      await queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
+      await queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      await queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
     }
 
     return { synced, alreadySynced, conflicts, failed, syncedReceipts };

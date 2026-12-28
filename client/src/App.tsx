@@ -263,7 +263,7 @@ export const App: React.FC = () => {
       }
       if (ep.startsWith('/km')) {
         return ep.includes('/pay') || ep.includes('fuel') || ep.includes('payout') || ep.includes('approve')
-          ? ['kmLogs', 'expenses', 'dailyLedger', 'cashbook', 'dashboardMetrics', 'deletedRecords7d']
+          ? ['kmLogs', 'expenses', 'dailyLedger', 'denominations', 'dashboardMetrics', 'branchesList', 'reportDaily', 'reportProfitLoss', 'deletedRecords7d']
           : ['kmLogs', 'deletedRecords7d'];
       }
       if (ep.startsWith('/take-to-cover')) {
@@ -271,17 +271,20 @@ export const App: React.FC = () => {
       }
       if (ep.startsWith('/customers')) {
         const roots = ['customers', 'customersList', 'customer', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'reloans', 'pendingFollowUps', 'deletedRecords7d'];
-        if (upperMethod !== 'PUT') roots.push('dashboardMetrics', 'dashboardCharts');
+        if (upperMethod !== 'PUT') roots.push('dashboardMetrics');
         return roots;
       }
       if (ep.startsWith('/groups')) {
-        return ['groups', 'groupsList', 'group', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'reloans', 'dashboardMetrics', 'dashboardCharts', 'deletedRecords7d'];
+        return ['groups', 'groupsList', 'group', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'staffCollections', 'pendingFollowUps', 'reloans', 'dashboardMetrics', 'deletedRecords7d'];
       }
       if (ep.startsWith('/branches')) {
-        return ['branches', 'branchesList', 'dashboardMetrics', 'dashboardCharts', 'deletedRecords7d'];
+        return ['branches', 'branchesList', 'dailyLedger', 'denominations', 'dashboardMetrics', 'deletedRecords7d'];
       }
       if (ep.startsWith('/logs')) {
-        return ['auditLogs', 'collectionReversalRequests', 'deletedRecords7d'];
+        return ['auditLogs', 'collectionReversalRequests', 'dailyLedger', 'denominations', 'dashboardMetrics', 'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'branchesList', 'reportDaily', 'reportProfitLoss', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/pending/follow-up')) {
+        return ['pendingFollowUps', 'dailySheet', 'weeklySheet', 'loans', 'notifications', 'reportPendingEmi', 'deletedRecords7d'];
       }
       if (
         ep.startsWith('/collections') ||
@@ -295,10 +298,10 @@ export const App: React.FC = () => {
         return [
           'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'loansList', 'loan', 'loanDetails',
           'customers', 'customersList', 'customer', 'groups', 'groupsList', 'group',
-          'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'cashbook', 'denominations', 'takeToCover',
-          'expenses', 'expenseCategories', 'transfers', 'dashboardMetrics', 'dashboardCharts',
+          'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'denominations', 'takeToCover',
+          'expenses', 'expenseCategories', 'transfers', 'dashboardMetrics', 'branchesList',
           'auditLogs', 'collectionReversalRequests', 'deletedRecords7d', 'reportDaily', 'reportWeekly',
-          'reportMonthly', 'reportPendingEmi', 'reportProfitLoss', 'dailyReport'
+          'reportMonthly', 'reportPendingEmi', 'reportProfitLoss'
         ];
       }
       return null;

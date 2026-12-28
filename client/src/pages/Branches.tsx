@@ -88,7 +88,7 @@ export const Branches: React.FC = () => {
     mutationFn: (newB: any) => api.createBranch(newB),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       refreshBranches();
       setIsModalOpen(false);
       setCreateDbTest(null);
@@ -112,7 +112,9 @@ export const Branches: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateBranch(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       refreshBranches();
       setEditingBranch(null);
       setEditBranchError('');
@@ -126,7 +128,7 @@ export const Branches: React.FC = () => {
     mutationFn: (id: string) => api.deleteBranch(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['branchesList'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       refreshBranches();
     },
     onError: (err: any) => {

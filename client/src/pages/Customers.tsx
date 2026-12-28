@@ -253,6 +253,8 @@ export const Customers: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['customersList'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       setEditingCustomer(null);
       setEditDuplicateWarning(null);
       setEditFormError('');
@@ -426,6 +428,8 @@ export const Customers: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setIsMergeModalOpen(false);
       setMergeSourceId('');

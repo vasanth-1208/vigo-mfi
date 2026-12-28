@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import { getRestoredNavFilters, saveLoanNavContext, toLoanNavItems, LoanNavContext } from '../utils/loanNavQueue';
 import {
   sanitizePhoneInput,
@@ -661,14 +662,7 @@ export const Loans: React.FC = () => {
   const returnSavingsMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.returnSavings(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['loan'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['denominations'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
-      queryClient.invalidateQueries({ queryKey: ['auditLogs'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [['loans'], ['loan'], ['auditLogs']]);
       setReturnSavingsLoan(null);
       setReturnRemarks('');
     },
@@ -1352,14 +1346,15 @@ export const Loans: React.FC = () => {
   const createManagerLoanMutation = useMutation({
     mutationFn: (payload: any) => api.createManagerLoan(payload),
     onSuccess: (res: any) => {
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['customer'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['customersList'] });
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-      queryClient.invalidateQueries({ queryKey: ['groupsList'] });
-      queryClient.invalidateQueries({ queryKey: ['enquiries'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['loans'],
+        ['customer'],
+        ['customers'],
+        ['customersList'],
+        ['groups'],
+        ['groupsList'],
+        ['enquiries']
+      ]);
       setIsApplyModalOpen(false);
       uiAlert(res?.message || 'Loan created successfully and entered into the ledger!');
     },
@@ -1552,6 +1547,9 @@ export const Loans: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
+      queryClient.invalidateQueries({ queryKey: ['pendingFollowUps'] });
       setIsTransferModalOpen(false);
       setSelectedLoanIds([]);
       setTransferTargetLoanIds([]);
@@ -1567,6 +1565,7 @@ export const Loans: React.FC = () => {
     mutationFn: ({ id, remarks }: { id: string; remarks: string }) => api.approveLoan(id, remarks),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setReviewLoan(null);
       setApprovalRemarks('');
     }
@@ -1576,6 +1575,7 @@ export const Loans: React.FC = () => {
     mutationFn: ({ id, remarks }: { id: string; remarks: string }) => api.rejectLoan(id, remarks),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       setReviewLoan(null);
       setApprovalRemarks('');
     }
@@ -1584,13 +1584,14 @@ export const Loans: React.FC = () => {
   const updateLoanMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateLoan(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['loans'] });
-      queryClient.invalidateQueries({ queryKey: ['loan'] });
-      queryClient.invalidateQueries({ queryKey: ['customer'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['groups'] });
-      queryClient.invalidateQueries({ queryKey: ['collections'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['loans'],
+        ['loan'],
+        ['customer'],
+        ['customers'],
+        ['groups'],
+        ['collections']
+      ]);
       setEditingLoan(null);
       setEditLoanError('');
     },

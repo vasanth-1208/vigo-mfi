@@ -53,6 +53,7 @@ import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 import {
   sanitizePhoneInput,
@@ -578,15 +579,15 @@ export const MasterData: React.FC = () => {
     mutationFn: (payload: { sourceCustomerId: string; targetCustomerId: string }) => api.mergeMasterCustomers(payload),
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['customer'] });
       queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
       queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
       queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
       queryClient.invalidateQueries({ queryKey: ['loan'] });
-      queryClient.invalidateQueries({ queryKey: ['customers'] });
-      queryClient.invalidateQueries({ queryKey: ['customer'] });
-      queryClient.invalidateQueries({ queryKey: ['masterCustomers'] });
       queryClient.invalidateQueries({ queryKey: ['collections'] });
+      queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
@@ -783,12 +784,8 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['collections'] });
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       queryClient.invalidateQueries({ queryKey: ['masterGroups'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingLoan) {
         setEditingLoan(null);
         uiAlert('Loan updated successfully in master database!');
@@ -849,15 +846,12 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterAllLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
       if (editingInstallment) {
         setEditingInstallment(null);
         uiAlert('Installment updated successfully!');
@@ -870,16 +864,13 @@ export const MasterData: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterPayment(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to update payment')
   });
@@ -890,7 +881,6 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments', selectedLoanId] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       uiAlert(res?.message || 'Schedule dates realigned successfully!');
     },
@@ -913,17 +903,14 @@ export const MasterData: React.FC = () => {
       'customers',
       'dailySheet',
       'dailyCollections',
-      'dailyLedger',
-      'cashbook',
-      'reportDaily',
       'reportWeekly',
       'reportMonthly',
-      'reportPendingEmi',
-      'reportProfitLoss',
-      'dashboardMetrics',
-      'branches'
+      'reportPendingEmi'
     ];
-    keys.forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    invalidateLedgerAndDashboardQueries(
+      queryClient,
+      keys.map((key) => [key])
+    );
   };
 
   const deleteMasterLoanMutation = useMutation({
@@ -1053,6 +1040,9 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterLoans'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['weeklySheet'] });
+      queryClient.invalidateQueries({ queryKey: ['staffCollections'] });
+      queryClient.invalidateQueries({ queryKey: ['pendingFollowUps'] });
       queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       if (editingGroup) {
         setEditingGroup(null);
@@ -1154,16 +1144,12 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterPayments'] });
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to update payment receipt')
   });
@@ -1175,16 +1161,13 @@ export const MasterData: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
       queryClient.invalidateQueries({ queryKey: ['masterLoanInstallments'] });
       queryClient.invalidateQueries({ queryKey: ['dailyCollections'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
       queryClient.invalidateQueries({ queryKey: ['loans'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
       uiAlert('Payment receipt successfully deleted, linked installment reverted, and ledger updated.');
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to delete payment receipt')
@@ -1238,16 +1221,12 @@ export const MasterData: React.FC = () => {
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterCashTransaction(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
-      queryClient.invalidateQueries({ queryKey: ['branches'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to update cashbook transaction')
   });
@@ -1257,15 +1236,12 @@ export const MasterData: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['masterCashTransactions'] });
       queryClient.invalidateQueries({ queryKey: ['masterDataStats'] });
-      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      queryClient.invalidateQueries({ queryKey: ['cashbook'] });
-      queryClient.invalidateQueries({ queryKey: ['reportDaily'] });
-      queryClient.invalidateQueries({ queryKey: ['reportWeekly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportMonthly'] });
-      queryClient.invalidateQueries({ queryKey: ['reportPendingEmi'] });
-      queryClient.invalidateQueries({ queryKey: ['reportProfitLoss'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
       queryClient.invalidateQueries({ queryKey: ['dailySheet'] });
+      invalidateLedgerAndDashboardQueries(queryClient, [
+        ['reportWeekly'],
+        ['reportMonthly'],
+        ['reportPendingEmi']
+      ]);
       uiAlert('Cashbook transaction voucher successfully deleted and daily ledger recalculated.');
     },
     onError: (err: any) => uiAlert(err.message || 'Failed to delete cashbook transaction')
