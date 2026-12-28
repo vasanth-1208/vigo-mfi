@@ -111,6 +111,10 @@ export const Dashboard: React.FC = () => {
 
   const activeLoans = metrics?.activeLoans || 0;
   const todayActual = metrics?.todayActual || 0;
+  const todayOnRouteActual = metrics?.todayOnRouteActual || 0;
+  const todayOverdueActual = metrics?.todayOverdueActual || 0;
+  const todayOffRouteActual = metrics?.todayOffRouteActual || 0;
+  const todayPrepaidApplied = metrics?.todayPrepaidApplied || 0;
   const todayExpected = metrics?.todayExpected || 0;
   const todayShortfall = metrics?.todayShortfall || 0;
   const totalOverdue = metrics?.totalOverdue || 0;
@@ -349,14 +353,56 @@ export const Dashboard: React.FC = () => {
               <StatCard
                 title={isHistoricalSelected ? `Collections (${formattedSelectedDate})` : "Today's Collections"}
                 value={`₹${todayActual.toLocaleString('en-IN')}`}
-                subtitle={`Expected: ₹${todayExpected.toLocaleString('en-IN')}`}
+                subtitle={
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                    <span>Expected: ₹{todayExpected.toLocaleString('en-IN')}</span>
+                    {(todayOverdueActual > 0 || todayOffRouteActual > 0) && (
+                      <>
+                        <span className="text-stone-400">&bull;</span>
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Route: ₹{todayOnRouteActual.toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    )}
+                    {todayOverdueActual > 0 && (
+                      <>
+                        <span className="text-stone-400">&bull;</span>
+                        <span className="text-amber-700 dark:text-amber-400">
+                          Overdue: ₹{todayOverdueActual.toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    )}
+                    {todayOffRouteActual > 0 && (
+                      <>
+                        <span className="text-stone-400">&bull;</span>
+                        <span className="text-sky-700 dark:text-sky-400">
+                          Off-Route: ₹{todayOffRouteActual.toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                }
                 icon={<Coins className="w-5 h-5" />}
                 color="emerald"
               />
               <StatCard
                 title={isHistoricalSelected ? `Shortfall (${formattedSelectedDate})` : "Today's Shortfall"}
                 value={`₹${todayShortfall.toLocaleString('en-IN')}`}
-                subtitle={isHistoricalSelected ? `Uncollected on ${formattedSelectedDate}` : "Uncollected today"}
+                subtitle={
+                  <span className="inline-flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                    <span>
+                      {isHistoricalSelected ? `Uncollected on ${formattedSelectedDate}` : "Uncollected on route"}
+                    </span>
+                    {todayPrepaidApplied > 0 && (
+                      <>
+                        <span className="text-stone-400">&bull;</span>
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Prepaid: ₹{todayPrepaidApplied.toLocaleString('en-IN')}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                }
                 icon={<AlertTriangle className="w-5 h-5" />}
                 color={todayShortfall > 0 ? 'rose' : 'emerald'}
               />

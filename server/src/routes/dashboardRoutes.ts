@@ -298,37 +298,67 @@ const getIstWeekday = (): string => {
 };
 
 async function computeRouteDayTotals(opts: {
+  branchId?: any;
   routeGroups: any[];
   todayRouteStart: Date;
   todayRouteEnd: Date;
   targetDateKey: string;
   historicalMode?: boolean;
 }) {
-  const { routeGroups, todayRouteStart, todayRouteEnd, targetDateKey, historicalMode = false } = opts;
+  const { branchId, routeGroups, todayRouteStart, todayRouteEnd, targetDateKey, historicalMode = false } = opts;
   const routeGroupIds = routeGroups.map(g => g._id);
   let todayActual = 0;
+  let todayOnRouteActual = 0;
+  let todayOverdueActual = 0;
+  let todayOffRouteActual = 0;
+  let todayPrepaidApplied = 0;
   let todayExpected = 0;
   let todayShortfall = 0;
 
+  const paymentScope: any = {
+    ...(branchId ? { branchId } : {}),
+    paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
+    isReversed: false
+  };
+  const paidInstScope: any = {
+    ...(branchId ? { branchId } : {}),
+    paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
+    paidAmount: { $gt: 0 },
+    status: { $nin: ['DISCOUNT', 'WAIVED'] }
+  };
+
   if (routeGroupIds.length === 0) {
-    return { todayActual, todayExpected, todayShortfall };
+    const [allDayPays, allDayPaidInsts] = await Promise.all([
+      Payment.find(paymentScope).select('loanId groupId amount').lean(),
+      Installment.find(paidInstScope).select('loanId paidAmount').lean()
+    ]);
+    const realSet = new Set(allDayPays.map(p => String(p.loanId || '')).filter(Boolean));
+    for (const p of allDayPays) {
+      todayActual += Number(p.amount) || 0;
+    }
+    for (const inst of allDayPaidInsts) {
+      const lid = String(inst.loanId || '');
+      if (lid && realSet.has(lid)) continue;
+      todayActual += Number(inst.paidAmount) || 0;
+    }
+    todayOffRouteActual = todayActual;
+    return {
+      todayActual,
+      todayOnRouteActual,
+      todayOverdueActual,
+      todayOffRouteActual,
+      todayPrepaidApplied,
+      todayExpected,
+      todayShortfall
+    };
   }
 
   const routeLoanSelect =
     '_id groupId status outstandingTotal disbursedDate loanDate createdAt closedDate collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday';
 
   const [todayRoutePayments, todayRoutePaidInsts, baseRouteLoans] = await Promise.all([
-    Payment.find({
-      groupId: { $in: routeGroupIds },
-      paymentDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
-      isReversed: false
-    }).select('loanId groupId amount').lean(),
-    Installment.find({
-      groupId: { $in: routeGroupIds },
-      paidDate: { $gte: todayRouteStart, $lte: todayRouteEnd },
-      paidAmount: { $gt: 0 },
-      status: { $nin: ['DISCOUNT', 'WAIVED'] }
-    }).select('loanId paidAmount').lean(),
+    Payment.find(paymentScope).select('loanId groupId amount').lean(),
+    Installment.find(paidInstScope).select('loanId groupId paidAmount').lean(),
     Loan.find({
       groupId: { $in: routeGroupIds },
       status: { $in: historicalMode ? [...DISBURSED_LOAN_STATUSES] : [...ACTIVE_PORTFOLIO_STATUSES, 'BAD_DEBT'] }
@@ -338,9 +368,18 @@ async function computeRouteDayTotals(opts: {
   ]);
 
   const realPaidLoanSet = new Set(todayRoutePayments.map(p => String(p.loanId)).filter(Boolean));
-  const paidGroupSet = new Set(todayRoutePayments.map(p => String((p as any).groupId)).filter(Boolean));
+  const routeGroupIdStrSet = new Set(routeGroupIds.map(id => String(id)));
+  const paidGroupSet = new Set(
+    todayRoutePayments
+      .map(p => String((p as any).groupId || ''))
+      .filter(gid => gid && routeGroupIdStrSet.has(gid))
+  );
   const paidLoanIds = Array.from(
-    new Set([...todayRoutePayments.map(p => p.loanId), ...todayRoutePaidInsts.map(i => i.loanId)].filter(Boolean).map(String))
+    new Set(
+      [...todayRoutePayments, ...todayRoutePaidInsts]
+        .filter((r: any) => r.loanId && routeGroupIdStrSet.has(String(r.groupId || '')))
+        .map((r: any) => String(r.loanId))
+    )
   );
 
   let routeLoansRaw = baseRouteLoans;
@@ -444,22 +483,32 @@ async function computeRouteDayTotals(opts: {
   }
 
   const paymentsByLoan = new Map<string, number>();
+  let unkeyedActual = 0;
   todayRoutePayments.forEach(p => {
-    if (!activeRouteGroupIds.has(String((p as any).groupId))) return;
-    todayActual += p.amount;
-    const lid = String(p.loanId);
-    paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + p.amount);
+    const amt = Number(p.amount) || 0;
+    todayActual += amt;
+    const lid = String(p.loanId || '');
+    if (lid) {
+      paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + amt);
+    } else {
+      unkeyedActual += amt;
+    }
   });
   for (const inst of todayRoutePaidInsts) {
-    const lid = String(inst.loanId);
-    if (realPaidLoanSet.has(lid)) continue;
+    const lid = String(inst.loanId || '');
+    if (lid && realPaidLoanSet.has(lid)) continue;
     const amt = Number(inst.paidAmount || 0);
     if (amt > 0) {
       todayActual += amt;
-      paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + amt);
+      if (lid) {
+        paymentsByLoan.set(lid, (paymentsByLoan.get(lid) || 0) + amt);
+      } else {
+        unkeyedActual += amt;
+      }
     }
   }
 
+  const handledLoanIds = new Set<string>();
   for (const loan of routeLoans) {
     if (!activeRouteGroupIds.has(String(loan.groupId))) continue;
     const lid = String(loan._id);
@@ -484,6 +533,10 @@ async function computeRouteDayTotals(opts: {
       continue;
     }
     if (isLastInstCrossed) {
+      if (paidOnDate > 0) {
+        handledLoanIds.add(lid);
+        todayOverdueActual += paidOnDate;
+      }
       continue;
     }
 
@@ -492,19 +545,36 @@ async function computeRouteDayTotals(opts: {
       const t = new Date(i.dueDate).getTime();
       return t >= todayStartTs && t <= todayEndTs;
     });
+    if (isClosedAsOfDay && scheduledOnRouteList.length === 0 && lastDueDate && isLastInstallmentCrossed(lastDueDate, targetDateKey)) {
+      if (paidOnDate > 0) {
+        handledLoanIds.add(lid);
+        todayOverdueActual += paidOnDate;
+      }
+      continue;
+    }
+    if (paidOnDate > 0) {
+      handledLoanIds.add(lid);
+      todayOnRouteActual += paidOnDate;
+    }
     const routeAssignedExpected = scheduledOnRouteList.reduce(
       (sum, i) => sum + Math.max(0, Number(i.expectedAmount) || 0),
       0
     );
+    let loanPrepaidBeforeStart = 0;
     const routeAssignedRemaining = scheduledOnRouteList.reduce((sum, i) => {
       const instExp = Math.max(0, Number(i.expectedAmount) || 0);
       const curPaid = Math.max(0, Number(i.paidAmount) || 0);
       const allocs = paymentAllocsByInstId.get(String(i._id));
       let paidAsOfEnd = 0;
+      let paidBeforeStart = 0;
       if (allocs && allocs.length > 0) {
         const totalAlloc = allocs.reduce((s, a) => s + a.amount, 0);
         const allocAsOfEnd = allocs.reduce(
           (s, a) => (a.paymentDate.getTime() <= todayEndTs ? s + a.amount : s),
+          0
+        );
+        const allocBeforeStart = allocs.reduce(
+          (s, a) => (a.paymentDate.getTime() < todayStartTs ? s + a.amount : s),
           0
         );
         const legacyPaid = Math.max(0, curPaid - totalAlloc);
@@ -512,20 +582,45 @@ async function computeRouteDayTotals(opts: {
           legacyPaid > 0 && (!i.paidDate || new Date(i.paidDate).getTime() <= todayEndTs)
             ? legacyPaid
             : 0;
+        const legacyPaidBeforeStart =
+          legacyPaid > 0 && i.paidDate && new Date(i.paidDate).getTime() < todayStartTs
+            ? legacyPaid
+            : 0;
         paidAsOfEnd = allocAsOfEnd + legacyPaidAsOfEnd;
+        paidBeforeStart = allocBeforeStart + legacyPaidBeforeStart;
       } else if (curPaid > 0) {
         if (!i.paidDate || new Date(i.paidDate).getTime() <= todayEndTs) {
           paidAsOfEnd = curPaid;
         }
+        if (i.paidDate && new Date(i.paidDate).getTime() < todayStartTs) {
+          paidBeforeStart = curPaid;
+        }
       }
+      loanPrepaidBeforeStart += Math.min(instExp, paidBeforeStart);
       return sum + Math.max(0, instExp - paidAsOfEnd);
     }, 0);
 
     todayExpected += routeAssignedExpected;
     todayShortfall += routeAssignedRemaining;
+    todayPrepaidApplied += loanPrepaidBeforeStart;
   }
 
-  return { todayActual, todayExpected, todayShortfall };
+  todayOffRouteActual += unkeyedActual;
+  for (const [lid, amt] of paymentsByLoan.entries()) {
+    if (!handledLoanIds.has(lid)) {
+      todayOffRouteActual += amt;
+    }
+  }
+
+  return {
+    todayActual,
+    todayOnRouteActual,
+    todayOverdueActual,
+    todayOffRouteActual,
+    todayPrepaidApplied,
+    todayExpected,
+    todayShortfall
+  };
 }
 
 async function computePortfolioSlice(targetBranchId: any, todayDateKey: string) {
@@ -745,6 +840,7 @@ async function computeTodayRouteSlice(targetBranchId: any, todayDateKey: string)
     .select('_id collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday status')
     .lean();
   return computeRouteDayTotals({
+    branchId: targetBranchId,
     routeGroups,
     todayRouteStart,
     todayRouteEnd,
@@ -1005,6 +1101,7 @@ async function computeBranchMetricsAsOfDate(
       .lean()
       .then((routeGroups) =>
         computeRouteDayTotals({
+          branchId: targetBranchId,
           routeGroups,
           todayRouteStart: dayStart,
           todayRouteEnd: dayEnd,
@@ -1394,7 +1491,15 @@ async function computeBranchMetricsAsOfDate(
   const totalContractualPayable = totalLoanAmountGiven + totalInterest;
   const totalBalanceCollection = Math.max(0, totalContractualPayable - totalCollectedAmount);
 
-  const { todayActual, todayExpected, todayShortfall } = routeDayTotals;
+  const {
+    todayActual,
+    todayOnRouteActual,
+    todayOverdueActual,
+    todayOffRouteActual,
+    todayPrepaidApplied,
+    todayExpected,
+    todayShortfall
+  } = routeDayTotals;
 
   const totalCashBalance = ledgerSummary
     ? Math.max(0, ledgerSummary.closingBalance || 0)
@@ -1425,6 +1530,10 @@ async function computeBranchMetricsAsOfDate(
     totalRepaymentWithSavings: totalRouteBalance,
     todayExpected,
     todayActual,
+    todayOnRouteActual,
+    todayOverdueActual,
+    todayOffRouteActual,
+    todayPrepaidApplied,
     todayShortfall,
     totalOverdue,
     totalOverdueLive,
@@ -1668,6 +1777,10 @@ router.get('/metrics', async (req: Request, res: Response) => {
       totalRepaymentWithSavings: sumField('totalRepaymentWithSavings'),
       todayExpected,
       todayActual,
+      todayOnRouteActual: sumField('todayOnRouteActual'),
+      todayOverdueActual: sumField('todayOverdueActual'),
+      todayOffRouteActual: sumField('todayOffRouteActual'),
+      todayPrepaidApplied: sumField('todayPrepaidApplied'),
       todayShortfall: sumField('todayShortfall'),
       totalOverdue: sumField('totalOverdue'),
       totalOverdueLive: sumField('totalOverdueLive'),
