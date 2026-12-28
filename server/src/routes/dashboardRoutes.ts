@@ -1225,6 +1225,7 @@ async function computeBranchMetricsAsOfDate(
                     {
                       $and: [
                         { $gt: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                        { $not: [{ $in: ['$status', ['DISCOUNT', 'WAIVED']] }] },
                         { $or: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $lte: ['$paidDate', dayEnd] }] }
                       ]
                     },
@@ -1391,16 +1392,21 @@ async function computeBranchMetricsAsOfDate(
       const allocUpToDate = allocUpToDateByInst.get(iid) || 0;
       const uncoveredLegacy = Math.max(0, curPaid - totalAlloc);
       const instPaidTs = inst.paidDate ? new Date(inst.paidDate).getTime() : 0;
-      const legacyUpToDate = uncoveredLegacy > 0 && (!inst.paidDate || instPaidTs <= targetDayEndMs) ? uncoveredLegacy : 0;
+      const legacyEffectiveTs = inst.dueDate
+        ? Math.min(instPaidTs || Number.MAX_SAFE_INTEGER, new Date(inst.dueDate).getTime())
+        : instPaidTs;
+      const isDiscOrWaived = inst.status === 'DISCOUNT' || inst.status === 'WAIVED';
+      const legacyUpToDate =
+        !isDiscOrWaived && uncoveredLegacy > 0 && (!inst.paidDate || legacyEffectiveTs <= targetDayEndMs)
+          ? uncoveredLegacy
+          : 0;
       legacyPaidUpToDate += legacyUpToDate;
-      const instPaidAsOfDate = inst.status === 'DISCOUNT' || inst.status === 'WAIVED' ? 0 : (allocUpToDate + legacyUpToDate);
+      const instPaidAsOfDate = isDiscOrWaived ? 0 : (allocUpToDate + legacyUpToDate);
       const allocP = Number(inst.allocatedPrincipal) || 0;
-      paidPrincipalUpToDate +=
-        inst.status === 'DISCOUNT' || inst.status === 'WAIVED'
-          ? allocP
-          : Math.min(allocP, instPaidAsOfDate);
-      if (instPaidAsOfDate > 0 && instPaidTs > maxPaidDateMs) {
-        maxPaidDateMs = instPaidTs;
+      paidPrincipalUpToDate += isDiscOrWaived ? allocP : Math.min(allocP, instPaidAsOfDate);
+      const effectiveTsForMax = allocUpToDate > 0 ? instPaidTs : legacyEffectiveTs;
+      if (instPaidAsOfDate > 0 && effectiveTsForMax > maxPaidDateMs) {
+        maxPaidDateMs = effectiveTsForMax;
       }
     }
 
@@ -1447,7 +1453,10 @@ async function computeBranchMetricsAsOfDate(
             const allocUpToDate = allocUpToDateByInst.get(iid) || 0;
             const uncoveredLegacy = Math.max(0, curPaid - totalAlloc);
             const instPaidTs = inst.paidDate ? new Date(inst.paidDate).getTime() : 0;
-            const legacyUpToDate = uncoveredLegacy > 0 && (!inst.paidDate || instPaidTs <= targetDayEndMs) ? uncoveredLegacy : 0;
+            const legacyEffectiveTs = inst.dueDate
+              ? Math.min(instPaidTs || Number.MAX_SAFE_INTEGER, new Date(inst.dueDate).getTime())
+              : instPaidTs;
+            const legacyUpToDate = uncoveredLegacy > 0 && (!inst.paidDate || legacyEffectiveTs <= targetDayEndMs) ? uncoveredLegacy : 0;
             const paidOnInst = allocUpToDate + legacyUpToDate;
             const expAmt = Math.max(0, Number(inst.expectedAmount) || 0);
             loanOverdue += Math.max(0, expAmt - paidOnInst);
