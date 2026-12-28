@@ -1136,6 +1136,31 @@ async function computeBranchMetricsAsOfDate(
                   ]
                 }
               },
+              paidPrincipalUpToDate: {
+                $sum: {
+                  $cond: [
+                    { $in: ['$status', ['DISCOUNT', 'WAIVED']] },
+                    { $ifNull: ['$allocatedPrincipal', 0] },
+                    {
+                      $min: [
+                        { $ifNull: ['$allocatedPrincipal', 0] },
+                        {
+                          $cond: [
+                            {
+                              $and: [
+                                { $gt: [{ $ifNull: ['$paidAmount', 0] }, 0] },
+                                { $or: [{ $eq: [{ $ifNull: ['$paidDate', null] }, null] }, { $lte: ['$paidDate', dayEnd] }] }
+                              ]
+                            },
+                            { $ifNull: ['$paidAmount', 0] },
+                            0
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
               loanOverdue: {
                 $sum: {
                   $cond: [
@@ -1190,7 +1215,7 @@ async function computeBranchMetricsAsOfDate(
         ]),
         touchedInstObjIds.length > 0
           ? Installment.find({ _id: { $in: touchedInstObjIds } })
-              .select('loanId installmentNumber dueDate expectedAmount paidAmount paidDate allocatedSavings status')
+              .select('loanId installmentNumber dueDate expectedAmount paidAmount paidDate allocatedPrincipal allocatedSavings status')
               .lean()
           : Promise.resolve([])
       ])
@@ -1250,6 +1275,7 @@ async function computeBranchMetricsAsOfDate(
     totalInterest += interestAmt;
 
     let legacyPaidUpToDate = Number(unt?.legacyPaidUpToDate) || 0;
+    let paidPrincipalUpToDate = Number(unt?.paidPrincipalUpToDate) || 0;
     let maxDueDate: Date | null = unt?.maxDueDate ? new Date(unt.maxDueDate) : null;
     let maxPaidDateMs = unt?.maxPaidDate ? new Date(unt.maxPaidDate).getTime() : 0;
     let totalAllocSavings = Number(unt?.totalAllocSavings) || 0;
@@ -1271,6 +1297,11 @@ async function computeBranchMetricsAsOfDate(
       const legacyUpToDate = uncoveredLegacy > 0 && (!inst.paidDate || instPaidTs <= targetDayEndMs) ? uncoveredLegacy : 0;
       legacyPaidUpToDate += legacyUpToDate;
       const instPaidAsOfDate = inst.status === 'DISCOUNT' || inst.status === 'WAIVED' ? 0 : (allocUpToDate + legacyUpToDate);
+      const allocP = Number(inst.allocatedPrincipal) || 0;
+      paidPrincipalUpToDate +=
+        inst.status === 'DISCOUNT' || inst.status === 'WAIVED'
+          ? allocP
+          : Math.min(allocP, instPaidAsOfDate);
       if (instPaidAsOfDate > 0 && instPaidTs > maxPaidDateMs) {
         maxPaidDateMs = instPaidTs;
       }
@@ -1295,7 +1326,7 @@ async function computeBranchMetricsAsOfDate(
       if (totalInstCount === 0) {
         totalPrincipalOutstanding += Number(l.outstandingPrincipal) || 0;
       } else {
-        totalPrincipalOutstanding += Math.max(0, principal - Math.min(principal, paidUpToDate));
+        totalPrincipalOutstanding += Math.max(0, principal - Math.min(principal, paidPrincipalUpToDate));
       }
 
       activeLoans += 1;

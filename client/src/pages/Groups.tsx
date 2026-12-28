@@ -12,7 +12,7 @@ import { useScopedState } from '../hooks/useScopedState';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { formatMonthlyScheduleLabel } from '../utils/scheduleLabel';
 import { ShowFilterBar } from '../components/ShowFilterBar';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { GroupHeadCustomerSelect } from '../components/GroupHeadCustomerSelect';
 import { formatShortGroupCode, validateShortOrCanonicalGroupCode } from '../utils/loanNumber';
 
 const WEEKDAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
@@ -38,6 +38,7 @@ export const Groups: React.FC = () => {
   const [formData, setFormData] = useState({
     name: '',
     collectionDay: 'MONDAY',
+    headCustomerId: '',
     headName: '',
     headPhone: '',
     area: '',
@@ -52,6 +53,7 @@ export const Groups: React.FC = () => {
     name: '',
     groupCode: '',
     collectionDay: 'MONDAY',
+    headCustomerId: '',
     headName: '',
     headPhone: '',
     area: '',
@@ -90,7 +92,7 @@ export const Groups: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['groups'] });
       setIsModalOpen(false);
       setCreateGroupError('');
-      setFormData({ name: '', collectionDay: 'MONDAY', headName: '', headPhone: '', area: '', staffId: '', staffName: '', cycle: 1 });
+      setFormData({ name: '', collectionDay: 'MONDAY', headCustomerId: '', headName: '', headPhone: '', area: '', staffId: '', staffName: '', cycle: 1 });
     },
     onError: (err: any) => {
       setCreateGroupError(err?.message || 'Failed to create group');
@@ -118,12 +120,14 @@ export const Groups: React.FC = () => {
           (u: any) => String(u.name || '').trim().toLowerCase() === rawSname.toLowerCase()
         )
       : null;
+    const rawHeadId = g.headCustomerId?._id ? String(g.headCustomerId._id) : (g.headCustomerId ? String(g.headCustomerId) : '');
     setEditGroupForm({
       name: g.name || '',
       groupCode: formatShortGroupCode(g.groupCode) || '',
       collectionDay: g.collectionDay || 'MONDAY',
-      headName: g.headName || '',
-      headPhone: g.headPhone || '',
+      headCustomerId: rawHeadId,
+      headName: g.headCustomerId?.name || g.headName || '',
+      headPhone: g.headCustomerId?.phone || g.headPhone || '',
       area: g.area || '',
       staffId: rawSid || (matchedByName ? String(matchedByName._id) : ''),
       staffName: matchedByName?.name || g.staffName || '',
@@ -143,11 +147,6 @@ export const Groups: React.FC = () => {
     const codeCheck = validateShortOrCanonicalGroupCode(editGroupForm.groupCode);
     if (!codeCheck.ok) {
       setEditGroupError(codeCheck.message);
-      return;
-    }
-    const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', editingGroup?.headPhone || '');
-    if (phErr) {
-      setEditGroupError(phErr);
       return;
     }
     updateGroupMutation.mutate({
@@ -170,11 +169,6 @@ export const Groups: React.FC = () => {
     }
     if (isConsolidated) {
       setCreateGroupError('Select a specific branch (not Consolidated) before creating a group.');
-      return;
-    }
-    const phErr = validateOptionalPhone10(formData.headPhone, 'Head Phone');
-    if (phErr) {
-      setCreateGroupError(phErr);
       return;
     }
     createGroupMutation.mutate({
@@ -812,31 +806,16 @@ export const Groups: React.FC = () => {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Group Head Name</label>
-                  <input
-                    type="text"
-                    value={formData.headName}
-                    onChange={(e) => setFormData({ ...formData, headName: e.target.value })}
-                    placeholder="Head name"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Head Phone</label>
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    pattern="[0-9]{10}"
-                    value={formData.headPhone}
-                    onChange={(e) => setFormData({ ...formData, headPhone: sanitizePhoneInput(e.target.value) })}
-                    placeholder="10-digit number"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-              </div>
+              <GroupHeadCustomerSelect
+                branchId={selectedBranchId}
+                label="Group Head Leader (Optional Existing Customer)"
+                value={{
+                  headCustomerId: formData.headCustomerId,
+                  headName: formData.headName,
+                  headPhone: formData.headPhone
+                }}
+                onChange={(next) => setFormData((prev) => ({ ...prev, ...next }))}
+              />
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
                 <button
@@ -974,30 +953,17 @@ export const Groups: React.FC = () => {
                   })()}
                 </div>
 
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Group Head Leader Name</label>
-                  <input
-                    type="text"
-                    value={editGroupForm.headName}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headName: e.target.value })}
-                    placeholder="e.g. KAVITHA.M"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Group Head Phone</label>
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    pattern="[0-9]{10}"
-                    value={editGroupForm.headPhone}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: sanitizePhoneInput(e.target.value) })}
-                    placeholder="10-digit number"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
+                <GroupHeadCustomerSelect
+                  branchId={extractBranchId(editingGroup.branchId) || selectedBranchId}
+                  groupId={String(editingGroup._id)}
+                  existingDisplayCode={editingGroup.headCustomerId?.customerId}
+                  value={{
+                    headCustomerId: editGroupForm.headCustomerId,
+                    headName: editGroupForm.headName,
+                    headPhone: editGroupForm.headPhone
+                  }}
+                  onChange={(next) => setEditGroupForm((prev) => ({ ...prev, ...next }))}
+                />
 
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Lending Cycle</label>

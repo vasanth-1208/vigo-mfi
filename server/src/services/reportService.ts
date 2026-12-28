@@ -1826,6 +1826,7 @@ export class ReportService {
             { _id: { $in: payments.map(p => p.loanId).filter(Boolean) } }
           ]
         })
+          .select('-weekSplit -weeksAmountSplit -verification -notes')
           .populate('customerId', 'name phone')
           .populate('branchId', 'name')
           .lean();
@@ -1845,7 +1846,9 @@ export class ReportService {
           ? matchedRouteGroups.filter((g: any) => activeGroupSet.has(String(g._id)) || (staffCriteria && !statusFilter && staffCriteria.staffGroupIds.has(String(g._id))))
           : matchedRouteGroups;
 
-        const singleInsts = await Installment.find({ loanId: { $in: singleRouteLoans.map(l => l._id) } }).lean();
+        const singleInsts = await Installment.find({ loanId: { $in: singleRouteLoans.map(l => l._id) } })
+          .select('_id loanId installmentNumber dueDate paidDate expectedAmount paidAmount balanceAmount status')
+          .lean();
         const instByLoan = new Map<string, any[]>();
         for (const i of singleInsts) {
           const k = String(i.loanId);

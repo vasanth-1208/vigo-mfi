@@ -10,7 +10,7 @@ import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { formatMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
 import { formatShortCustomerId, formatShortGroupCode, formatShortLoanNumber, validateShortOrCanonicalGroupCode } from '../utils/loanNumber';
-import { sanitizePhoneInput, validateOptionalPhone10 } from '../utils/phoneValidation';
+import { GroupHeadCustomerSelect } from '../components/GroupHeadCustomerSelect';
 import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
 
 export const GroupDetail: React.FC = () => {
@@ -25,6 +25,7 @@ export const GroupDetail: React.FC = () => {
     name: '',
     groupCode: '',
     collectionDay: 'MONDAY',
+    headCustomerId: '',
     headName: '',
     headPhone: '',
     area: '',
@@ -80,12 +81,14 @@ export const GroupDetail: React.FC = () => {
           (u: any) => String(u.name || '').trim().toLowerCase() === rawSname.toLowerCase()
         )
       : null;
+    const rawHeadId = group.headCustomerId?._id ? String(group.headCustomerId._id) : (group.headCustomerId ? String(group.headCustomerId) : '');
     setEditGroupForm({
       name: group.name || '',
       groupCode: formatShortGroupCode(group.groupCode) || '',
       collectionDay: group.collectionDay || 'MONDAY',
-      headName: group.headName || '',
-      headPhone: group.headPhone || '',
+      headCustomerId: rawHeadId,
+      headName: group.headCustomerId?.name || group.headName || '',
+      headPhone: group.headCustomerId?.phone || group.headPhone || '',
       area: group.area || '',
       staffId: rawSid || (matchedByName ? String(matchedByName._id) : ''),
       staffName: matchedByName?.name || group.staffName || '',
@@ -106,11 +109,6 @@ export const GroupDetail: React.FC = () => {
     const codeCheck = validateShortOrCanonicalGroupCode(editGroupForm.groupCode);
     if (!codeCheck.ok) {
       setEditGroupError(codeCheck.message);
-      return;
-    }
-    const phErr = validateOptionalPhone10(editGroupForm.headPhone, 'Group Head Phone', group?.headPhone || '');
-    if (phErr) {
-      setEditGroupError(phErr);
       return;
     }
     updateGroupMutation.mutate({
@@ -652,30 +650,18 @@ export const GroupDetail: React.FC = () => {
                   })()}
                 </div>
 
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Group Head Leader Name</label>
-                  <input
-                    type="text"
-                    value={editGroupForm.headName}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headName: e.target.value })}
-                    placeholder="e.g. KAVITHA.M"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-stone-800 mb-1">Group Head Phone</label>
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    pattern="[0-9]{10}"
-                    value={editGroupForm.headPhone}
-                    onChange={(e) => setEditGroupForm({ ...editGroupForm, headPhone: sanitizePhoneInput(e.target.value) })}
-                    placeholder="10-digit number"
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-mono text-stone-900 focus:outline-none focus:border-emerald-600"
-                  />
-                </div>
+                <GroupHeadCustomerSelect
+                  branchId={groupBranchForStaff}
+                  groupId={group?._id ? String(group._id) : id}
+                  prioritizedMembers={memberEntries.map((r) => r.member)}
+                  existingDisplayCode={group?.headCustomerId?.customerId}
+                  value={{
+                    headCustomerId: editGroupForm.headCustomerId,
+                    headName: editGroupForm.headName,
+                    headPhone: editGroupForm.headPhone
+                  }}
+                  onChange={(next) => setEditGroupForm((prev) => ({ ...prev, ...next }))}
+                />
 
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Lending Cycle</label>

@@ -66,6 +66,7 @@ import {
   validateVoterId
 } from '../utils/phoneValidation';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
+import { GroupHeadCustomerSelect } from '../components/GroupHeadCustomerSelect';
 
 type MasterTab = 'GROUPS' | 'INSTALLMENTS' | 'CUSTOMERS' | 'LOANS' | 'PAYMENTS' | 'CASH_TRANSACTIONS';
 
@@ -1330,6 +1331,7 @@ export const MasterData: React.FC = () => {
       status: l.status || 'ACTIVE',
       collectionDay: l.collectionDay || 'MONDAY',
       repaymentFrequency: l.repaymentFrequency || 'WEEKLY',
+      assignedStaffId: l.assignedStaffId?._id ? String(l.assignedStaffId._id) : (l.assignedStaffId ? String(l.assignedStaffId) : ''),
       assignedStaffName: l.assignedStaffName || l.assignedStaffId?.name || '',
       notes: l.notes || ''
     });
@@ -1355,12 +1357,19 @@ export const MasterData: React.FC = () => {
 
   const handleOpenEditGroup = (g: any) => {
     setEditingGroup(g);
+    const rawSid = g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : '');
+    const rawHeadId = g.headCustomerId?._id ? String(g.headCustomerId._id) : (g.headCustomerId ? String(g.headCustomerId) : '');
     setGrpForm({
       name: g.name || '',
       groupCode: formatShortGroupCode(g.groupCode) || '',
       collectionDay: g.collectionDay || 'MONDAY',
       area: g.area || '',
-      assignedStaffName: g.assignedStaffName || g.staffName || '',
+      staffId: rawSid,
+      staffName: g.staffId?.name || g.assignedStaffName || g.staffName || '',
+      assignedStaffName: g.staffId?.name || g.assignedStaffName || g.staffName || '',
+      headCustomerId: rawHeadId,
+      headName: g.headCustomerId?.name || g.headName || '',
+      headPhone: g.headCustomerId?.phone || g.headPhone || '',
       status: g.status === 'CLOSED' ? 'CLOSED' : 'LIVE',
       notes: g.notes || ''
     });
@@ -1767,17 +1776,41 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 font-bold text-stone-800">
-                          <InlineTextCell
-                            value={g.assignedStaffName || g.staffName || ''}
-                            placeholder="Assign collector..."
-                            className="font-bold text-stone-800"
-                            onSave={async (val) => {
-                              await updateGroupMutation.mutateAsync({
-                                id: g._id,
-                                data: { assignedStaffName: val, collectorName: val, staffName: val }
-                              });
-                            }}
-                          />
+                          {(() => {
+                            const rowSid = g.staffId?._id ? String(g.staffId._id) : (g.staffId ? String(g.staffId) : '');
+                            const rowSname = g.staffId?.name || g.assignedStaffName || g.staffName || '';
+                            const resolvedSid =
+                              rowSid ||
+                              staffUsers.find(
+                                (u: any) => String(u.name || '').trim().toLowerCase() === String(rowSname).trim().toLowerCase()
+                              )?._id ||
+                              '';
+                            return (
+                              <select
+                                value={resolvedSid || (rowSname ? '__LEGACY__' : '')}
+                                disabled={!canEdit}
+                                onChange={async (e) => {
+                                  const nextId = e.target.value;
+                                  if (nextId === '__LEGACY__') return;
+                                  const matched = staffUsers.find((u: any) => String(u._id) === nextId);
+                                  const nextName = matched?.name || '';
+                                  await updateGroupMutation.mutateAsync({
+                                    id: g._id,
+                                    data: { staffId: nextId, staffName: nextName, assignedStaffName: nextName }
+                                  });
+                                }}
+                                className="px-2 py-1 bg-white border border-[#cde0d3] rounded-lg text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600 disabled:opacity-60 cursor-pointer"
+                              >
+                                <option value="">-- Unassigned --</option>
+                                {!resolvedSid && rowSname && (
+                                  <option value="__LEGACY__">{rowSname} (Unlinked)</option>
+                                )}
+                                {staffUsers.map((u: any) => (
+                                  <option key={u._id} value={u._id}>{u.name}</option>
+                                ))}
+                              </select>
+                            );
+                          })()}
                         </td>
                         <td className="px-4 py-3">
                           <div>
@@ -3952,19 +3985,40 @@ export const MasterData: React.FC = () => {
                   </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
-                    <select
-                      value={loanForm.assignedStaffName || ''}
-                      onChange={(e) => setLoanForm({ ...loanForm, assignedStaffName: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
-                    >
-                      <option value="">-- Unassigned --</option>
-                      {loanForm.assignedStaffName && !staffUsers.some((u: any) => u.name === loanForm.assignedStaffName) && (
-                        <option value={loanForm.assignedStaffName}>{loanForm.assignedStaffName}</option>
-                      )}
-                      {staffUsers.map((u: any) => (
-                        <option key={u._id} value={u.name}>{u.name}</option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const resolvedSid =
+                        loanForm.assignedStaffId ||
+                        staffUsers.find(
+                          (u: any) =>
+                            String(u.name || '').trim().toLowerCase() ===
+                            String(loanForm.assignedStaffName || '').trim().toLowerCase()
+                        )?._id ||
+                        '';
+                      return (
+                        <select
+                          value={resolvedSid || (loanForm.assignedStaffName ? '__LEGACY__' : '')}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            if (nextId === '__LEGACY__') return;
+                            const matched = staffUsers.find((u: any) => String(u._id) === nextId);
+                            setLoanForm({
+                              ...loanForm,
+                              assignedStaffId: nextId,
+                              assignedStaffName: matched?.name || ''
+                            });
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                        >
+                          <option value="">-- Unassigned --</option>
+                          {!resolvedSid && loanForm.assignedStaffName && (
+                            <option value="__LEGACY__">{loanForm.assignedStaffName} (Unlinked)</option>
+                          )}
+                          {staffUsers.map((u: any) => (
+                            <option key={u._id} value={u._id}>{u.name}</option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Loan Cycle *</label>
@@ -4381,14 +4435,56 @@ export const MasterData: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-bold text-stone-800 mb-1">Collector Staff</label>
-                  <input
-                    type="text"
-                    value={grpForm.assignedStaffName || ''}
-                    onChange={(e) => setGrpForm({ ...grpForm, assignedStaffName: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-medium text-stone-900"
-                  />
+                  {(() => {
+                    const resolvedSid =
+                      grpForm.staffId ||
+                      staffUsers.find(
+                        (u: any) =>
+                          String(u.name || '').trim().toLowerCase() ===
+                          String(grpForm.assignedStaffName || '').trim().toLowerCase()
+                      )?._id ||
+                      '';
+                    return (
+                      <select
+                        value={resolvedSid || (grpForm.assignedStaffName ? '__LEGACY__' : '')}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          if (nextId === '__LEGACY__') return;
+                          const matched = staffUsers.find((u: any) => String(u._id) === nextId);
+                          const nextName = matched?.name || '';
+                          setGrpForm({
+                            ...grpForm,
+                            staffId: nextId,
+                            staffName: nextName,
+                            assignedStaffName: nextName
+                          });
+                        }}
+                        className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900"
+                      >
+                        <option value="">-- Unassigned --</option>
+                        {!resolvedSid && grpForm.assignedStaffName && (
+                          <option value="__LEGACY__">{grpForm.assignedStaffName} (Unlinked)</option>
+                        )}
+                        {staffUsers.map((u: any) => (
+                          <option key={u._id} value={u._id}>{u.name}</option>
+                        ))}
+                      </select>
+                    );
+                  })()}
                 </div>
               </div>
+
+              <GroupHeadCustomerSelect
+                branchId={extractBranchId(editingGroup.branchId) || selectedBranchId}
+                groupId={String(editingGroup._id)}
+                existingDisplayCode={editingGroup.headCustomerId?.customerId}
+                value={{
+                  headCustomerId: grpForm.headCustomerId || '',
+                  headName: grpForm.headName || '',
+                  headPhone: grpForm.headPhone || ''
+                }}
+                onChange={(next) => setGrpForm((prev: any) => ({ ...prev, ...next }))}
+              />
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3]">
                 <button

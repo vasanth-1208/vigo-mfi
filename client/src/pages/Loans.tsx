@@ -248,6 +248,7 @@ export const Loans: React.FC = () => {
     tenureWeeks: 0,
     status: 'ACTIVE',
     collectionDay: 'MONDAY',
+    assignedStaffId: '',
     assignedStaffName: '',
     customerName: '',
     customerPhone: '',
@@ -373,6 +374,8 @@ export const Loans: React.FC = () => {
       groupNo: '',
       groupName: '',
       collectionDay: 'MONDAY',
+      assignedStaffId: '',
+      assignedStaffName: '',
       loanNumber: '',
       cycle: 1,
       loanCategory: 'REGULAR' as 'REGULAR' | 'SPECIAL',
@@ -1075,6 +1078,8 @@ export const Loans: React.FC = () => {
       groupNo: '',
       groupName: '',
       collectionDay: 'MONDAY',
+      assignedStaffId: '',
+      assignedStaffName: '',
       loanNumber: '',
       cycle: 1,
       selectedPresetCode: '',
@@ -1311,6 +1316,8 @@ export const Loans: React.FC = () => {
         monthlyWeekOrdinal: grp.monthlyWeekOrdinal || prev.monthlyWeekOrdinal,
         monthlyWeekday: grp.monthlyWeekday || prev.monthlyWeekday,
         area: grp.area || prev.area,
+        assignedStaffId: grp.staffId?._id ? String(grp.staffId._id) : (grp.staffId ? String(grp.staffId) : ''),
+        assignedStaffName: grp.staffId?.name || grp.staffName || '',
         ...(shouldResetPreset ? {
           selectedPresetCode: '',
           loanAmount: 0,
@@ -1333,6 +1340,8 @@ export const Loans: React.FC = () => {
       groupNo: '',
       groupName: '',
       collectionDay: 'MONDAY',
+      assignedStaffId: '',
+      assignedStaffName: '',
       frequency: 'WEEKLY'
     }));
     setGroupSearchTerm('');
@@ -1607,6 +1616,7 @@ export const Loans: React.FC = () => {
       tenureWeeks: l.tenureWeeks || 0,
       status: l.status || 'ACTIVE',
       collectionDay: l.collectionDay || l.groupId?.collectionDay || 'MONDAY',
+      assignedStaffId: l.assignedStaffId?._id ? String(l.assignedStaffId._id) : (l.assignedStaffId ? String(l.assignedStaffId) : ''),
       assignedStaffName: l.assignedStaffName || l.assignedStaffId?.name || '',
       customerName: l.customerName || l.customerId?.name || '',
       customerPhone: l.customerPhone || l.customerId?.phone || '',
@@ -4060,7 +4070,7 @@ export const Loans: React.FC = () => {
                   </p>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
                       Group No <span className="text-rose-400">*</span>
@@ -4114,6 +4124,33 @@ export const Loans: React.FC = () => {
                       <option value="FRIDAY">FRIDAY</option>
                       <option value="SATURDAY">SATURDAY</option>
                       <option value="MONTHLY">MONTHLY</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold text-amber-200 uppercase tracking-wider mb-1">
+                      Collector Staff
+                    </label>
+                    <select
+                      value={managerLoanForm.assignedStaffId || ''}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        const matched = staffUsers.find((u: any) => String(u._id) === nextId);
+                        setManagerLoanForm(prev => ({
+                          ...prev,
+                          assignedStaffId: nextId,
+                          assignedStaffName: nextId === 'MANAGER' ? 'Branch Manager' : (matched?.name || '')
+                        }));
+                      }}
+                      className="w-full bg-[#173122] border border-emerald-950/80 rounded-xl px-3 py-2 text-xs text-amber-100 focus:outline-none focus:border-emerald-500 font-bold"
+                    >
+                      <option value="">
+                        {selectedGroupId ? '-- Keep Group Default / Manager --' : '-- Branch Manager (Self) --'}
+                      </option>
+                      <option value="MANAGER">Branch Manager (Self)</option>
+                      {staffUsers.map((u: any) => (
+                        <option key={u._id} value={u._id}>{u.name}</option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -4868,19 +4905,43 @@ export const Loans: React.FC = () => {
 
                   <div className="sm:col-span-2">
                     <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
-                    <select
-                      value={editLoanForm.assignedStaffName || ''}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, assignedStaffName: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
-                    >
-                      <option value="">-- Unassigned --</option>
-                      {editLoanForm.assignedStaffName && !(staffUsersData?.users || []).some((u: any) => u.name === editLoanForm.assignedStaffName) && (
-                        <option value={editLoanForm.assignedStaffName}>{editLoanForm.assignedStaffName}</option>
-                      )}
-                      {(staffUsersData?.users || []).filter((u: any) => u.active !== false && u.status !== 'INACTIVE').map((u: any) => (
-                        <option key={u._id} value={u.name}>{u.name}</option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const activeStaffList = (staffUsersData?.users || []).filter(
+                        (u: any) => u.active !== false && u.status !== 'INACTIVE'
+                      );
+                      const resolvedSid =
+                        editLoanForm.assignedStaffId ||
+                        activeStaffList.find(
+                          (u: any) =>
+                            String(u.name || '').trim().toLowerCase() ===
+                            String(editLoanForm.assignedStaffName || '').trim().toLowerCase()
+                        )?._id ||
+                        '';
+                      return (
+                        <select
+                          value={resolvedSid || (editLoanForm.assignedStaffName ? '__LEGACY__' : '')}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            if (nextId === '__LEGACY__') return;
+                            const matched = activeStaffList.find((u: any) => String(u._id) === nextId);
+                            setEditLoanForm({
+                              ...editLoanForm,
+                              assignedStaffId: nextId,
+                              assignedStaffName: matched?.name || ''
+                            });
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                        >
+                          <option value="">-- Unassigned --</option>
+                          {!resolvedSid && editLoanForm.assignedStaffName && (
+                            <option value="__LEGACY__">{editLoanForm.assignedStaffName} (Unlinked)</option>
+                          )}
+                          {activeStaffList.map((u: any) => (
+                            <option key={u._id} value={u._id}>{u.name}</option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                   </div>
 
                   <div>

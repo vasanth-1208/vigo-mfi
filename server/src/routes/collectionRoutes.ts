@@ -371,23 +371,34 @@ async function fetchRouteEntities(opts: {
   }
 
   const allLoanIds = allLoans.map(l => l._id);
-  const [installmentsByLoan, latestLoanPayments] = await Promise.all([
+  const [installmentsByLoan, latestLoanPayAgg] = await Promise.all([
     fetchInstallmentsByLoanForRoute(allLoanIds, rangeStart, rangeEnd, todayMidnight),
     allLoanIds.length > 0
-      ? Payment.find({
-          loanId: { $in: allLoanIds },
-          isReversed: false
-        })
-          .select('loanId amount receiptNumber paymentDate paymentMethod createdAt')
-          .sort({ paymentDate: -1, createdAt: -1 })
-          .lean()
+      ? Payment.aggregate([
+          { $match: { loanId: { $in: allLoanIds }, isReversed: false } },
+          { $sort: { paymentDate: -1, createdAt: -1 } },
+          {
+            $group: {
+              _id: '$loanId',
+              doc: {
+                $first: {
+                  _id: '$_id',
+                  loanId: '$loanId',
+                  amount: '$amount',
+                  receiptNumber: '$receiptNumber',
+                  paymentDate: '$paymentDate',
+                  paymentMethod: '$paymentMethod'
+                }
+              }
+            }
+          }
+        ])
       : Promise.resolve([] as any[])
   ]);
   const latestPaymentByLoanId = new Map<string, any>();
-  for (const p of latestLoanPayments) {
-    const lKey = String((p as any).loanId || '');
-    if (lKey && !latestPaymentByLoanId.has(lKey)) {
-      latestPaymentByLoanId.set(lKey, p);
+  for (const row of latestLoanPayAgg) {
+    if (row?._id && row?.doc) {
+      latestPaymentByLoanId.set(String(row._id), row.doc);
     }
   }
 
@@ -1733,12 +1744,16 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
             Loan.find({
               groupId: { $in: allBranchGroupIds },
               status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
-            }).lean(),
+            })
+              .select('_id groupId assignedStaffId assignedStaffName outstandingTotal')
+              .lean(),
             Payment.find({
               groupId: { $in: allBranchGroupIds },
               paymentDate: { $gte: startOfDay, $lte: endOfDay },
               isReversed: false
-            }).lean(),
+            })
+              .select('_id groupId loanId collectorId amount')
+              .lean(),
             Installment.find({
               groupId: { $in: allBranchGroupIds },
               paidDate: { $gte: startOfDay, $lte: endOfDay },
@@ -1753,7 +1768,10 @@ router.get('/staff-summary', async (req: Request, res: Response) => {
         ? await Installment.find({
             loanId: { $in: allBranchLoanIds },
             status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] }
-          }).sort({ installmentNumber: 1 }).lean()
+          })
+            .select('_id loanId installmentNumber dueDate balanceAmount')
+            .sort({ installmentNumber: 1 })
+            .lean()
         : [];
 
       const loansByGroupId = new Map<string, any[]>();

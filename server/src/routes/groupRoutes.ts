@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { Branch } from '../models/Branch';
 import { Group } from '../models/Group';
 import { Customer } from '../models/Customer';
@@ -22,6 +23,7 @@ import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboar
 import { resolveScopedBranchId } from '../utils/branchScope';
 import { archiveDeletedRecord } from '../utils/auditLogger';
 import { parseGroupCodeSearchNumber, resolveAndValidateGroupCodeInput } from '../utils/loanNumberSearch';
+import { resolveGroupHeadFields, resolveStaffByNameInBranch } from '../utils/entitySyncHelpers';
 
 const router = Router();
 const GROUPS_LIST_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -145,7 +147,7 @@ router.get('/', requirePagePermission('groups', 'VIEW'), async (req: Request, re
 
       const allGroups = await Group.find(query)
         .populate('branchId', 'name code')
-        .populate('headCustomerId', 'name phone')
+        .populate('headCustomerId', 'name phone customerId')
         .sort({ groupCode: 1 })
         .lean();
 
@@ -452,17 +454,6 @@ router.get('/:id', requirePagePermission('groups', 'VIEW'), async (req: Request,
   }
 });
 
-async function resolveStaffByNameInBranch(branchId: any, staffName: string) {
-  const trimmed = String(staffName || '').trim();
-  if (!trimmed) return null;
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return withPrimary(() =>
-    User.findOne({ branchId, name: { $regex: `^${escaped}$`, $options: 'i' } })
-      .select('_id name')
-      .lean()
-  );
-}
-
 router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, res: Response) => {
   try {
     const { name, collectionDay, area, staffId, staffName, headCustomerId, headName, headPhone, cycle } = req.body;
@@ -477,11 +468,6 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
         return;
       }
     }
-    const headPhoneCheck = validatePhone10(headPhone, { fieldLabel: 'Group Head Phone' });
-    if (!headPhoneCheck.ok) {
-      res.status(400).json({ success: false, message: headPhoneCheck.message });
-      return;
-    }
 
     const reqTarget = getRequestTargetBranchId(req);
     const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
@@ -490,6 +476,17 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       return;
     }
     if (!assertBranchActionPermission(req, res, 'groups', 'EDIT', branchId)) return;
+
+    const headResolved = await resolveGroupHeadFields({
+      branchId,
+      headCustomerId,
+      headName,
+      headPhone
+    });
+    if (!headResolved.ok) {
+      res.status(headResolved.errorStatus).json({ success: false, message: headResolved.errorMessage });
+      return;
+    }
 
     let resolvedStaffId = staffId || null;
     let resolvedStaffName = staffName || '';
@@ -525,9 +522,9 @@ router.post('/', requirePagePermission('groups', 'EDIT'), async (req: Request, r
       groupCode,
       name,
       branchId,
-      headCustomerId: headCustomerId || null,
-      headName: headName || '',
-      headPhone: headPhoneCheck.value,
+      headCustomerId: headResolved.applyFields.headCustomerId ?? null,
+      headName: headResolved.applyFields.headName ?? '',
+      headPhone: headResolved.applyFields.headPhone ?? '',
       collectionDay,
       area: area || '',
       staffId: resolvedStaffId,
@@ -591,23 +588,19 @@ router.put('/:id', requirePagePermission('groups', 'EDIT'), async (req: Request,
           }
         }
       }
-      if (headName !== undefined) {
-        if (headName !== group.headName && req.body.headCustomerId === undefined) {
-          group.headCustomerId = null as any;
-        }
-        group.headName = headName;
+      const headResolved = await resolveGroupHeadFields({
+        branchId: group.branchId,
+        headCustomerId: req.body.headCustomerId,
+        headName,
+        headPhone,
+        currentGroup: group
+      });
+      if (!headResolved.ok) {
+        return { errorStatus: headResolved.errorStatus, errorMessage: headResolved.errorMessage };
       }
-      if (req.body.headCustomerId !== undefined) group.headCustomerId = req.body.headCustomerId || null;
-      if (headPhone !== undefined) {
-        const headPhoneCheck = validatePhone10(headPhone, {
-          fieldLabel: 'Group Head Phone',
-          existingValue: group.headPhone
-        });
-        if (!headPhoneCheck.ok) {
-          return { errorStatus: 400, errorMessage: headPhoneCheck.message };
-        }
-        group.headPhone = headPhoneCheck.value;
-      }
+      if ('headCustomerId' in headResolved.applyFields) group.headCustomerId = headResolved.applyFields.headCustomerId;
+      if ('headName' in headResolved.applyFields) group.headName = headResolved.applyFields.headName;
+      if ('headPhone' in headResolved.applyFields) group.headPhone = headResolved.applyFields.headPhone;
       if (status) group.status = status === 'CLOSED' ? 'CLOSED' : 'LIVE';
       if (cycle !== undefined) group.cycle = Number(cycle);
 

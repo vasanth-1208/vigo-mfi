@@ -136,11 +136,16 @@ export const Expenses: React.FC = () => {
   const [editExpenseError, setEditExpenseError] = useState('');
 
   const { data: usersData } = useQuery({
-    queryKey: ['users'],
-    queryFn: () => api.getUsers(),
+    queryKey: ['users', selectedBranchId],
+    queryFn: () => api.getUsers({ branchId: selectedBranchId !== 'ALL' ? selectedBranchId : undefined }),
     staleTime: 5 * 60 * 1000
   });
-  const staffList = (usersData?.users || []).filter((u: any) => u.active !== false);
+  const staffList = (usersData?.users || []).filter((u: any) => {
+    if (u.active === false) return false;
+    if (!selectedBranchId || selectedBranchId === 'ALL') return true;
+    const uBranchId = u.branchId?._id ? String(u.branchId._id) : (u.branchId ? String(u.branchId) : '');
+    return !uBranchId || uBranchId === String(selectedBranchId);
+  });
 
   const isAllPageSize = pageSize === 'ALL';
   const { data, isLoading } = useQuery({

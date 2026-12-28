@@ -10,6 +10,7 @@ import { FollowUp } from '../models/FollowUp';
 import { CollectionDeletionRequest } from '../models/CollectionDeletionRequest';
 import { CashTransaction } from '../models/CashTransaction';
 import { User } from '../models/User';
+import { resolveGroupHeadFields, resolveStaffAssignment } from '../utils/entitySyncHelpers';
 import { withTenant, withPrimary } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, getCachedActiveBranches, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
@@ -250,7 +251,6 @@ router.get('/customers', async (req: Request, res: Response) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
       const custCursor = Customer.find(query)
-        .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode')
         .sort(sortObj);
       if (sortObj.customerId !== undefined) custCursor.collation({ locale: 'en_US', numericOrdering: true });
@@ -404,12 +404,25 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
       }
       for (const f of updatableFields) {
         if (req.body[f] !== undefined) {
-          customer[f] = req.body[f];
+          customer[f] = f === 'activeGroupId' ? (req.body[f] || null) : req.body[f];
         }
       }
+      const oldGroupId = beforeCust.activeGroupId ? String(beforeCust.activeGroupId) : null;
       await customer.save();
 
-      if (req.body.name !== undefined || req.body.phone !== undefined || req.body.spouseName !== undefined || req.body.guardianRelation !== undefined || req.body.nomineeName !== undefined || req.body.nomineePhone !== undefined || req.body.area !== undefined) {
+      if (
+        req.body.name !== undefined ||
+        req.body.phone !== undefined ||
+        req.body.spouseName !== undefined ||
+        req.body.guardianRelation !== undefined ||
+        req.body.nomineeName !== undefined ||
+        req.body.nomineePhone !== undefined ||
+        req.body.area !== undefined ||
+        req.body.smartCardNumber !== undefined ||
+        req.body.aadharNumber !== undefined ||
+        req.body.voterIdNumber !== undefined ||
+        req.body.panNumber !== undefined
+      ) {
         const loanUpdates: any = {};
         if (req.body.name !== undefined) loanUpdates.customerName = customer.name;
         if (req.body.phone !== undefined) loanUpdates.customerPhone = customer.phone;
@@ -418,6 +431,10 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
         if (req.body.nomineeName !== undefined) loanUpdates.nomineeName = customer.nomineeName || '';
         if (req.body.nomineePhone !== undefined) loanUpdates.nomineePhone = customer.nomineePhone || '';
         if (req.body.area !== undefined) loanUpdates.area = customer.area || '';
+        if (req.body.smartCardNumber !== undefined) loanUpdates['verification.smartCardNumber'] = customer.smartCardNumber || '';
+        if (req.body.aadharNumber !== undefined) loanUpdates['verification.aadharNumber'] = customer.aadharNumber || '';
+        if (req.body.voterIdNumber !== undefined) loanUpdates['verification.voterIdNumber'] = customer.voterIdNumber || '';
+        if (req.body.panNumber !== undefined) loanUpdates['verification.panNumber'] = customer.panNumber || '';
         if (Object.keys(loanUpdates).length > 0) {
           await Loan.updateMany({ customerId: customer._id }, { $set: loanUpdates });
         }
@@ -425,6 +442,17 @@ router.put('/customers/:id', requirePagePermission('master-data', 'EDIT'), async
           { headCustomerId: customer._id },
           { $set: { headName: customer.name, headPhone: customer.phone || '' } }
         );
+      }
+
+      const newGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
+      if (req.body.activeGroupId !== undefined && newGroupId !== oldGroupId) {
+        for (const gid of [oldGroupId, newGroupId].filter(Boolean) as string[]) {
+          const activeIds = await Loan.find({
+            groupId: gid,
+            status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+          }).distinct('customerId');
+          await Group.findByIdAndUpdate(gid, { totalMembers: activeIds.length });
+        }
       }
       return customer;
     });
@@ -665,7 +693,6 @@ router.get('/loans', async (req: Request, res: Response) => {
         loanCursor
           .populate('customerId', 'customerId name phone area')
           .populate('groupId', 'name groupCode collectionDay area')
-          .populate('branchId', 'name code')
           .sort({ createdAt: -1 })
           .skip(isConsolidated ? 0 : skip)
           .limit(isConsolidated ? skip + l : l)
@@ -748,34 +775,20 @@ router.put('/loans/:id', requirePagePermission('master-data', 'EDIT'), async (re
         loan.disbursedDate = parseExcelDate(req.body.disbursedDate);
       }
 
-      // Sync assignedStaffId / assignedStaffName in either direction
-      if (req.body.assignedStaffId !== undefined) {
-        const { User } = await import('../models/User');
-        const incomingStaffId = String(req.body.assignedStaffId || '').trim();
-        if (incomingStaffId) {
-          const st = await withPrimary(() => User.findById(incomingStaffId).select('_id name').lean());
-          if (!st) {
-            const err: any = new Error('Assigned collection staff member not found');
-            err.statusCode = 404;
-            throw err;
-          }
-          loan.assignedStaffId = st._id;
-          if (req.body.assignedStaffName === undefined) {
-            loan.assignedStaffName = st.name;
-          }
-        } else {
-          loan.assignedStaffId = null;
-          if (req.body.assignedStaffName === undefined) loan.assignedStaffName = '';
-        }
-      } else if (req.body.assignedStaffName !== undefined) {
-        const trimmed = String(req.body.assignedStaffName || '').trim();
-        if (trimmed) {
-          const { User } = await import('../models/User');
-          const st = await withPrimary(() => User.findOne({ name: trimmed }).select('_id').lean());
-          if (st) loan.assignedStaffId = st._id;
-        } else {
-          loan.assignedStaffId = null;
-        }
+      // Sync assignedStaffId / assignedStaffName strictly within this loan's branch
+      const staffResolved = await resolveStaffAssignment({
+        branchId: loan.branchId,
+        staffId: req.body.assignedStaffId,
+        staffName: req.body.assignedStaffName
+      });
+      if (!staffResolved.ok) {
+        const err: any = new Error(staffResolved.errorMessage);
+        err.statusCode = staffResolved.errorStatus;
+        throw err;
+      }
+      if (staffResolved.hasChange) {
+        loan.assignedStaffId = staffResolved.staffId;
+        loan.assignedStaffName = staffResolved.staffName;
       }
 
       await applyLoanTierAndBalanceGuard(loan, { productType: req.body.productType }, Installment);
@@ -1016,7 +1029,6 @@ router.get('/payments', async (req: Request, res: Response) => {
 
       const total = await Payment.countDocuments(query);
       const payCursor = Payment.find(query)
-        .populate('branchId', 'name code')
         .populate('customerId', 'name phone customerId')
         .populate('groupId', 'name groupCode collectionDay dayOfWeek')
         .populate('loanId', 'loanNumber principal totalPayable')
@@ -2299,7 +2311,11 @@ router.get('/groups', async (req: Request, res: Response) => {
     const perBranch = await mapAcrossUserBranches(req, targetBranchId, 'master-data', async (branch) => {
       const query: any = { ...baseQuery };
       if (branch._id) query.branchId = branch._id;
-      const groups = await Group.find(query).populate('staffId', 'name username').populate('branchId', 'name code').sort({ groupCode: 1 }).lean();
+      const groups = await Group.find(query)
+        .populate('staffId', 'name username')
+        .populate('headCustomerId', 'name phone customerId')
+        .sort({ groupCode: 1 })
+        .lean();
 
       const groupIds = groups.map(g => g._id);
       const loanCounts = groupIds.length > 0
@@ -2390,12 +2406,28 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
 
     const beforeGrp = group.toObject ? group.toObject() : { ...group };
     const updatedGroup = await withTenant(located.tenant, async () => {
-      const { name, groupCode, collectionDay, area, staffName, collectorName, assignedStaffName, headName, headPhone, status, notes, cycle } = req.body;
+      const {
+        name,
+        groupCode,
+        collectionDay,
+        area,
+        staffId,
+        staffName,
+        collectorName,
+        assignedStaffName,
+        headCustomerId,
+        headName,
+        headPhone,
+        status,
+        notes,
+        cycle
+      } = req.body;
       if (name !== undefined && !String(name || '').trim()) {
         const err: any = new Error('Group name cannot be empty');
         err.statusCode = 400;
         throw err;
       }
+      let resolvedGroupCode: number | undefined;
       if (groupCode !== undefined) {
         const codeCheck = resolveAndValidateGroupCodeInput(groupCode);
         if (!codeCheck.ok) {
@@ -2403,35 +2435,91 @@ router.put('/groups/:id', requirePagePermission('master-data', 'EDIT'), async (r
           err.statusCode = codeCheck.errorStatus;
           throw err;
         }
-        group.groupCode = codeCheck.groupCode;
+        resolvedGroupCode = codeCheck.groupCode;
+        if (resolvedGroupCode !== group.groupCode) {
+          const dupCode = await Group.findOne({ branchId: group.branchId, groupCode: resolvedGroupCode, _id: { $ne: group._id } }).lean();
+          if (dupCode) {
+            const err: any = new Error(`Group GRP-${resolvedGroupCode} already exists in this branch (${dupCode.name})`);
+            err.statusCode = 400;
+            throw err;
+          }
+          group.groupCode = resolvedGroupCode;
+        }
       }
       if (cycle !== undefined && (!Number.isFinite(Number(cycle)) || Number(cycle) < 1)) {
         const err: any = new Error('Lending cycle must be at least 1');
         err.statusCode = 400;
         throw err;
       }
+
+      const incomingStaffName =
+        staffName !== undefined ? staffName : assignedStaffName !== undefined ? assignedStaffName : collectorName;
+      const staffResolved = await resolveStaffAssignment({
+        branchId: group.branchId,
+        staffId,
+        staffName: incomingStaffName
+      });
+      if (!staffResolved.ok) {
+        const err: any = new Error(staffResolved.errorMessage);
+        err.statusCode = staffResolved.errorStatus;
+        throw err;
+      }
+
+      const headResolved = await resolveGroupHeadFields({
+        branchId: group.branchId,
+        headCustomerId,
+        headName,
+        headPhone,
+        currentGroup: group
+      });
+      if (!headResolved.ok) {
+        const err: any = new Error(headResolved.errorMessage);
+        err.statusCode = headResolved.errorStatus;
+        throw err;
+      }
+
       if (name !== undefined) group.name = String(name).trim();
       if (cycle !== undefined) group.cycle = Number(cycle);
       if (collectionDay) group.collectionDay = collectionDay;
       if (area !== undefined) group.area = area;
-      if (staffName !== undefined) group.staffName = staffName;
-      if (collectorName !== undefined) {
-        group.staffName = collectorName;
-        group.collectorName = collectorName;
+      if (staffResolved.hasChange) {
+        group.staffId = staffResolved.staffId;
+        group.staffName = staffResolved.staffName;
+        group.assignedStaffName = staffResolved.staffName;
       }
-      if (assignedStaffName !== undefined) {
-        group.staffName = assignedStaffName;
-        group.assignedStaffName = assignedStaffName;
-      }
-      if (headName !== undefined) group.headName = headName;
-      if (headPhone !== undefined) group.headPhone = String(headPhone ?? '').trim();
+      if ('headCustomerId' in headResolved.applyFields) group.headCustomerId = headResolved.applyFields.headCustomerId;
+      if ('headName' in headResolved.applyFields) group.headName = headResolved.applyFields.headName;
+      if ('headPhone' in headResolved.applyFields) group.headPhone = headResolved.applyFields.headPhone;
       if (status) group.status = status;
       if (notes !== undefined) group.notes = notes;
 
       await group.save();
 
-      if (collectionDay) {
-        await Loan.updateMany({ groupId: group._id }, { $set: { collectionDay } });
+      // Propagate updated group fields onto open/active Loans and FollowUps
+      const activeLoanScope = { groupId: group._id, status: { $nin: ['CLOSED', 'SETTLED', 'REJECTED'] } };
+      const nonStaffLoanUpdate: any = {};
+      if (name !== undefined) nonStaffLoanUpdate.groupName = group.name;
+      if (resolvedGroupCode !== undefined) nonStaffLoanUpdate.groupNo = String(group.groupCode);
+      if (collectionDay) nonStaffLoanUpdate.collectionDay = group.collectionDay;
+      if (area !== undefined) nonStaffLoanUpdate.area = group.area;
+      if (Object.keys(nonStaffLoanUpdate).length > 0) {
+        await Loan.updateMany(activeLoanScope, { $set: nonStaffLoanUpdate });
+      }
+      if (staffResolved.hasChange) {
+        await Loan.updateMany(
+          { ...activeLoanScope, isTemporaryTransfer: { $ne: true } },
+          { $set: { assignedStaffId: group.staffId, assignedStaffName: group.staffName } }
+        );
+        await FollowUp.updateMany(
+          { groupId: group._id, status: { $ne: 'RESOLVED' } },
+          {
+            $set: {
+              ...(group.name ? { groupName: group.name } : {}),
+              staffId: group.staffId,
+              staffName: group.staffName
+            }
+          }
+        );
       }
       return group;
     });

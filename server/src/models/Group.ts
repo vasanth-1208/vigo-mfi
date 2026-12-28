@@ -53,7 +53,8 @@ const GroupSchema: Schema = new Schema(
 );
 
 GroupSchema.index({ branchId: 1, collectionDay: 1 });
+GroupSchema.index({ branchId: 1, status: 1, collectionDay: 1 });
+GroupSchema.index({ branchId: 1, staffId: 1, status: 1 });
 GroupSchema.index({ groupCode: 1, cycle: 1 });
-GroupSchema.index({ status: 1 });
 
 export const Group = createTenantModel('Group', mongoose.model<IGroup>('Group', GroupSchema));

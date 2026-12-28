@@ -202,6 +202,8 @@ const LoanSchema: Schema = new Schema(
 LoanSchema.index({ branchId: 1, savingsReturned: 1, status: 1 });
 LoanSchema.index({ branchId: 1, disbursedDate: 1 });
 LoanSchema.index({ branchId: 1, status: 1, disbursedDate: 1 });
+LoanSchema.index({ branchId: 1, status: 1, collectionDay: 1 });
+LoanSchema.index({ branchId: 1, assignedStaffId: 1, status: 1 });
 LoanSchema.index({ customerId: 1, status: 1 });
 LoanSchema.index({ customerId: 1, cycle: 1 });
 LoanSchema.index({ groupId: 1, status: 1, disbursedDate: 1 });

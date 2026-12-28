@@ -30,7 +30,7 @@ import {
 import { parseGeoLocation } from '../utils/locationParser';
 import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
-import { syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
+import { ACTIVE_PORTFOLIO_STATUSES, syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
 import { executeCustomerMerge } from '../services/customerMergeService';
 import ExcelJS from 'exceljs';
 import {
@@ -228,7 +228,6 @@ async function fetchBucketedCustomers(
     let remaining = limit;
     for (let i = 0; i < bucketQueries.length && remaining > 0; i++) {
       const q = Customer.find(bucketQueries[i])
-        .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
         .sort(sortObj);
       if (useNumericCollation) q.collation({ locale: 'en_US', numericOrdering: true });
@@ -251,7 +250,6 @@ async function fetchBucketedCustomers(
       continue;
     }
     const q = Customer.find(bucketQueries[i])
-      .populate('branchId', 'name code')
       .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
       .sort(sortObj);
     if (useNumericCollation) q.collation({ locale: 'en_US', numericOrdering: true });
@@ -552,7 +550,6 @@ async function fetchScopedCustomersList(req: Request, forceAllLimit = false) {
       }
     } else {
       const custCursor = Customer.find(query)
-        .populate('branchId', 'name code')
         .populate('activeGroupId', 'name collectionDay groupCode staffId staffName monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
         .sort(sortObj);
       if (sortObj.customerId !== undefined) custCursor.collation({ locale: 'en_US', numericOrdering: true });
@@ -1315,8 +1312,11 @@ router.put('/:id', requirePagePermission('customers', 'EDIT'), async (req: Reque
       const newGroupId = customer.activeGroupId ? String(customer.activeGroupId) : null;
       if (activeGroupId !== undefined && newGroupId !== oldGroupId) {
         for (const gid of [oldGroupId, newGroupId].filter(Boolean) as string[]) {
-          const cnt = await Customer.countDocuments({ activeGroupId: gid });
-          await Group.findByIdAndUpdate(gid, { totalMembers: cnt });
+          const activeIds = await Loan.find({
+            groupId: gid,
+            status: { $in: [...ACTIVE_PORTFOLIO_STATUSES] }
+          }).distinct('customerId');
+          await Group.findByIdAndUpdate(gid, { totalMembers: activeIds.length });
         }
       }
 

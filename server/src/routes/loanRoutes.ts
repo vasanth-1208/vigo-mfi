@@ -9,6 +9,7 @@ import { Payment } from '../models/Payment';
 import { Expense } from '../models/Expense';
 import { FollowUp } from '../models/FollowUp';
 import { User } from '../models/User';
+import { resolveStaffAssignment } from '../utils/entitySyncHelpers';
 import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate, shiftSundayToSaturday, applyLoanTierAndBalanceGuard } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
@@ -267,7 +268,6 @@ const runLoanQuery = (
   cursor
     .populate('customerId', 'name phone customerId area address location smartCardNumber aadharNumber voterIdNumber panNumber guardianRelation spouseName nomineeName nomineeRelationship')
     .populate('groupId', 'name collectionDay groupCode monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-    .populate('branchId', 'name code')
     .populate('assignedStaffId', 'name username phone')
     .sort(sortObj);
   if (sortObj.loanNumber !== undefined) {
@@ -831,17 +831,26 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
       const effectiveCycle = parsedCycle >= 1 ? parsedCycle : Math.max(group.cycle || 1, priorCustomerLoansCount + 1);
       const loanNumber = await buildUniqueLoanNumber('VIGO', bCode, group.groupCode, customer.customerId);
 
+      let resolvedAssignedStaffId: any = null;
       let staffName = '';
       let initialStatus: any = 'SUBMITTED';
       let assignedDate: Date | null = null;
 
-      if (assignedStaffId) {
-        const staffUser = await withPrimary(() => User.findById(assignedStaffId).lean());
-        if (staffUser) {
-          staffName = staffUser.name;
-          initialStatus = 'PENDING_VERIFICATION';
-          assignedDate = new Date();
+      if (assignedStaffId && assignedStaffId !== 'MANAGER') {
+        const staffRes = await resolveStaffAssignment({
+          branchId,
+          staffId: assignedStaffId,
+          staffName: undefined
+        });
+        if (!staffRes.ok) {
+          const err: any = new Error(staffRes.errorMessage);
+          err.statusCode = staffRes.errorStatus;
+          throw err;
         }
+        resolvedAssignedStaffId = staffRes.staffId;
+        staffName = staffRes.staffName;
+        initialStatus = 'PENDING_VERIFICATION';
+        assignedDate = new Date();
       }
 
       return Loan.create({
@@ -864,7 +873,7 @@ router.post('/apply', requirePagePermission('loans', 'EDIT'), async (req: Reques
         monthlyWeekOrdinal: repaymentFrequency === 'MONTHLY' ? group.monthlyWeekOrdinal : undefined,
         monthlyWeekday: repaymentFrequency === 'MONTHLY' ? group.monthlyWeekday : undefined,
         status: initialStatus,
-        assignedStaffId: assignedStaffId || null,
+        assignedStaffId: resolvedAssignedStaffId,
         assignedStaffName: staffName,
         assignedAt: assignedDate,
         verification: {
@@ -915,13 +924,17 @@ router.put('/:id/assign-staff', requirePagePermission('loans', 'EDIT'), async (r
     let targetStaffName = req.user?.name || req.user?.username || 'Branch Manager';
 
     if (staffId && staffId !== 'MANAGER') {
-      const staffUser = await withPrimary(() => User.findById(staffId).lean());
-      if (!staffUser) {
-        res.status(404).json({ success: false, message: 'Collection staff member not found' });
+      const staffRes = await resolveStaffAssignment({
+        branchId: loan.branchId,
+        staffId,
+        staffName: undefined
+      });
+      if (!staffRes.ok) {
+        res.status(staffRes.errorStatus).json({ success: false, message: staffRes.errorMessage });
         return;
       }
-      targetStaffId = staffUser._id;
-      targetStaffName = staffUser.name;
+      targetStaffId = staffRes.staffId;
+      targetStaffName = staffRes.staffName;
     }
 
     const updatedLoan = await withTenant(located.tenant, async () => {
@@ -971,15 +984,17 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
 
     let targetStaffId: any = null;
     let targetStaffName = 'Branch Manager';
+    let targetStaffBranchId: any = null;
 
     if (staffId && staffId !== 'MANAGER') {
-      const staffUser = await withPrimary(() => User.findById(staffId).lean());
+      const staffUser = await withPrimary(() => User.findById(staffId).select('_id name branchId').lean());
       if (!staffUser) {
         res.status(404).json({ success: false, message: 'Collection staff member not found' });
         return;
       }
       targetStaffId = staffUser._id;
       targetStaffName = staffUser.name;
+      targetStaffBranchId = (staffUser as any).branchId || null;
     } else {
       targetStaffId = req.user?.id || req.user?._id;
       targetStaffName = req.user?.name || req.user?.username || 'Branch Manager';
@@ -990,6 +1005,11 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
     const bulkBranch = (targetBranch && targetBranch !== 'ALL' ? targetBranch : '') || req.user?.branchId;
     if (bulkBranch && !assertBranchActionPermission(req, res, 'loans', 'EDIT', bulkBranch)) return;
 
+    if (bulkBranch && targetStaffBranchId && String(targetStaffBranchId) !== String(bulkBranch)) {
+      res.status(400).json({ success: false, message: 'Assigned staff member belongs to a different branch' });
+      return;
+    }
+
     const bulkFilter: any = { _id: { $in: loanIds } };
     if (bulkBranch) {
       bulkFilter.branchId = bulkBranch;
@@ -997,6 +1017,15 @@ router.post('/transfer-bulk', requirePagePermission('loans', 'EDIT'), async (req
 
     let totalModified = 0;
     const executeBulk = async () => {
+      if (targetStaffBranchId && bulkFilter.branchId && String(targetStaffBranchId) !== String(bulkFilter.branchId)) {
+        const crossMatch = await Loan.exists(bulkFilter);
+        if (crossMatch) {
+          const err: any = new Error('Assigned staff member belongs to a different branch');
+          err.statusCode = 400;
+          throw err;
+        }
+        return;
+      }
       const result = await Loan.updateMany(
         bulkFilter,
         {
@@ -1179,29 +1208,20 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
       if (status) loan.status = status;
       if (collectionDay) loan.collectionDay = collectionDay;
 
-      // Sync staff assignment consistently
-      if (assignedStaffId !== undefined) {
-        if (!assignedStaffId || assignedStaffId === 'MANAGER') {
-          loan.assignedStaffId = null;
-          if (assignedStaffName !== undefined) loan.assignedStaffName = assignedStaffName;
-        } else {
-          loan.assignedStaffId = assignedStaffId;
-          if (assignedStaffName !== undefined) {
-            loan.assignedStaffName = assignedStaffName;
-          } else {
-            const st = await withPrimary(() => User.findById(assignedStaffId).select('name').lean());
-            if (st) loan.assignedStaffName = st.name;
-          }
-        }
-      } else if (assignedStaffName !== undefined) {
-        loan.assignedStaffName = assignedStaffName;
-        const trimmedName = String(assignedStaffName || '').trim();
-        if (trimmedName) {
-          const st = await withPrimary(() => User.findOne({ name: trimmedName }).select('_id name').lean());
-          if (st) loan.assignedStaffId = st._id;
-        } else {
-          loan.assignedStaffId = null;
-        }
+      // Sync staff assignment strictly within this loan's branch
+      const staffResolved = await resolveStaffAssignment({
+        branchId: loan.branchId,
+        staffId: assignedStaffId,
+        staffName: assignedStaffName
+      });
+      if (!staffResolved.ok) {
+        const err: any = new Error(staffResolved.errorMessage);
+        err.statusCode = staffResolved.errorStatus;
+        throw err;
+      }
+      if (staffResolved.hasChange) {
+        loan.assignedStaffId = staffResolved.staffId;
+        loan.assignedStaffName = staffResolved.staffName;
       }
 
       if (!isCustomerRemapped) {
@@ -1291,6 +1311,12 @@ router.put('/:id', requirePagePermission('loans', 'EDIT'), async (req: Request, 
         if (nomineePhone !== undefined) custUpdates.nomineePhone = nomineePhone;
         if (Object.keys(custUpdates).length > 0) {
           await Customer.findByIdAndUpdate(loan.customerId, custUpdates);
+          if (custUpdates.name !== undefined || custUpdates.phone !== undefined) {
+            const headSync: any = {};
+            if (custUpdates.name !== undefined) headSync.headName = custUpdates.name;
+            if (custUpdates.phone !== undefined) headSync.headPhone = custUpdates.phone;
+            await Group.updateMany({ headCustomerId: loan.customerId }, { $set: headSync });
+          }
         }
       }
 
@@ -2257,6 +2283,8 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       monthlyDayOfMonth = 5,
       monthlyWeekOrdinal = 2,
       monthlyWeekday = 'FRIDAY',
+      assignedStaffId,
+      assignedStaffName,
       location
     } = req.body;
 
@@ -2310,6 +2338,22 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       return;
     }
     if (!assertBranchActionPermission(req, res, 'loans', 'EDIT', branchId)) return;
+
+    let explicitStaffRes: { staffId: any; staffName: string } | null = null;
+    if (assignedStaffId && assignedStaffId !== 'MANAGER') {
+      const staffCheck = await resolveStaffAssignment({
+        branchId,
+        staffId: assignedStaffId,
+        staffName: assignedStaffName
+      });
+      if (!staffCheck.ok) {
+        res.status(staffCheck.errorStatus).json({ success: false, message: staffCheck.errorMessage });
+        return;
+      }
+      if (staffCheck.staffId) {
+        explicitStaffRes = { staffId: staffCheck.staffId, staffName: staffCheck.staffName };
+      }
+    }
 
     const branchDoc = await withPrimary(() => Branch.findById(branchId).lean());
     const bCode = (branchDoc?.code || 'PP').trim().toUpperCase();
@@ -2568,9 +2612,22 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
       const mgrId = req.user?.id || req.user?._id;
       const mgrName = req.user?.name || req.user?.username || 'Branch Manager';
 
+      let effectiveStaffId: any = mgrId;
+      let effectiveStaffName = mgrName;
+      if (explicitStaffRes?.staffId) {
+        effectiveStaffId = explicitStaffRes.staffId;
+        effectiveStaffName = explicitStaffRes.staffName || mgrName;
+      } else if (assignedStaffId === 'MANAGER') {
+        effectiveStaffId = mgrId;
+        effectiveStaffName = mgrName;
+      } else if (group.staffId) {
+        effectiveStaffId = group.staffId;
+        effectiveStaffName = group.staffName || mgrName;
+      }
+
       if (!group.staffId) {
-        group.staffId = mgrId as any;
-        group.staffName = mgrName;
+        group.staffId = effectiveStaffId as any;
+        group.staffName = effectiveStaffName;
         await group.save();
       }
 
@@ -2637,8 +2694,8 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
         repaymentFrequency: frequency || 'WEEKLY',
         disbursedDate: effectiveStatus === 'ACTIVE' ? new Date(loanDate) : undefined,
         status: effectiveStatus,
-        assignedStaffId: mgrId,
-        assignedStaffName: mgrName,
+        assignedStaffId: effectiveStaffId,
+        assignedStaffName: effectiveStaffName,
         assignedAt: new Date(),
         loanCategory,
         year: parseInt(String(year)) || new Date(loanDate).getFullYear(),
@@ -2669,7 +2726,6 @@ router.post('/create-manager-loan', requirePagePermission('loans', 'EDIT'), asyn
           verifiedAt: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? new Date() : null,
           status: (effectiveStatus === 'ACTIVE' || effectiveStatus === 'APPROVED') ? 'APPROVED' : 'PENDING'
         },
-        weekSplit: splitSchedule,
         monthlyScheduleType: frequency === 'MONTHLY' ? monthlyScheduleType : undefined,
         monthlyDayOfMonth: frequency === 'MONTHLY' && monthlyScheduleType === 'DATE_OF_MONTH' ? Number(monthlyDayOfMonth) : undefined,
         monthlyWeekOrdinal: frequency === 'MONTHLY' && monthlyScheduleType === 'DAY_OF_WEEK_PATTERN' ? Number(monthlyWeekOrdinal) : undefined,

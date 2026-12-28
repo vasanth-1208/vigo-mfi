@@ -19,6 +19,7 @@ import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantCo
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
+import { resolveStaffAssignment } from '../utils/entitySyncHelpers';
 
 const router = Router();
 
@@ -398,19 +399,43 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
     const resolvedExpenseDate = expenseDate ? new Date(expenseDate) : getIstTodayNoonUtc();
 
     // Determine staff assignment
-    let assignedStaffId = req.user?.id || null;
+    let assignedStaffId: any = req.user?.id || null;
     let assignedStaffName = req.user?.name || '';
+    const cleanCreateStaffId = (staffId === 'undefined' || staffId === 'null') ? '' : staffId;
 
-    if (staffId && staffId !== 'undefined' && staffId !== 'null' && staffId !== '') {
-      assignedStaffId = staffId;
-      if (customStaffName) {
-        assignedStaffName = customStaffName;
-      } else {
-        const u = await withPrimary(() => User.findById(staffId));
-        if (u) assignedStaffName = u.name;
+    if (cleanCreateStaffId !== undefined && cleanCreateStaffId !== null && String(cleanCreateStaffId).trim() !== '') {
+      const staffRes = await resolveStaffAssignment({
+        branchId,
+        staffId: cleanCreateStaffId,
+        staffName: customStaffName
+      });
+      if (!staffRes.ok) {
+        res.status(staffRes.errorStatus).json({ success: false, message: staffRes.errorMessage });
+        return;
       }
-    } else if (customStaffName) {
-      assignedStaffName = customStaffName;
+      assignedStaffId = staffRes.staffId;
+      assignedStaffName = staffRes.staffName;
+    } else if (customStaffName !== undefined) {
+      const trimmedCustomName = String(customStaffName || '').trim();
+      if (trimmedCustomName) {
+        const staffRes = await resolveStaffAssignment({
+          branchId,
+          staffId: undefined,
+          staffName: trimmedCustomName
+        });
+        if (!staffRes.ok) {
+          res.status(staffRes.errorStatus).json({ success: false, message: staffRes.errorMessage });
+          return;
+        }
+        assignedStaffId = staffRes.staffId;
+        assignedStaffName = staffRes.staffName;
+      } else {
+        assignedStaffId = null;
+        assignedStaffName = '';
+      }
+    } else if (staffId === null || staffId === '') {
+      assignedStaffId = null;
+      assignedStaffName = '';
     }
 
     const branch = await withPrimary(() => Branch.findById(branchId).lean());
@@ -634,16 +659,22 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
       if (description !== undefined) expense.description = description;
       if (travelKM !== undefined) expense.travelKM = Number(travelKM);
       if (fuelRate !== undefined) expense.fuelRate = Number(fuelRate);
-      if (staffId !== undefined) {
-        expense.staffId = staffId || null;
-        if (staffName) {
-          expense.staffName = staffName;
-        } else if (staffId) {
-          const u = await withPrimary(() => User.findById(staffId));
-          if (u) expense.staffName = u.name;
+      const cleanEditStaffId = (staffId === 'undefined' || staffId === 'null') ? '' : staffId;
+      if (cleanEditStaffId !== undefined || staffName !== undefined) {
+        const staffRes = await resolveStaffAssignment({
+          branchId: expense.branchId,
+          staffId: cleanEditStaffId,
+          staffName
+        });
+        if (!staffRes.ok) {
+          const err: any = new Error(staffRes.errorMessage);
+          err.statusCode = staffRes.errorStatus;
+          throw err;
         }
-      } else if (staffName !== undefined) {
-        expense.staffName = staffName;
+        if (staffRes.hasChange) {
+          expense.staffId = staffRes.staffId;
+          expense.staffName = staffRes.staffName;
+        }
       }
       if (paymentMethod) expense.paymentMethod = paymentMethod;
       if (status) {
@@ -704,7 +735,7 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
 
     res.json({ success: true, expense, message: 'Expense updated successfully' });
   } catch (error: any) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error?.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 

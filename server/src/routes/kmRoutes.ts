@@ -188,10 +188,14 @@ router.post('/', async (req: Request, res: Response) => {
     let targetStaffName = req.user?.name || req.user?.username || 'Staff';
     if (isManagerOrAdminRole(req.user?.role) && req.body.staffId) {
       const staffUser = await withPrimary(() =>
-        User.findById(req.body.staffId).select('_id name username').lean()
+        User.findById(req.body.staffId).select('_id name username branchId').lean()
       ).catch(() => null);
       if (!staffUser) {
         res.status(404).json({ success: false, message: 'Selected staff user not found' });
+        return;
+      }
+      if ((staffUser as any).branchId && String((staffUser as any).branchId) !== String(branchId)) {
+        res.status(400).json({ success: false, message: 'Selected staff user belongs to a different branch' });
         return;
       }
       targetStaffId = (staffUser as any)._id;

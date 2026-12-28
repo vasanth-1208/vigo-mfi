@@ -1,72 +1,92 @@
 # VIGO Micro Finance Management System (MFI Core Banking)
 
-A full-stack, multi-branch microfinance core management system built with **React 19**, **TypeScript**, **Express**, and **MongoDB**, designed to run branch operations, weekday/monthly route collections, loan ledgers, double-entry cashbook accounting, delinquency follow-ups, and Excel reporting in one unified offline-capable web application (PWA).
+A full-stack, multi-branch microfinance core banking platform built with **React 19**, **TypeScript**, **Express**, and **MongoDB**. Designed to run branch operations, weekday/monthly route collections, loan ledgers, double-entry cashbook accounting, delinquency follow-ups, multi-database backups, and styled Excel reporting in one offline-capable PWA.
 
 ---
 
 ## 1. Key Capabilities
 
 ### Role-Based Access & Multi-Branch Isolation
-Access control is enforced across both API middleware (`server/src/middleware/roles.ts`) and UI routing (`client/src/utils/permissions.ts`) with optional per-user `allowedPages` customization:
+Access control is enforced across both API middleware (`server/src/middleware/roles.ts`) and UI routing (`client/src/utils/permissions.ts`) with optional per-user granular page permissions (`branchPermissions` & `allowedPages`):
 
 | Role | Branch Visibility | Permissions |
 | --- | --- | --- |
-| **`MAIN_ADMIN`** | All branches | Unrestricted global access, branch creation/editing (`/branches`), loan approvals, staff & master data management |
+| **`MAIN_ADMIN`** | All branches | Unrestricted global access, branch DB infrastructure & backup exports (`/branches`), loan approvals, staff & master data management |
 | **`BRANCH_ADMIN`** | Assigned branch (read/write) + other branches (**read-only**) | Full operational edits/deletes within assigned branch; cross-branch views locked to read-only (`GET` only); `/branches` restricted |
-| **`BRANCH_MANAGER`** | Assigned branch **only** | Same operational edit/delete capabilities as Branch Admin within assigned branch; cannot view or switch to other branches; `/branches` restricted |
-| **`COLLECTION_STAFF`** | Assigned branch **only** | Defaults to `/groups`, `/enquiries`, and `/collections` (with offline route prefetching and outbox queue sync) |
+| **`BRANCH_MANAGER`** | Assigned branch **only** | Full operational edit/delete capabilities within assigned branch; cannot view or switch to other branches; `/branches` restricted |
+| **`COLLECTION_STAFF`** | Assigned branch **only** | Scoped to assigned routes/groups (`/groups`, `/enquiries`, `/collections`, `/km-tracker`) with offline route prefetching and outbox sync |
 
-### Core Modules & Routes
-- **Dashboard (`/`)**: Executive financial overview, vault cash/bank balances, and branch portfolio KPIs (Pending, Live Overdue, Closed Overdue, Bad Debt).
-- **Customers Directory (`/customers`, `/customers/:id`)**: Paginated customer directory with strict 10-digit phone validation (`validatePhone10`), KYC IDs (Aadhaar, Voter ID, Smart Card, PAN), guardian/nominee details, cycle history, **Duplicate Customer Merge** (requires full `customers` `DELETE` permission), and styled Excel export (`GET /api/customers/export`, requires `customers` `EDIT+`) with `KPI Summary` & `TOTAL` rows.
-- **Groups & Routes (`/groups`, `/groups/:id`)**: Group master records mapped to weekday (`MONDAY`–`SATURDAY`) and `MONTHLY` routes (including Saturday-shifted schedules when a monthly date falls on Sunday), areas, loan cycles, and assigned collectors. Features **4-tab status filtering (`LIVE`, `OVERDUE`, `CLOSED`, `ALL`)** across single-branch and All Branches consolidated views, where `OVERDUE` is determined strictly by groups having `>= 1` unpaid open loan past its last installment date (`lastDueDate < todayStartIST`), `LIVE` covers ongoing pre-maturity groups, and `CLOSED` covers fully closed/settled/rejected groups.
-- **Loan Enquiries (`/enquiries`)**: Field applicant intake, multi-member KYC verification checklists, and one-click promotion to formal loans.
-- **Loans & Approvals (`/loans`, `/loans/:id`) & Reloan Eligible (`/reloan`)**: Database-backed product templates or custom amortization schedules, loan approvals, reloan eligibility tracking, and early settlement calculations with manual/negotiated interest discount support.
-- **Loan Tiers (`/loan-tiers`)**: Dynamic DB-stored loan templates (`LoanTier` collection) configuring principal, interest, document charges, savings, tenure, and installment slabs (no tier is pre-selected by default when creating a new loan).
-- **Daily & Weekly Collections (`/collections`) & Collection Card (`/loans/:id/collection-card`)**: Weekday/monthly route sheets (`LIVE` / `OVERDUE` / `ALL`), Principal/Interest/Savings allocation previews, full/partial/advance collections, printable receipts, `Savings Returned` / `Savings Not Returned` final-week & closure controls, `Direct to Office CA` option on `BANK_TRANSFER`, and printable **Collection Card Passbook** backed by per-branch `Branch.cardConfig` + `Settings.collectionCardTemplate`. `BANK_TRANSFER` (`CA`) collections remain pending until Manager approval of the Staff Denomination (`S1`/`S2`).
-- **Overdue & Bad Debts (`/pending`)**: Delinquency tracking (`LIVE_OD`, `CLOSED_OD`, `BAD DEBTS`), customer follow-up logs, promised payment dates, collected-savings offset balances, bad debt monitoring, and filtered/sorted Excel export (`GET /api/pending/export`, `EDIT+` required) with `Branch`, IST dates/timestamps, cover status, and `TOTAL` rows.
-- **Cashbook (`/cashbook`), Expenses (`/expenses`), & Transfers (`/transfers`)**: Double-entry vault cash/bank ledger (`CashTransaction` and `DailyLedgerSnapshot`), Staff Denomination `S1`/`S2` handover with pending/approved CA bracket indicators, Manager-approved CA balance updates, multi-day rollover on `vaultClosedAt`, `s2ClosedAt`, or unapproved S1/S2 (`UNAPPROVED_HANDOVER`), net handover deduction for same-day `CASH` settlement `SAVINGS RETURN REFUND` debits (`Gross - Savings Refund = Net Handover`), DB-stored alphabetically sorted `Settings.expenseCategories`, **Take to Cover Amount** (`TakeToCover` via `TakeToCoverPanel`), inter-branch transfers, and styled multi-sheet Excel export (`GET /api/cashbook/export`) with front-page route collection splits (`Yesterday After-Close / Unsubmitted`, `Today Collections`, `Direct Office CA`), Staff Handover tables, and IST collection timestamps.
-- **KM Tracker (`/km-tracker`)**: Field staff daily odometer / kilometer logging, staff-wise KM approval, and staff-wise fuel allowance disbursement (`Pay & Book Expense` creating `FUEL` expense vouchers) (`/api/km-logs`).
-- **Reports (`/reports`) & Master Database Inspection (`/master-data`)**: Daily/date-range, weekly, monthly, pending EMI, branch-wise, loan portfolio, expenses, and P&L statements with **ExcelJS** `.xlsx` exports matching UI metrics, active filters/sorts, IST timestamps (`Asia/Kolkata`), `Pending Collections` sheet, grouped expandable `Disbursements`, and `TOTAL` rows — plus administrative database inspection, customer merging, inline record editing, and installment schedule editing.
-- **Branches (`/branches`), Staff (`/staff`), Notifications (`/notifications`), & Audit Logs (`/logs`)**: Branch & Current Account (`currentAccounts`) administration (`MAIN_ADMIN` only), staff credentials/permissions, notifications, and audit trails.
+### Dynamic Multi-Tenant MongoDB Routing (Primary + Dedicated Branch DBs)
+- **Primary + Per-Branch Dedicated Pools (`server/src/config/tenantContext.ts`):** Every branch (`Branch` model) runs either in `PRIMARY` mode (sharing the main cluster) or `DEDICATED` mode (its own isolated MongoDB cluster configured in `/branches`, encrypted at rest via AES-256-GCM in `server/src/utils/uriCrypto.ts`, tested via `POST /api/branches/test-connection`).
+- **Tenant Context Switching:** `withTenant(branchId, fn)` and `mapAcrossUserBranches(...)` route tenant-scoped models (`Customer`, `Group`, `Loan`, `Installment`, `Payment`, `CashTransaction`, `Expense`, `Denomination`, `FollowUp`, `KmLog`, `Enquiry`, `CollectionDeletionRequest`, `DailyLedgerSnapshot`, `DashboardSnapshot`, `TakeToCover`, `AuditLog`, `Counter`) seamlessly to the correct MongoDB connection pool while keeping shared models (`User`, `Branch`, `LoanTier`, `Settings`, `BackupTicket`, `AuthSecurityLog`) on Primary.
 
-### Offline PWA, Mobile Layout & Performance
-- **Mobile Safe-Area & Locked Viewport**: Uses a locked `100dvh` app shell (`fixed inset-0 md:static`), `.pt-safe` / `.pb-safe` safe-area padding in `Navbar` and `MobileBottomNav`, and theme-synchronized `theme-color` / `apple-mobile-web-app-status-bar-style` across Light and Dark themes so the top bar never slides beneath the mobile OS status/clock strip.
-- **Build-Time Precache Manifest**: Vite plugin (`client/vite.config.ts`) injects all hashed JS/CSS chunks and static assets into `dist/sw.js` for offline app shell loading.
-- **Offline-First Caching & Sync**: TanStack Query (`offlineFirst` mode) persists cached queries to IndexedDB (`24h` retention). For field `COLLECTION_STAFF`, all 7 weekday routes are prefetched cleanly and queued collections auto-sync via `syncOfflineOutbox` when connectivity returns.
-- **API Compression**: Express middleware (`server/src/index.ts`) gzips JSON responses `>= 1024` bytes when `Accept-Encoding` supports `gzip`.
+### Password-Gated Multi-Database Backup & CLI Export
+- **Full & Single-Branch Lossless ZIP (`server/src/services/backupService.ts`, `server/src/utils/zipBuilder.ts`):** `MAIN_ADMIN` can export either all branches + `_shared/` global collections (`POST /api/branches/backup`) or any single branch (`PRIMARY` or `DEDICATED`) from `/branches` (`DbBackupModal.tsx`).
+- **Credential Redaction & Audit Trail:** Strips `passwordHash`, `pendingPasswordChange`, `tokenVersion`, `activeSessionId`, and `mongoUriEncrypted` before zipping; logs `DB_BACKUP_EXPORTED` events in `AuthSecurityLog` and surfaces a 3-day overdue reminder (`DbBackupStatusPill.tsx`).
+- **Any-PC Short-Code CLI Download:** `POST /api/branches/backup/command` issues a short-lived one-time `BackupTicket` (`?code=...`) for `GET /api/branches/backup/cli` so admins can download large ZIPs directly from any terminal via `curl.exe`.
+
+### Core Operational Modules
+- **Dashboard (`/`)**: Executive financial overview, vault cash/bank balances, daily/historical snapshots (`DashboardSnapshot`), and branch portfolio KPIs (`ACTIVE`, `LIVE_OD`, `CLOSED_OD`, `BAD_DEBT`).
+- **Customers Directory (`/customers`, `/customers/:id`)**: Paginated directory with strict 10-digit phone, 12-digit Aadhaar/Smart Card, Voter ID, and PAN validation (`phoneValidation.ts`), GPS house coordinates (`CustomerLocationModal.tsx`), **Duplicate Customer Merge** (`customerMergeService.ts`), and Excel export (`GET /api/customers/export`).
+- **Groups & Routes (`/groups`, `/groups/:id`)**: Weekday (`MONDAY`–`SATURDAY`) and `MONTHLY` routes (automatically shifting Sunday monthly installments to Saturday), **4-tab filtering (`LIVE`, `OVERDUE`, `CLOSED`, `ALL`)**, and strict branch-scoped Group Head customer linking (`GroupHeadCustomerSelect.tsx`).
+- **Loan Enquiries (`/enquiries`)**: Field intake, multi-member KYC verification checklists with existing-customer auto-fill, GPS capture, and promotion to formal loans.
+- **Loans (`/loans`, `/loans/:id`) & Reloan Eligible (`/reloan`)**: Database-backed product templates (`LoanTier` in `/loan-tiers`) or custom amortization schedules, collector assignment (`resolveStaffAssignment` scoped by `branchId`), reloan eligibility (`reloanRoutes.ts`), early settlement discount logic (`earlySettlementService.ts`), and closure savings refunds (`returnSavings`).
+- **Relational Data Sync Rules (`server/src/utils/entitySyncHelpers.ts`):**
+  - Editing a **Customer** (in `/customers`, `/customers/:id`, or `/master-data`) cascades profile & KYC `verification.*` updates to all of that borrower's Loans plus any linked Group Head fields.
+  - Editing a **Loan** (in `/loans` or `/loans/:id`) updates only that Loan and the linked Customer (+ Group Head fields if matched), leaving historical closed loans untouched.
+  - Editing a **Group** (in `/groups`, `/groups/:id`, or `/master-data`) resolves `headCustomerId` and `staffId` strictly within the branch and syncs open Loans.
+- **Collections (`/collections`) & Collection Card (`/loans/:id/collection-card`)**: Consolidated and weekday/monthly sheets (`LIVE` / `OVERDUE` / `ALL`), Principal/Interest/Savings allocation previews, FIFO & `targetInstallmentOnly` partial/advance payments, receipt GPS capture (`GpsPromptHost.tsx`), `BANK_TRANSFER` (`CA`) holding until Staff Denomination `S1`/`S2` approval, reversal approval workflow (`CollectionDeletionRequest`), and printable passbook cards (`Branch.cardConfig` + `Settings.collectionCardTemplate`).
+- **Overdue & Bad Debts (`/pending`)**: Delinquency tracking (`pendingService.ts`), customer follow-ups (`FollowUp`), promised payment dates, collected-savings offset balances, and Excel exports (`GET /api/pending/export`).
+- **Cashbook (`/cashbook`), Expenses (`/expenses`), & Transfers (`/transfers`)**: Double-entry vault cash/bank ledger (`CashTransaction` + `DailyLedgerSnapshot`), 2×/day Staff Denomination `S1`/`S2` handovers, multi-CA tracking (`currentAccounts`), multi-day rollover engine (`vaultClosedAt`, `s2ClosedAt`, `UNAPPROVED_HANDOVER`), `SAVINGS RETURN REFUND` net handover adjustment, **Take to Cover Amount** (`TakeToCoverPanel.tsx`), branch-scoped Expenses & Categories (`Settings.expenseCategories`), paired cross-cluster Inter-Branch Transfers (`BranchTransfer`), and multi-sheet `.xlsx` exports (`cashbookExportService.ts`).
+- **KM Tracker (`/km-tracker`)**: Daily staff trip logs (`KmLog`), manager approval, and fuel allowance payout vouchers (`KmFuelLedgerPanel.tsx` / `kmRoutes.ts`).
+- **Reports (`/reports`), Master Data (`/master-data`), Staff (`/staff`), & Logs (`/logs`)**: Comprehensive daily/weekly/monthly/P&L/pending/portfolio reports & **ExcelJS** `.xlsx` exports (`reportService.ts`), administrative inline/modal database editing (`masterDataRoutes.ts`), staff permissions & force-logout (`userRoutes.ts`), and audit/security logs (`AuditLog`, `DeletedRecord`, `AuthSecurityLog`).
+
+### Performance, Offline PWA & Database Optimization
+- **Database Indexes & Compact Schema:** ESR-ordered compound indexes (`{ branchId: 1, status: 1, dueDate: 1 }`, `{ branchId: 1, status: 1, paidDate: 1 }`) and partial index (`loanId_1_status_1_installmentNumber_1` filtered to unpaid statuses) on `Installment`, branch-scoped compound indexes on `Loan` & `Group`, `$group` latest-receipt aggregation on route sheets, tight `.select()` projections, and `Loan.weekSplit` removed (all schedule rows stored cleanly in `installments`).
+- **Offline PWA (`client/src/utils/`):** TanStack Query `offlineFirst` IndexedDB persistence, build-time service worker precache (`client/vite.config.ts`), `COLLECTION_STAFF` 7-day route prefetch + `syncOfflineOutbox`, and gzip response compression (`server/src/index.ts`).
 
 ---
 
-## 2. Architecture & Directory Layout
+## 2. Directory Layout
 
 ```text
 VIGO MFI/
-├── client/                  # React 19 + TypeScript + Vite 8 + Tailwind CSS v4 frontend
+├── client/                  # React 19 + TypeScript + Vite 8 + Tailwind CSS v4 PWA frontend
 │   ├── public/              # PWA icons, manifest.json, sw.js, Cloudflare _redirects & _headers
 │   └── src/
-│       ├── components/      # Layout, Navbar, Sidebar, MobileBottomNav, TakeToCoverPanel, UI primitives
-│       ├── context/         # AuthContext, BranchContext, PwaContext, SidebarContext, ThemeContext
-│       ├── pages/           # Dashboard, Groups, GroupDetail, Collections, CollectionCard, Customers,
-│       │                    # Loans, LoanTiers, Cashbook, Expenses, Transfers, Pending, Reports, MasterData, etc.
-│       ├── services/        # API client (api.ts)
-│       └── utils/           # Permissions, IndexedDB offline cache & outbox sync, phone/schedule helpers
-├── server/                  # Node.js + Express + TypeScript + Mongoose backend
-│   ├── scripts/             # Standalone operational/maintenance utilities
+│       ├── components/      # Layout, Navbar, Sidebar, MobileBottomNav, DbBackupModal,
+│       │                    # GroupHeadCustomerSelect, CustomerLocationModal, KmFuelLedgerPanel,
+│       │                    # TakeToCoverPanel, SortableTh, StatCard, DetailPrevNextNav, etc.
+│       ├── context/         # App contexts (Auth, Branch, Pwa, Sidebar, Theme)
+│       ├── pages/           # Dashboard, Customers, CustomerDetail, Groups, GroupDetail,
+│       │                    # LoanEnquiries, Loans, LoanDetail, LoanTiers, ReloanEligible,
+│       │                    # Collections, CollectionCard, Pending, Cashbook, Expenses, Transfers,
+│       │                    # KmTracker, Reports, MasterData, Branches, Staff, UserDetail, Notifications, Logs
+│       ├── services/        # Typed API client (api.ts)
+│       └── utils/           # Permissions, offline IndexedDB cache & outbox, phone/ID/schedule helpers
+├── server/                  # Node.js + Express 4 + TypeScript + Mongoose 8 backend
+│   ├── scripts/             # Maintenance utilities
 │   └── src/
-│       ├── __tests__/       # Vitest integration & edge-case test suites (9 suites)
-│       ├── config/          # env.ts, db.ts, tenantContext.ts
+│       ├── __tests__/       # 12 Vitest integration & edge-case test suites (796 tests)
+│       ├── config/          # env.ts, db.ts, tenantContext.ts (Primary + Dedicated DB pooling)
 │       ├── middleware/      # auth.ts, roles.ts, errorHandler.ts
-│       ├── models/          # AuditLog, Branch, BranchTransfer, CashTransaction, CollectionDeletionRequest,
-│       │                    # Counter, Customer, DailyLedgerSnapshot, Denomination, Enquiry, Expense,
-│       │                    # FollowUp, Group, Installment, KmLog, Loan, LoanTier, Notification,
-│       │                    # Payment, Settings, TakeToCover, User
-│       ├── routes/          # Modular REST API endpoints mounted under /api/*
-│       ├── services/        # Business logic (calculator, cashbook, pending, receipt, reports, etc.)
-│       └── utils/           # Date, phone validation, loan status, branch scope helpers
+│       ├── models/          # AuditLog, AuthSecurityLog, BackupTicket, Branch, BranchTransfer,
+│       │                    # CashTransaction, CollectionDeletionRequest, Counter, Customer,
+│       │                    # DailyLedgerSnapshot, DashboardSnapshot, DeletedRecord, Denomination,
+│       │                    # Enquiry, Expense, FollowUp, Group, Installment, KmLog, Loan,
+│       │                    # LoanTier, Notification, Payment, Settings, TakeToCover, User
+│       ├── routes/          # auth, branch, cashbook, collection, customer, dashboard, enquiry,
+│       │                    # expense, group, km, loan, loanTier, log, masterData, notification,
+│       │                    # pending, reloan, report, transfer, user
+│       ├── services/        # backupService, cashbookExportService, cashbookService, customerMergeService,
+│       │                    # customerService, earlySettlementService, expenseService, loanCalculator,
+│       │                    # notificationService, pendingService, receiptService, reportService
+│       └── utils/           # auditLogger, branchScope, dateUtils, entitySyncHelpers, ledgerReceipts,
+│                            # loanNumberSearch, loanStatus, locationParser, permissions,
+│                            # phoneValidation, securityLogger, uriCrypto, zipBuilder
 ├── package.json             # Root workspace scripts
-├── .env.example             # Server/root environment template
-└── render.yaml              # Render backend deployment config
+├── .env.example             # Backend environment variable template
+└── render.yaml              # Render deployment blueprint
 ```
 
 ---
@@ -75,7 +95,7 @@ VIGO MFI/
 
 - **Frontend**: React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router v7, TanStack Query v5, Lucide React, Oxlint
 - **Backend**: Node.js, Express 4, TypeScript, Mongoose 8, JSON Web Tokens (`jsonwebtoken`), `bcryptjs`, `exceljs`, Vitest, Supertest
-- **Database**: MongoDB (`vigo_mfi` primary database + optional `MONGODB_URI_SECOND` dual-cluster routing for branch `SECONDARY_BRANCH_CODE`)
+- **Database**: MongoDB Atlas (`vigo_mfi` primary database + dynamic per-branch `DEDICATED` MongoDB clusters configured via `/branches`)
 
 ---
 
@@ -90,14 +110,11 @@ npm --prefix client install
 
 ### 2. Configure Environment Variables
 
-**Backend (`.env` in project root or `server/.env`, see `.env.example`):**
+**Backend (`server/.env` or root `.env`, see `.env.example`):**
 ```env
 PORT=5000
 NODE_ENV=development
 MONGODB_URI=mongodb+srv://<username>:<password>@cluster0.mongodb.net/vigo_mfi?retryWrites=true&w=majority
-# Optional secondary branch URI:
-MONGODB_URI_SECOND=
-SECONDARY_BRANCH_CODE=XX
 JWT_SECRET=your_jwt_secret_key_here
 JWT_EXPIRES_IN=24h
 CORS_ORIGIN=*
@@ -110,45 +127,40 @@ VITE_API_URL=/api
 ```
 
 ### 3. Start Development Servers
-Run backend and frontend in separate terminals from the project root:
-
 ```powershell
-# Backend API (http://localhost:5000)
+# Terminal 1 — Backend API (http://localhost:5000)
 npm run dev:server
 
-# Frontend Client (http://localhost:3000)
+# Terminal 2 — Frontend Client (http://localhost:3000)
 npm run dev:client
 ```
 
 ### 4. First-Time System Initialization
 1. Open `http://localhost:3000` against an empty MongoDB database.
-2. When no administrator user exists yet, `/login` automatically presents the **First-Time System Initialization** form.
-3. Create your initial `MAIN_ADMIN` account (stored securely in MongoDB with bcrypt-hashed password); setup locks automatically once the first admin is created.
+2. When no user exists yet, `/login` presents **First-Time System Initialization** to create the initial `MAIN_ADMIN` account (locks automatically once created).
 
 ---
 
 ## 5. Available Scripts & Testing
 
-From the root directory (`package.json`):
-
 | Command | Description |
 | --- | --- |
-| `npm run dev:server` | Start Express API with `ts-node-dev` hot reload on port `5000` |
+| `npm run dev:server` | Start Express API with hot reload on port `5000` |
 | `npm run dev:client` | Start Vite dev server on port `3000` (proxies `/api` to `127.0.0.1:5000`) |
-| `npm run build:server` | Compile TypeScript backend to `server/dist/` (`tsc`) |
-| `npm run build:client` | Typecheck (`tsc -b`) and build Vite PWA bundle to `client/dist/` |
-| `npm run build` | Build both server and client for production |
+| `npm run build:server` | Compile backend (`tsc` in `server/`) |
+| `npm run build:client` | Typecheck (`tsc -b`) and build Vite PWA (`client/dist/`) |
+| `npm run build` | Build both server and client |
 | `npm start` | Start compiled production server (`node server/dist/index.js`) |
-| `npm test` | Run all backend Vitest suites (`vitest run` in `server/`) |
+| `npm test` | Run backend Vitest suites |
 
-Backend Vitest suites (`server/src/__tests__/`):
-- `groups_4tabs.test.ts`, `monthly_sunday_to_saturday.test.ts`, `workflow.test.ts`, `features.test.ts`, `full_system.test.ts`, `batch19_changes.test.ts`, `edge_cases_100.test.ts`, `edge_cases_260.test.ts`, `post_commit_250.test.ts`
+Backend Vitest suites (`server/src/__tests__/`, **12 suites, 796 tests** using `MongoMemoryServer`):
+- `post_commit_250.test.ts`, `edge_cases_260.test.ts`, `location_signal_100.test.ts`, `edge_cases_100.test.ts`, `batch19_changes.test.ts`, `features.test.ts`, `workflow.test.ts`, `full_system.test.ts`, `groups_4tabs.test.ts`, `monthly_sunday_to_saturday.test.ts`, `dynamic_branch_db.test.ts`, `db_backup.test.ts`
 
 ```powershell
-# Run full backend test suite sequentially (MongoMemoryServer — 9 suites, 662 tests)
+# Recommended serial run to avoid MongoMemoryServer parallel CPU contention:
 cd server && npx vitest run --no-file-parallelism
 
-# Frontend linting
+# Frontend lint:
 npm --prefix client run lint
 ```
 
@@ -156,5 +168,5 @@ npm --prefix client run lint
 
 ## 6. Deployment
 
-- **Backend (Render — `render.yaml`)**: Node web service rooted at `server/` (`npm install && npm run build` -> `npm start`), with `MONGODB_URI` and `JWT_SECRET` supplied in Render environment variables.
-- **Frontend (Cloudflare Pages — `client/public/_redirects` & `_headers`)**: Builds `client/dist` via `npm --prefix client ci && npm --prefix client run build`, sets `VITE_API_URL=https://vigo-mfi-cf.onrender.com`, enforces edge cache headers, and falls back to `/index.html` for client-side routing.
+- **Backend (Render — `render.yaml`)**: Node web service rooted at `server/` (`npm install --include=dev && npm run build` -> `npm start`) with `MONGODB_URI`, optional `MONGODB_URI_SECOND`/`SECONDARY_BRANCH_CODE`, and `JWT_SECRET` set in Render environment variables.
+- **Frontend (Cloudflare Pages — `client/public/_redirects` & `_headers`)**: Built via `npm --prefix client ci && npm --prefix client run build` (`VITE_API_URL=https://vigo-mfi-cf.onrender.com`), with SPA fallback routing in `_redirects`.

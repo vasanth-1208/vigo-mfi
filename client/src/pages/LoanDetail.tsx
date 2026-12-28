@@ -72,6 +72,7 @@ export const LoanDetail: React.FC = () => {
     status: 'ACTIVE',
     collectionDay: 'MONDAY',
     repaymentFrequency: 'WEEKLY',
+    assignedStaffId: '',
     assignedStaffName: '',
     customerName: '',
     customerPhone: '',
@@ -210,6 +211,7 @@ export const LoanDetail: React.FC = () => {
       status: loan.status || 'ACTIVE',
       collectionDay: loan.collectionDay || loan.groupId?.collectionDay || 'MONDAY',
       repaymentFrequency: loan.repaymentFrequency || 'WEEKLY',
+      assignedStaffId: loan.assignedStaffId?._id ? String(loan.assignedStaffId._id) : (loan.assignedStaffId ? String(loan.assignedStaffId) : ''),
       assignedStaffName: loan.assignedStaffName || loan.assignedStaffId?.name || '',
       customerName: loan.customerName || loan.customerId?.name || '',
       customerPhone: loan.customerPhone || loan.customerId?.phone || '',
@@ -1617,19 +1619,43 @@ export const LoanDetail: React.FC = () => {
 
                   <div>
                     <label className="block font-bold text-stone-800 mb-1">Assigned Staff Collector</label>
-                    <select
-                      value={editLoanForm.assignedStaffName || ''}
-                      onChange={(e) => setEditLoanForm({ ...editLoanForm, assignedStaffName: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
-                    >
-                      <option value="">-- Unassigned --</option>
-                      {editLoanForm.assignedStaffName && !staffUsers.some((u: any) => u.name === editLoanForm.assignedStaffName) && (
-                        <option value={editLoanForm.assignedStaffName}>{editLoanForm.assignedStaffName}</option>
-                      )}
-                      {staffUsers.map((u: any) => (
-                        <option key={u._id} value={u.name}>{u.name}</option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const activeStaffList = (staffUsersData?.users || []).filter(
+                        (u: any) => u.active !== false && u.status !== 'INACTIVE'
+                      );
+                      const resolvedSid =
+                        editLoanForm.assignedStaffId ||
+                        activeStaffList.find(
+                          (u: any) =>
+                            String(u.name || '').trim().toLowerCase() ===
+                            String(editLoanForm.assignedStaffName || '').trim().toLowerCase()
+                        )?._id ||
+                        '';
+                      return (
+                        <select
+                          value={resolvedSid || (editLoanForm.assignedStaffName ? '__LEGACY__' : '')}
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            if (nextId === '__LEGACY__') return;
+                            const matched = activeStaffList.find((u: any) => String(u._id) === nextId);
+                            setEditLoanForm({
+                              ...editLoanForm,
+                              assignedStaffId: nextId,
+                              assignedStaffName: matched?.name || ''
+                            });
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-[#cde0d3] rounded-xl font-bold text-stone-900 focus:outline-none focus:border-emerald-600"
+                        >
+                          <option value="">-- Unassigned --</option>
+                          {!resolvedSid && editLoanForm.assignedStaffName && (
+                            <option value="__LEGACY__">{editLoanForm.assignedStaffName} (Unlinked)</option>
+                          )}
+                          {activeStaffList.map((u: any) => (
+                            <option key={u._id} value={u._id}>{u.name}</option>
+                          ))}
+                        </select>
+                      );
+                    })()}
                   </div>
 
                   <div>
