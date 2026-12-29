@@ -2940,9 +2940,9 @@ export class ReportService {
   }
 
   // Lightweight Dashboard helper: computes exact P&L interestEarned without populates or row allocations
-  public static async compileInterestEarnedFast(filter: { branchId?: string; endDate?: string; forceRefresh?: boolean }): Promise<number> {
-    const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh;
-    const cacheKey = `${filter.branchId || 'ALL'}|${filter.endDate || 'ALL'}`;
+  public static async compileInterestEarnedFast(filter: { branchId?: string; endDate?: string; cutoffAt?: Date; excludeLoanIds?: string[]; forceRefresh?: boolean }): Promise<number> {
+    const useCache = process.env.NODE_ENV !== 'test' && !filter.forceRefresh && !(filter.excludeLoanIds && filter.excludeLoanIds.length > 0);
+    const cacheKey = `${filter.branchId || 'ALL'}|${filter.endDate || 'ALL'}|${filter.cutoffAt ? filter.cutoffAt.getTime() : 'FULL'}`;
     if (useCache) {
       const cached = interestEarnedCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
@@ -2988,7 +2988,7 @@ export class ReportService {
     }
   }
 
-  private static async _compileInterestEarnedForTenant(filter: { branchId?: string; endDate?: string }): Promise<number> {
+  private static async _compileInterestEarnedForTenant(filter: { branchId?: string; endDate?: string; cutoffAt?: Date; excludeLoanIds?: string[] }): Promise<number> {
     const baseQuery: any = {};
     if (filter.branchId) baseQuery.branchId = filter.branchId;
 
@@ -3003,15 +3003,40 @@ export class ReportService {
     const paymentSelect = '_id loanId paymentDate amount paymentMethod allocations receiptNumber remarks';
     const instSelect = 'loanId installmentNumber allocatedPrincipal allocatedInterest allocatedSavings';
 
-    const loans = await Loan.find({ ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } })
+    const rawLoans = await Loan.find({ ...baseQuery, status: { $in: DISBURSED_LOAN_STATUSES } })
       .select(loanSelect)
       .lean();
+    const excludeSet = filter.excludeLoanIds?.length ? new Set(filter.excludeLoanIds.map(String)) : null;
+    const loans = excludeSet ? rawLoans.filter((l: any) => !excludeSet.has(String(l._id))) : rawLoans;
     if (loans.length === 0) return 0;
 
     const scopedLoanIds = loans.map((l: any) => l._id);
+    const cutoffAt = filter.cutoffAt ? new Date(filter.cutoffAt) : null;
+    const cutoffDayStart = cutoffAt
+      ? getUtcDayBounds(filter.endDate || new Date(cutoffAt.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0]).startOfDay
+      : null;
 
     const periodCond: any[] = s && e
-      ? [{ $gte: ['$paymentDate', s] }, { $lte: ['$paymentDate', e] }]
+      ? [
+          { $gte: ['$paymentDate', s] },
+          { $lte: ['$paymentDate', e] },
+          ...(cutoffAt && cutoffDayStart
+            ? [
+                {
+                  $or: [
+                    { $lt: ['$paymentDate', cutoffDayStart] },
+                    { $lte: ['$createdAt', cutoffAt] },
+                    {
+                      $and: [
+                        { $eq: [{ $ifNull: ['$collectorId', null] }, null] },
+                        { $regexMatch: { input: { $ifNull: ['$receiptNumber', ''] }, regex: '^RCP-', options: 'i' } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            : [])
+        ]
       : [];
     const instCandDateCond: any[] = s && e
       ? [{
@@ -3241,6 +3266,13 @@ export class ReportService {
     const fallbackLoans = loans.filter((l: any) => fallbackLoanIds.some((id) => String(id) === String(l._id)));
     const fallbackPayQuery: any = { loanId: { $in: fallbackLoanIds }, isReversed: false };
     if (s && e) fallbackPayQuery.paymentDate = { $gte: s, $lte: e };
+    if (cutoffAt && cutoffDayStart) {
+      fallbackPayQuery.$or = [
+        { paymentDate: { $lt: cutoffDayStart } },
+        { createdAt: { $lte: cutoffAt } },
+        { receiptNumber: { $regex: /^RCP-/i }, collectorId: null }
+      ];
+    }
 
     const payments = await Payment.find(fallbackPayQuery).select(paymentSelect).sort({ paymentDate: 1, _id: 1 }).lean();
 

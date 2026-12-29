@@ -239,6 +239,163 @@ const isMasterDataBackfillPayment = (p: any): boolean => {
 };
 
 const ROLLOVER_ENGINE_START_DATE = '2026-12-17';
+export const FULL_VAULT_FREEZE_START_DATE = '2026-12-17';
+
+const getDisbursementEventTime = (d: any, txCreatedAtByLoanId?: Map<string, Date>): number => {
+  const txDt = txCreatedAtByLoanId?.get(String(d._id));
+  if (txDt) return txDt.getTime();
+  const disbDt = d?.disbursedDate ? new Date(d.disbursedDate) : null;
+  if (disbDt && d?.createdAt) {
+    const dKey = disbDt.toISOString().split('T')[0];
+    const cDt = new Date(d.createdAt);
+    const cIstKey = new Date(cDt.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+    if (dKey === cIstKey) return cDt.getTime();
+  }
+  return new Date(d?.disbursedDate || d?.createdAt || 0).getTime();
+};
+
+const getExpenseEventTime = (e: any, txCreatedAtByExpId?: Map<string, Date>): number => {
+  const txDt = txCreatedAtByExpId?.get(String(e._id));
+  if (txDt) return txDt.getTime();
+  return new Date(e?.updatedAt || e?.createdAt || e?.expenseDate || 0).getTime();
+};
+
+async function getRolledInVaultTransactionsForDate(
+  branchId: any,
+  dateKey: string,
+  summaryOnly = false
+): Promise<{
+  prevDateKey: string;
+  prevVaultClosedAt: Date | null;
+  rolledCashTxs: any[];
+  rolledDisbursements: any[];
+  rolledExpenses: any[];
+  rolledSettlementPayments: any[];
+}> {
+  const prevDateKey = getPreviousDateKey(dateKey);
+  if (!branchId || prevDateKey < FULL_VAULT_FREEZE_START_DATE) {
+    return {
+      prevDateKey,
+      prevVaultClosedAt: null,
+      rolledCashTxs: [],
+      rolledDisbursements: [],
+      rolledExpenses: [],
+      rolledSettlementPayments: []
+    };
+  }
+  const prevStart = new Date(`${prevDateKey}T00:00:00.000Z`);
+  const prevEnd = new Date(`${prevDateKey}T23:59:59.999Z`);
+  const prevDenomDoc = await Denomination.findOne({
+    branchId,
+    date: { $gte: prevStart, $lte: prevEnd }
+  })
+    .select('vaultClosedAt')
+    .lean();
+
+  if (!prevDenomDoc?.vaultClosedAt) {
+    return {
+      prevDateKey,
+      prevVaultClosedAt: null,
+      rolledCashTxs: [],
+      rolledDisbursements: [],
+      rolledExpenses: [],
+      rolledSettlementPayments: []
+    };
+  }
+
+  const prevVaultClosedAt = new Date(prevDenomDoc.vaultClosedAt);
+  const cutoffMs = prevVaultClosedAt.getTime();
+  const prevLoanQuery: any = {
+    branchId,
+    excludeFromCashbook: { $ne: true },
+    status: { $in: ['ACTIVE', 'DISBURSED', 'OVERDUE', 'LIVE_OD', 'CLOSED_OD', 'CLOSED', 'SETTLED', 'BAD_DEBT'] },
+    disbursedDate: { $gte: prevStart, $lte: prevEnd }
+  };
+
+  const [prevCashTxRaw, prevPaymentsRaw, prevDisbRaw, prevExpRaw] = await Promise.all([
+    summaryOnly
+      ? CashTransaction.find({ branchId, transactionDate: { $gte: prevStart, $lte: prevEnd } })
+          .select('type category relatedEntityType relatedEntityId amount description createdAt vNo')
+          .lean()
+      : CashTransaction.find({ branchId, transactionDate: { $gte: prevStart, $lte: prevEnd } })
+          .sort({ createdAt: 1 })
+          .lean(),
+    summaryOnly
+      ? Payment.find({ branchId, paymentDate: { $gte: prevStart, $lte: prevEnd }, isReversed: false })
+          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
+          .lean()
+      : Payment.find({ branchId, paymentDate: { $gte: prevStart, $lte: prevEnd }, isReversed: false })
+          .populate('customerId', 'name phone')
+          .populate('groupId', 'name groupCode collectionDay staffId staffName')
+          .populate('loanId', 'loanNumber status assignedStaffName assignedStaffId')
+          .sort({ createdAt: -1 })
+          .lean(),
+    summaryOnly
+      ? Loan.find(prevLoanQuery).select('principal docCharges disbursedDate createdAt').lean()
+      : Loan.find(prevLoanQuery)
+          .populate('customerId', 'name phone')
+          .populate('groupId', 'name groupCode staffId staffName')
+          .sort({ createdAt: -1 })
+          .lean(),
+    summaryOnly
+      ? Expense.find({ branchId, expenseDate: { $gte: prevStart, $lte: prevEnd }, status: 'APPROVED' })
+          .select('amount category description updatedAt createdAt expenseDate billRef')
+          .lean()
+      : Expense.find({ branchId, expenseDate: { $gte: prevStart, $lte: prevEnd }, status: 'APPROVED' })
+          .sort({ createdAt: -1 })
+          .lean()
+  ]);
+
+  const txCreatedAtByLoanId = new Map<string, Date>();
+  const txCreatedAtByExpId = new Map<string, Date>();
+  const settleIds = new Set<string>();
+  for (const tx of prevCashTxRaw as any[]) {
+    if (tx?.relatedEntityType === 'SETTLEMENT' && tx?.relatedEntityId) {
+      settleIds.add(String(tx.relatedEntityId));
+    }
+    if (!tx?.relatedEntityId || !tx?.createdAt) continue;
+    const dt = new Date(tx.createdAt);
+    const eid = String(tx.relatedEntityId);
+    if (tx.relatedEntityType === 'EXPENSE') {
+      const prev = txCreatedAtByExpId.get(eid);
+      if (!prev || dt > prev) txCreatedAtByExpId.set(eid, dt);
+    } else if (tx.relatedEntityType === 'LOAN_DISBURSEMENT' || tx.relatedEntityType === 'DISBURSEMENT') {
+      const prev = txCreatedAtByLoanId.get(eid);
+      if (!prev || dt > prev) txCreatedAtByLoanId.set(eid, dt);
+    }
+  }
+
+  const tagCarry = (item: any) => (summaryOnly ? item : { ...item, isCarriedOverFromPrevDay: true, carriedFromDate: prevDateKey });
+
+  const rolledCashTxs = (prevCashTxRaw as any[])
+    .filter((t) => !isTakeToCoverEntry(t) && t.createdAt && new Date(t.createdAt).getTime() > cutoffMs)
+    .map(tagCarry);
+
+  const rolledDisbursements = (prevDisbRaw as any[])
+    .filter((d) => getDisbursementEventTime(d, txCreatedAtByLoanId) > cutoffMs)
+    .map(tagCarry);
+
+  const rolledExpenses = (prevExpRaw as any[])
+    .filter((e) => !isTakeToCoverEntry(e) && getExpenseEventTime(e, txCreatedAtByExpId) > cutoffMs)
+    .map(tagCarry);
+
+  const rolledSettlementPayments = (prevPaymentsRaw as any[])
+    .filter((p) => {
+      if (!isSettlementPaymentDoc(p, settleIds)) return false;
+      if (isMasterDataBackfillPayment(p)) return false;
+      return new Date(p.createdAt || p.paymentDate || 0).getTime() > cutoffMs;
+    })
+    .map(tagCarry);
+
+  return {
+    prevDateKey,
+    prevVaultClosedAt,
+    rolledCashTxs,
+    rolledDisbursements,
+    rolledExpenses,
+    rolledSettlementPayments
+  };
+}
 
 const getRolloverLookbackStart = (dateKey: string): Date => {
   const fallbackStart = new Date(`${dateKey}T00:00:00.000Z`);
@@ -293,6 +450,9 @@ const classifyPaymentRolloverOut = (
   }
   if (payment.directToOfficeCa) {
     return null;
+  }
+  if (allowUnclosedCarryPassThrough && forceSession1Only && !meta.vaultClosedAt && meta.s1ApprovedSet.size === 0 && (payment as any)?.isCarriedOverFromPrevDay) {
+    return (payment as any).carryoverReason || 'UNAPPROVED_HANDOVER';
   }
   const sk = resolver.resolveStaffKey(payment.loanId, payment.groupId, payment.collectorId);
   const isKnownCollectionStaff = Boolean(sk && resolver.byNormName.has(sk));
@@ -520,10 +680,12 @@ const computeSingleDayTransactions = async (
   dateKey: string,
   _branchCode?: string,
   summaryOnly = false,
-  maxCreatedAt?: Date
+  maxCreatedAt?: Date,
+  options?: { ignoreVaultFreeze?: boolean; overrideVaultClosedAt?: Date | null }
 ) => {
   const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
   const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
+  const applyFullVaultFreeze = dateKey >= FULL_VAULT_FREEZE_START_DATE;
 
   const loanQuery: any = {
     branchId,
@@ -534,11 +696,12 @@ const computeSingleDayTransactions = async (
 
   const prevDateKey = getPreviousDateKey(dateKey);
   const lookbackStart = getRolloverLookbackStart(dateKey);
+  const needTimestamps = Boolean(maxCreatedAt || applyFullVaultFreeze);
 
-  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc, earliestWorkflowDoc] = await Promise.all([
+  const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc, earliestWorkflowDoc, rolledInVault] = await Promise.all([
     summaryOnly
       ? CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
-          .select(maxCreatedAt ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
+          .select(needTimestamps ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
           .lean()
       : CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
           .sort({ createdAt: 1 })
@@ -554,7 +717,7 @@ const computeSingleDayTransactions = async (
           .sort({ createdAt: -1 })
           .lean(),
     summaryOnly
-      ? Loan.find(loanQuery).select(maxCreatedAt ? 'principal docCharges disbursedDate createdAt' : 'principal docCharges').lean()
+      ? Loan.find(loanQuery).select(needTimestamps ? 'principal docCharges disbursedDate createdAt' : 'principal docCharges').lean()
       : Loan.find(loanQuery)
           .populate('customerId', 'name phone')
           .populate('groupId', 'name groupCode staffId staffName')
@@ -562,7 +725,7 @@ const computeSingleDayTransactions = async (
           .lean(),
     summaryOnly
       ? Expense.find({ branchId, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: 'APPROVED' })
-          .select(maxCreatedAt ? 'amount category description updatedAt createdAt' : 'amount category description')
+          .select(needTimestamps ? 'amount category description updatedAt createdAt expenseDate' : 'amount category description')
           .lean()
       : Expense.find({ branchId, expenseDate: { $gte: startOfDay, $lte: endOfDay }, status: 'APPROVED' })
           .sort({ createdAt: -1 })
@@ -593,12 +756,15 @@ const computeSingleDayTransactions = async (
         })
           .select('_id')
           .lean()
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    prevDateKey >= FULL_VAULT_FREEZE_START_DATE
+      ? getRolledInVaultTransactionsForDate(branchId, dateKey, summaryOnly)
+      : Promise.resolve({ prevDateKey, prevVaultClosedAt: null, rolledCashTxs: [], rolledDisbursements: [], rolledExpenses: [], rolledSettlementPayments: [] })
   ]);
 
   const txCreatedAtByLoanId = new Map<string, Date>();
   const txCreatedAtByExpId = new Map<string, Date>();
-  if (maxCreatedAt) {
+  if (needTimestamps) {
     for (const tx of rawCashTxList as any[]) {
       if (!tx?.relatedEntityId || !tx?.createdAt) continue;
       const dt = new Date(tx.createdAt);
@@ -613,19 +779,50 @@ const computeSingleDayTransactions = async (
     }
   }
 
-  const filterAsOf = <T extends { createdAt?: Date | string }>(arr: T[], getTime?: (item: T) => Date | string | undefined): T[] => {
-    if (!maxCreatedAt) return arr;
-    const cutoffMs = maxCreatedAt.getTime();
+  const effectiveVaultClosedAtVal = options?.ignoreVaultFreeze
+    ? null
+    : (options?.overrideVaultClosedAt ?? (todayDenomDoc?.vaultClosedAt ? new Date(todayDenomDoc.vaultClosedAt) : null));
+  const dayVaultClosedAt = (applyFullVaultFreeze && effectiveVaultClosedAtVal)
+    ? new Date(effectiveVaultClosedAtVal)
+    : null;
+  let effectiveVaultCutoffMs: number | null = maxCreatedAt ? maxCreatedAt.getTime() : null;
+  if (dayVaultClosedAt) {
+    const vcMs = dayVaultClosedAt.getTime();
+    effectiveVaultCutoffMs = effectiveVaultCutoffMs !== null ? Math.min(effectiveVaultCutoffMs, vcMs) : vcMs;
+  }
+
+  const filterAsOf = <T extends { createdAt?: Date | string }>(arr: T[], getTime?: (item: T) => number | Date | string | undefined): T[] => {
+    if (effectiveVaultCutoffMs === null) return arr;
+    const cutoffMs = effectiveVaultCutoffMs;
     return arr.filter((item) => {
       const ts = getTime ? getTime(item) : item.createdAt;
-      return !ts || new Date(ts).getTime() <= cutoffMs;
+      if (ts === undefined || ts === null) return true;
+      const ms = typeof ts === 'number' ? ts : new Date(ts).getTime();
+      return !Number.isFinite(ms) || ms <= cutoffMs;
     });
   };
 
-  const cashTxList = filterAsOf(rawCashTxList as any[]);
-  const payments = filterAsOf(rawPayments as any[]);
-  const disbursements = filterAsOf(rawDisbursements as any[], (d: any) => txCreatedAtByLoanId.get(String(d._id)) || d.disbursedDate || d.createdAt);
-  const expenses = filterAsOf(rawExpenses as any[], (e: any) => txCreatedAtByExpId.get(String(e._id)) || e.updatedAt || e.createdAt);
+  const effectiveDenomForMeta = options?.overrideVaultClosedAt
+    ? { ...(todayDenomDoc || {}), vaultClosedAt: options.overrideVaultClosedAt }
+    : todayDenomDoc;
+  const todayRawMeta = parseDayCloseMeta(effectiveDenomForMeta);
+  const cashTxList = [
+    ...filterAsOf(rolledInVault.rolledCashTxs as any[]),
+    ...filterAsOf(rawCashTxList as any[])
+  ];
+  const payments = maxCreatedAt
+    ? filterAsOf(rawPayments as any[])
+    : (dayVaultClosedAt
+        ? (rawPayments as any[]).filter((p: any) => isMasterDataBackfillPayment(p) || new Date(p.createdAt || p.paymentDate || 0).getTime() <= dayVaultClosedAt.getTime())
+        : (rawPayments as any[]));
+  const disbursements = [
+    ...filterAsOf(rolledInVault.rolledDisbursements as any[]),
+    ...filterAsOf(rawDisbursements as any[], (d: any) => getDisbursementEventTime(d, txCreatedAtByLoanId))
+  ];
+  const expenses = [
+    ...filterAsOf(rolledInVault.rolledExpenses as any[]),
+    ...filterAsOf(rawExpenses as any[], (e: any) => getExpenseEventTime(e, txCreatedAtByExpId))
+  ];
 
   // Resolve collector / staff names from Primary DB User collection (fixes tenant DB populate nulling primary user IDs)
   if (!summaryOnly && (payments.length > 0 || disbursements.length > 0)) {
@@ -689,11 +886,13 @@ const computeSingleDayTransactions = async (
   const isSettlement = (p: any) => isSettlementPaymentDoc(p, cashSettlementPaymentIds);
 
   const rawRoutePayments = payments.filter(p => !isSettlement(p));
-  const settlementPayments = payments.filter(p => isSettlement(p));
+  const settlementPayments = [
+    ...rolledInVault.rolledSettlementPayments,
+    ...payments.filter(p => isSettlement(p))
+  ];
 
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
   const isPastDay = dateKey < todayDateKey;
-  const todayRawMeta = parseDayCloseMeta(todayDenomDoc);
   const hasPriorRolloverTrigger = Boolean(hasPriorRolloverTriggerDoc);
   const autoRollUnapprovedPastDay =
     isPastDay &&
@@ -705,7 +904,7 @@ const computeSingleDayTransactions = async (
 
   if (todayRawMeta.hasRolloverTrigger || hasPriorRolloverTrigger || autoRollUnapprovedPastDay) {
     const staffResolver = await buildBranchStaffResolver(branchId);
-    const todayMeta = parseDayCloseMeta(todayDenomDoc, staffResolver);
+    const todayMeta = parseDayCloseMeta(effectiveDenomForMeta, staffResolver);
 
     if (summaryOnly && rawRoutePayments.length > 0 && (todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay)) {
       const loanIdSet = new Set<string>();
@@ -726,7 +925,7 @@ const computeSingleDayTransactions = async (
       }
     }
 
-    if (todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay) {
+    if ((todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay) && !options?.ignoreVaultFreeze) {
       settledTodayRoutePayments = rawRoutePayments.filter(
         (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, autoRollUnapprovedPastDay) === null
       );
@@ -736,7 +935,7 @@ const computeSingleDayTransactions = async (
       const canPassThroughEmptyPastDay = isEmptyUnclosedPastDay(isPastDay, todayDenomDoc, rawRoutePayments);
       const rollOutCarried = autoRollUnapprovedPastDay || canPassThroughEmptyPastDay;
       const rawCarried = await getRolledInPaymentsForDate(branchId, dateKey, summaryOnly, staffResolver);
-      carriedInPayments = (todayMeta.hasRolloverTrigger || rollOutCarried)
+      carriedInPayments = (!options?.ignoreVaultFreeze && (todayMeta.hasRolloverTrigger || rollOutCarried))
         ? rawCarried.filter((cp: any) => classifyPaymentRolloverOut(cp, todayMeta, staffResolver, true, rollOutCarried) === null)
         : rawCarried;
 
@@ -840,12 +1039,13 @@ const computeSingleDayTransactions = async (
     disbursements.forEach(d => {
       if (d.docCharges && d.docCharges > 0) {
         const groupName = (d.groupId as any)?.name ? `${(d.groupId as any).name.toUpperCase()}` : 'GROUP';
+        const carryNote = d.isCarriedOverFromPrevDay && d.carriedFromDate ? ` [Carried from ${d.carriedFromDate}]` : '';
         credits.push({
           particulars: `${groupName} DOCUMENT CHARGE RECEIVED`,
           category: 'DOC_CHARGES',
           entityType: 'DOC_CHARGES',
           amount: d.docCharges,
-          details: summaryOnly ? '' : `Document charge for loan ${formatShortLoanNumber(d.loanNumber)} (${(d.customerId as any)?.name || 'Customer'})`
+          details: summaryOnly ? '' : `Document charge for loan ${formatShortLoanNumber(d.loanNumber)} (${(d.customerId as any)?.name || 'Customer'})${carryNote}`
         });
       }
     });
@@ -854,13 +1054,14 @@ const computeSingleDayTransactions = async (
   // Add Expenses from Expense collection (Negative amounts are Inflows / Recoveries, Positive amounts are Outflows)
   expenses.forEach(e => {
     if (isTakeToCoverEntry(e)) return;
+    const carryNote = e.isCarriedOverFromPrevDay && e.carriedFromDate ? ` [Carried from ${e.carriedFromDate}]` : '';
     if (e.amount < 0) {
       credits.push({
         particulars: `RECOVERY / INCOMING: ${e.category || 'EXPENSE'}`,
         category: e.category,
         entityType: 'EXPENSE',
         amount: Math.abs(e.amount),
-        details: e.description,
+        details: `${e.description || ''}${carryNote}`,
         vNo: e.billRef
       });
     } else {
@@ -869,7 +1070,7 @@ const computeSingleDayTransactions = async (
         category: e.category,
         entityType: 'EXPENSE',
         amount: e.amount,
-        details: e.description,
+        details: `${e.description || ''}${carryNote}`,
         vNo: e.billRef
       });
     }
@@ -977,19 +1178,26 @@ const computeSingleDayTransactions = async (
     const particulars = actorTag && meta?.customerName && !baseTitle.toLowerCase().includes(meta.customerName.toLowerCase())
       ? `${baseTitle} — ${actorTag}`
       : baseTitle;
+    const carryNote = t.isCarriedOverFromPrevDay && t.carriedFromDate ? ` [Carried from ${t.carriedFromDate}]` : '';
     return {
       particulars,
       category: t.category,
       entityType: t.relatedEntityType || 'CASH_TX',
       amount: t.amount,
-      details: desc || cat,
+      details: `${desc || cat}${carryNote}`,
       vNo: t.vNo
     };
   };
 
   // Add other credits from cash transactions (deduplicating collections, doc charges, and linked expenses)
-  const allRoutePayIds = new Set(rawRoutePayments.map((p: any) => String(p._id)));
-  const allRoutePayRcpts = new Set(rawRoutePayments.map((p: any) => String(p.receiptNumber || '').toUpperCase()).filter(Boolean));
+  const allRoutePayIds = new Set([
+    ...rawRoutePayments.map((p: any) => String(p._id)),
+    ...finalCarriedRoutePayments.map((p: any) => String(p._id))
+  ]);
+  const allRoutePayRcpts = new Set([
+    ...rawRoutePayments.map((p: any) => String(p.receiptNumber || '').toUpperCase()).filter(Boolean),
+    ...finalCarriedRoutePayments.map((p: any) => String(p.receiptNumber || '').toUpperCase()).filter(Boolean)
+  ]);
   cashTxList.filter(t => t.type === 'CREDIT' && !isTakeToCoverEntry(t)).forEach(t => {
     const cat = (t.category || '').toUpperCase();
     const isDocCharge = cat.includes('DOCUMENT CHARGE') || cat.includes('DOC_CHARGE');
@@ -1010,12 +1218,13 @@ const computeSingleDayTransactions = async (
   if (disbursements.length > 0) {
     disbursements.forEach(d => {
       const groupName = (d.groupId as any)?.name ? `${(d.groupId as any).name.toUpperCase()}` : 'GROUP';
+      const carryNote = d.isCarriedOverFromPrevDay && d.carriedFromDate ? ` [Carried from ${d.carriedFromDate}]` : '';
       debits.push({
         particulars: `${groupName} LOAN PAID`,
         category: 'LOAN_DISBURSEMENT',
         entityType: 'LOAN_DISBURSEMENT',
         amount: d.principal,
-        details: summaryOnly ? '' : `Account ${formatShortLoanNumber(d.loanNumber)} Disbursed (${(d.customerId as any)?.name || 'Customer'})`
+        details: summaryOnly ? '' : `Account ${formatShortLoanNumber(d.loanNumber)} Disbursed (${(d.customerId as any)?.name || 'Customer'})${carryNote}`
       });
     });
   }
@@ -1049,6 +1258,20 @@ const computeSingleDayTransactions = async (
     disbursements: summaryOnly ? undefined : disbursements,
     expenses: summaryOnly ? undefined : expenses.filter(e => !isTakeToCoverEntry(e))
   };
+};
+
+/** Returns route collections carried into `dateKey` from prior days (`>= FULL_VAULT_FREEZE_START_DATE`), matching Cashbook rollover rules including multi-day holiday pass-throughs. */
+export const getCarriedInRouteCollectionTotal = async (
+  branchId: any,
+  dateKey: string,
+  cutoffAt?: Date | null
+): Promise<number> => {
+  if (!branchId || dateKey < FULL_VAULT_FREEZE_START_DATE) return 0;
+  const prevKey = getPreviousDateKey(dateKey);
+  if (prevKey < FULL_VAULT_FREEZE_START_DATE) return 0;
+  const tx = await computeSingleDayTransactions(branchId, dateKey, undefined, true, cutoffAt || undefined);
+  const rcCredit = (tx.credits || []).find((c: any) => c.category === 'ROUTE_COLLECTION');
+  return Number(rcCredit?.carriedOverFromPrevDayAmount || 0);
 };
 
 // In-memory TTL cache + MongoDB persistent snapshot invalidation
@@ -1427,14 +1650,41 @@ export const getFullDailyLedger = async (branchId: any, dateKey: string, summary
 export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
   const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
+  const prevDateKey = getPreviousDateKey(dateKey);
 
   const branch = await withPrimary(() => Branch.findById(branchId));
   const branchName = branch?.name || 'Branch';
 
-  const cashTxList = await CashTransaction.find({
-    branchId,
-    transactionDate: { $gte: startOfDay, $lte: endOfDay }
-  }).lean();
+  const [rawTodayCashTx, todayDenomDoc, prevVaultData] = await Promise.all([
+    CashTransaction.find({
+      branchId,
+      transactionDate: { $gte: startOfDay, $lte: endOfDay }
+    }).lean(),
+    dateKey >= FULL_VAULT_FREEZE_START_DATE
+      ? Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } }).select('vaultClosedAt').lean()
+      : Promise.resolve(null),
+    prevDateKey >= FULL_VAULT_FREEZE_START_DATE
+      ? (async () => {
+          const pStart = new Date(`${prevDateKey}T00:00:00.000Z`);
+          const pEnd = new Date(`${prevDateKey}T23:59:59.999Z`);
+          const pDenom = await Denomination.findOne({ branchId, date: { $gte: pStart, $lte: pEnd } }).select('vaultClosedAt').lean();
+          if (!pDenom?.vaultClosedAt) return [];
+          const vcMs = new Date(pDenom.vaultClosedAt).getTime();
+          const pTxs = await CashTransaction.find({ branchId, transactionDate: { $gte: pStart, $lte: pEnd } }).lean();
+          return (pTxs as any[]).filter((t) => t.createdAt && new Date(t.createdAt).getTime() > vcMs);
+        })()
+      : Promise.resolve([])
+  ]);
+
+  const todayVcMs = (dateKey >= FULL_VAULT_FREEZE_START_DATE && todayDenomDoc?.vaultClosedAt)
+    ? new Date(todayDenomDoc.vaultClosedAt).getTime()
+    : null;
+  const cashTxList = [
+    ...(prevVaultData as any[]),
+    ...(todayVcMs !== null
+      ? (rawTodayCashTx as any[]).filter((t) => !t.createdAt || new Date(t.createdAt).getTime() <= todayVcMs)
+      : (rawTodayCashTx as any[]))
+  ];
 
   const transferTx = cashTxList.filter(t =>
     !isTakeToCoverEntry(t) && (
@@ -2027,8 +2277,11 @@ async function computePostCloseVaultDelta(
   branchCode: string | undefined,
   vaultClosedAt: Date
 ) {
+  if (dateKey >= FULL_VAULT_FREEZE_START_DATE) {
+    return { postCloseVaultCredits: 0, postCloseVaultDebits: 0, postCloseVaultNet: 0 };
+  }
   const [fullDay, asOfClose] = await Promise.all([
-    computeSingleDayTransactions(branchId, dateKey, branchCode, true),
+    computeSingleDayTransactions(branchId, dateKey, branchCode, true, undefined, { ignoreVaultFreeze: true }),
     computeSingleDayTransactions(branchId, dateKey, branchCode, true, vaultClosedAt)
   ]);
   const postCloseVaultCredits = Math.max(0, fullDay.totalCredits - asOfClose.totalCredits);
@@ -2773,7 +3026,17 @@ router.get('/denominations', async (req: Request, res: Response) => {
         }
       }
 
-      const vaultExpectedBalance = fullLedgerClosingBalance - postCloseVaultNet;
+      const vaultExpectedBalance =
+        dateKey >= FULL_VAULT_FREEZE_START_DATE
+          ? fullLedgerClosingBalance
+          : (fullLedgerClosingBalance - postCloseVaultNet);
+
+      let unfrozenClosingBalance = vaultExpectedBalance;
+      if (effectiveVaultClosedAt && dateKey >= FULL_VAULT_FREEZE_START_DATE && dateKey >= todayDateKey) {
+        const unfrozenTx = await computeSingleDayTransactions(branch._id, dateKey, branch.code, true, undefined, { overrideVaultClosedAt: new Date() });
+        unfrozenClosingBalance = (ledger.openingBalance || 0) + unfrozenTx.totalCredits - unfrozenTx.totalDebits;
+      }
+      const pendingRecloseNet = unfrozenClosingBalance - vaultExpectedBalance;
 
       let effectiveCaAcc = doc ? Number((doc as any).caAcc || 0) : 0;
       let caAutoSynced = false;
@@ -2839,6 +3102,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
       return {
         branch,
         closingBalance: vaultExpectedBalance,
+        unfrozenClosingBalance,
+        pendingRecloseNet,
         fullLedgerClosingBalance,
         postCloseVaultNet,
         postCloseVaultCredits,
@@ -2886,6 +3151,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
     };
 
     const currentSystemBalance = perBranch.reduce((s, r) => s + (r.closingBalance || 0), 0);
+    const unfrozenClosingBalance = perBranch.reduce((s, r) => s + (r.unfrozenClosingBalance ?? r.closingBalance ?? 0), 0);
+    const pendingRecloseNet = perBranch.reduce((s, r) => s + (r.pendingRecloseNet || 0), 0);
     const fullLedgerClosingBalance = perBranch.reduce((s, r) => s + (r.fullLedgerClosingBalance || 0), 0);
     const postCloseVaultNet = perBranch.reduce((s, r) => s + (r.postCloseVaultNet || 0), 0);
     const postCloseVaultCredits = perBranch.reduce((s, r) => s + (r.postCloseVaultCredits || 0), 0);
@@ -2959,6 +3226,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
         success: true,
         denomination: denom,
         currentSystemBalance,
+        unfrozenClosingBalance,
+        pendingRecloseNet,
         fullLedgerClosingBalance,
         postCloseVaultNet,
         postCloseVaultCredits,
@@ -3007,6 +3276,8 @@ router.get('/denominations', async (req: Request, res: Response) => {
       success: true,
       denomination: denom,
       currentSystemBalance,
+      unfrozenClosingBalance,
+      pendingRecloseNet,
       fullLedgerClosingBalance,
       postCloseVaultNet,
       postCloseVaultCredits,
@@ -3096,6 +3367,12 @@ router.post('/denominations', async (req: Request, res: Response) => {
         Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } })
       ]);
       const fullClosingBalance = ledger.closingBalance;
+      const nowVc = new Date();
+      let fullUnfrozenClosingBalance = fullClosingBalance;
+      if (dateKey >= FULL_VAULT_FREEZE_START_DATE && existingDoc?.vaultClosedAt) {
+        const unfrozenTx = await computeSingleDayTransactions(branchId, dateKey, undefined, true, undefined, { overrideVaultClosedAt: nowVc });
+        fullUnfrozenClosingBalance = (ledger.openingBalance || 0) + unfrozenTx.totalCredits - unfrozenTx.totalDebits;
+      }
       const isCollectionStaffUser = req.user?.role === 'COLLECTION_STAFF';
       const userNormName = normalizeStaffNameKey(req.user?.name || req.user?.username);
 
@@ -3132,14 +3409,19 @@ router.post('/denominations', async (req: Request, res: Response) => {
       let nextVaultClosedAt: Date | undefined = existingDoc?.vaultClosedAt;
 
       if (existingDoc?.vaultClosedAt) {
-        if (!staffOnly && !isCollectionStaffUser && (Math.abs(totalCounted - fullClosingBalance) < 1 || req.body.recloseVault === true)) {
-          nextVaultClosedAt = new Date();
+        const matchesFrozenOrUnfrozen =
+          Math.abs(totalCounted - fullClosingBalance) < 1 ||
+          Math.abs(totalCounted - fullUnfrozenClosingBalance) < 1;
+        if (!staffOnly && !isCollectionStaffUser && (matchesFrozenOrUnfrozen || req.body.recloseVault === true || req.body.certifyVault === true)) {
+          nextVaultClosedAt = nowVc;
           postCloseVaultNet = 0;
-          systemBalance = fullClosingBalance;
+          systemBalance = dateKey >= FULL_VAULT_FREEZE_START_DATE ? fullUnfrozenClosingBalance : fullClosingBalance;
         } else {
           const delta = await computePostCloseVaultDelta(branchId, dateKey, undefined, new Date(existingDoc.vaultClosedAt));
           postCloseVaultNet = delta.postCloseVaultNet;
-          systemBalance = fullClosingBalance - postCloseVaultNet;
+          systemBalance = dateKey >= FULL_VAULT_FREEZE_START_DATE
+            ? fullClosingBalance
+            : (fullClosingBalance - postCloseVaultNet);
         }
       } else if (
         existingDoc?.isTallied &&
@@ -3393,7 +3675,8 @@ router.post('/denominations', async (req: Request, res: Response) => {
       );
     });
 
-    await invalidateLedgerCache(branchId, startOfDay, ['cashbook']);
+    const vaultFreezeChanged = Boolean(updated?.vaultClosedAt) && !req.body?.staffOnly && req.user?.role !== 'COLLECTION_STAFF';
+    await invalidateLedgerCache(branchId, startOfDay, vaultFreezeChanged ? undefined : ['cashbook']);
 
     res.json({ success: true, denomination: updated });
   } catch (error: any) {
@@ -3522,6 +3805,7 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       doc.markModified('staffDenominations');
       await doc.save();
 
+      let creditedCaInReview = false;
       if (action === 'APPROVE' && matchedKey) {
         const caPays = breakdown.sessionCaPayments?.[`${matchedKey}::${sessNum}`] || [];
         let creditedAnyCa = false;
@@ -3560,6 +3844,7 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
             fallbackSingleCa: true
           });
           creditedAnyCa = true;
+          creditedCaInReview = true;
         }
         if (creditedAnyCa && !doc.vaultClosedAt) {
           const freshBranch: any = await withPrimary(() =>
@@ -3579,15 +3864,17 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
         }
       }
 
-      return doc;
+      return { doc, reviewCreditedCa: creditedCaInReview };
     });
 
-    await invalidateLedgerCache(branchId, earliestInvalidateDate, ['cashbook']);
+    const reviewCreditedCa = Boolean((updated as any)?.reviewCreditedCa);
+    const updatedDoc = (updated as any)?.doc || updated;
+    await invalidateLedgerCache(branchId, earliestInvalidateDate, reviewCreditedCa ? undefined : ['cashbook']);
 
-    let finalDenom: any = updated;
-    if (updated && (Number((updated as any).totalCounted || 0) > 0 || (updated as any).vaultClosedAt || (updated as any).notes)) {
+    let finalDenom: any = updatedDoc;
+    if (updatedDoc && (Number((updatedDoc as any).totalCounted || 0) > 0 || (updatedDoc as any).vaultClosedAt || (updatedDoc as any).notes)) {
       finalDenom = await withTenant(String(branchId), async () => {
-        const doc: any = await Denomination.findById((updated as any)._id);
+        const doc: any = await Denomination.findById((updatedDoc as any)._id);
         if (!doc) return updated;
         const [freshLedger, freshBreakdown] = await Promise.all([
           getFullDailyLedger(branchId, dateKey, true),

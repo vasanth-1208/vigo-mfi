@@ -341,6 +341,10 @@ export const Cashbook: React.FC = () => {
   const currentSystemCash = denomData?.currentSystemBalance !== undefined
     ? Number(denomData.currentSystemBalance)
     : (!isLedgerPlaceholder ? (ledgerData?.closingBalance ?? 0) : 0);
+  const unfrozenClosingBalance = denomData?.unfrozenClosingBalance !== undefined
+    ? Number(denomData.unfrozenClosingBalance)
+    : currentSystemCash;
+  const pendingRecloseNet = Number(denomData?.pendingRecloseNet || 0);
   const postCloseVaultNet = Number(denomData?.postCloseVaultNet || 0);
   const variance = totalVaultCounted - currentSystemCash;
   const isTallied = Math.abs(variance) < 1;
@@ -348,6 +352,7 @@ export const Cashbook: React.FC = () => {
   const isPastDenomDate = Boolean(selectedDate && selectedDate < getIstDateString());
   const canEditDenom = canEdit && !isPastDenomDate;
   const isVaultClosed = Boolean(denomData?.collectionBreakdown?.vaultClosedAt);
+  const isTalliedForReclose = isVaultClosed && Math.abs(totalVaultCounted - unfrozenClosingBalance) < 1;
 
   const unapprovedStaffInfo = useMemo(() => {
     const savedStaffList: any[] = denomData?.denomination?.staffDenominations || [];
@@ -435,7 +440,7 @@ export const Cashbook: React.FC = () => {
     if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
 
     const hasUnapproved = unapprovedStaffInfo.sessions.length > 0;
-    const hasVariance = !isTallied;
+    const hasVariance = !(isTallied || isTalliedForReclose);
 
     if (hasUnapproved || hasVariance) {
       setSaveConfirmModal({
@@ -445,10 +450,11 @@ export const Cashbook: React.FC = () => {
       return;
     }
 
+    const compareExpectedCash = isTalliedForReclose ? unfrozenClosingBalance : currentSystemCash;
     const ok = await uiConfirm({
       title: isVaultClosed ? 'Re-Save & Certify Daily Denomination?' : 'Save & Certify Daily Denomination?',
       subtitle: `${selectedBranch?.name || 'Branch'} • ${selectedDate}`,
-      message: `${isVaultClosed ? 'Vault denomination is already closed for this date. Confirm overwriting' : 'Confirm saving'} physical vault tally: Total Counted ₹${totalVaultCounted.toLocaleString('en-IN')} vs System Balance ₹${currentSystemCash.toLocaleString('en-IN')} (0 Variance).`,
+      message: `${isVaultClosed ? 'Vault denomination is already closed for this date. Confirm updating Vault Close to now' : 'Confirm saving'} physical vault tally: Total Counted ₹${totalVaultCounted.toLocaleString('en-IN')} vs System Balance ₹${compareExpectedCash.toLocaleString('en-IN')} (0 Variance).`,
       tone: 'warning',
       confirmLabel: isVaultClosed ? 'Yes, Re-Save Tally' : 'Yes, Save & Certify'
     });
@@ -458,6 +464,7 @@ export const Cashbook: React.FC = () => {
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
+      ...(isVaultClosed ? { recloseVault: true } : {}),
       ...denomForm,
       notes: displayedNotes
     });
@@ -471,6 +478,7 @@ export const Cashbook: React.FC = () => {
       branchId: selectedBranchId,
       date: selectedDate,
       vaultOnly: true,
+      ...(isVaultClosed ? { recloseVault: true } : {}),
       ...(saveConfirmModal.certifyVault ? { certifyVault: true } : {}),
       ...denomForm,
       notes: cleanedReason
@@ -2234,6 +2242,15 @@ export const Cashbook: React.FC = () => {
                       <span className="font-mono font-black">
                         {new Date(denomData.collectionBreakdown.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' })}
                         {denomData.collectionBreakdown.vaultClosedByName ? ` • ${denomData.collectionBreakdown.vaultClosedByName}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {pendingRecloseNet !== 0 && denomData?.collectionBreakdown?.vaultClosedAt && (
+                    <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-emerald-50/80 border border-emerald-300 text-emerald-950 text-[11px] font-bold">
+                      <span>Post-Close Activity (Rolls to Tomorrow unless Re-Closed)</span>
+                      <span className="font-mono font-black">
+                        {pendingRecloseNet > 0 ? '+' : ''}₹{pendingRecloseNet.toLocaleString('en-IN')} (Now: ₹{unfrozenClosingBalance.toLocaleString('en-IN')})
                       </span>
                     </div>
                   )}

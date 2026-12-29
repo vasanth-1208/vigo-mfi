@@ -15,7 +15,8 @@ import {
   ArrowLeftRight,
   Percent,
   Calendar,
-  Printer
+  Printer,
+  Lock
 } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
@@ -142,11 +143,39 @@ export const Dashboard: React.FC = () => {
                 <span>As of {formattedSelectedDate}</span>
               </span>
             )}
+            {metrics?.isVaultFrozen && metrics?.vaultClosedAt && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-extrabold text-emerald-900 dark:text-[#ecc26a]"
+                title="Transactions recorded after Vault Close roll forward to tomorrow"
+              >
+                <Lock className="w-3 h-3" />
+                <span>
+                  Frozen at Vault Close (
+                  {new Date(metrics.vaultClosedAt).toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    timeZone: 'Asia/Kolkata'
+                  })}
+                  )
+                </span>
+              </span>
+            )}
+            {!selectedBranchId && !metrics?.isVaultFrozen && Number(metrics?.frozenBranchCount || 0) > 0 && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-extrabold text-emerald-900 dark:text-[#ecc26a]"
+                title="Vault-closed branches are frozen at their close time; open branches remain live"
+              >
+                <Lock className="w-3 h-3" />
+                <span>{metrics.frozenBranchCount}/{metrics.totalBranchCount} Branches Vault-Closed</span>
+              </span>
+            )}
           </div>
           <p className="text-xs text-stone-500 dark:text-stone-300 font-medium">
             {isHistoricalSelected
               ? `Historical portfolio snapshot as of ${formattedSelectedDate} for `
-              : 'Real-time portfolio metrics, collections, vault balances, and risk monitoring for '}
+              : metrics?.isVaultFrozen && metrics?.vaultClosedAt
+                ? `Vault-closed snapshot (${new Date(metrics.vaultClosedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}) — post-close entries roll to tomorrow for `
+                : 'Real-time portfolio metrics, collections, vault balances, and risk monitoring for '}
             <span className="font-bold text-[#164b29] dark:text-[#ecc26a]">
               {!selectedBranchId
                 ? 'All Branches (Consolidated)'
