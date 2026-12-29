@@ -59,10 +59,10 @@ router.get('/', async (req: Request, res: Response) => {
   if (!permitted) return;
 
   try {
-    const { weekday, branchId, status = 'PENDING', search, staffId } = req.query;
+    const { weekday, branchId, status = 'PENDING', search, staffId, year, disbursedStartDate, disbursedEndDate } = req.query;
     const forceRefresh = req.headers['x-force-refresh'] === '1';
     const userScope = req.user?.role === 'MAIN_ADMIN' ? 'ADMIN' : String(req.user?._id || req.user?.id || '');
-    const cacheKey = `${pageKey}:${userScope}:${String(branchId || 'ALL')}:${String(weekday || 'ALL')}:${String(status)}:${String(staffId || 'ALL')}:${String(search || '')}`;
+    const cacheKey = `${pageKey}:${userScope}:${String(branchId || 'ALL')}:${String(weekday || 'ALL')}:${String(status)}:${String(staffId || 'ALL')}:${String(year || 'ALL')}:${String(disbursedStartDate || '')}:${String(disbursedEndDate || '')}:${String(search || '')}`;
     const cached = !forceRefresh ? pendingRegisterCache.get(cacheKey) : undefined;
     if (cached && cached.expiresAt > Date.now()) {
       res.json(cached.payload);
@@ -75,11 +75,15 @@ router.get('/', async (req: Request, res: Response) => {
         weekday: weekday as string,
         status: status as string,
         search: search as string,
-        staffId: staffId as string
+        staffId: staffId as string,
+        year: year as string,
+        disbursedStartDate: disbursedStartDate as string,
+        disbursedEndDate: disbursedEndDate as string
       })
     );
 
     const followUps = results.flatMap((r) => r.followUps || []);
+    const availableYearsSet = new Set<string>();
     const days = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY', 'MONTHLY'];
     const summary: PendingOverdueSummary = {
       totalActualPending: 0,
@@ -92,6 +96,7 @@ router.get('/', async (req: Request, res: Response) => {
       totalClosedOdCount: 0,
       totalBadDebtsCount: 0,
       totalBadDebtsAmount: 0,
+      availableYears: [],
       summaryByDay: {}
     };
 
@@ -112,6 +117,9 @@ router.get('/', async (req: Request, res: Response) => {
       summary.totalClosedOdCount = (summary.totalClosedOdCount || 0) + (s.totalClosedOdCount || 0);
       summary.totalBadDebtsCount += s.totalBadDebtsCount || 0;
       summary.totalBadDebtsAmount += s.totalBadDebtsAmount || 0;
+      for (const yr of s.availableYears || []) {
+        if (yr) availableYearsSet.add(yr);
+      }
       for (const d of days) {
         const daySum = s.summaryByDay?.[d];
         if (!daySum) continue;
@@ -121,6 +129,7 @@ router.get('/', async (req: Request, res: Response) => {
         summary.summaryByDay[d].count += daySum.count || 0;
       }
     }
+    summary.availableYears = Array.from(availableYearsSet).sort((a, b) => b.localeCompare(a));
 
     const payload = {
       success: true,
@@ -153,6 +162,9 @@ router.get('/export', async (req: Request, res: Response) => {
       status = 'PENDING',
       search,
       staffId,
+      year,
+      disbursedStartDate,
+      disbursedEndDate,
       sortCol = 'customerName',
       sortDir = 'asc'
     } = req.query as Record<string, string | undefined>;
@@ -163,7 +175,10 @@ router.get('/export', async (req: Request, res: Response) => {
         weekday,
         status: status || 'PENDING',
         search,
-        staffId
+        staffId,
+        year,
+        disbursedStartDate,
+        disbursedEndDate
       })
     );
 
@@ -232,6 +247,7 @@ router.get('/export', async (req: Request, res: Response) => {
       'Nominee Name',
       'Nominee Phone',
       'Status',
+      'Loan Given Date (IST)',
       'Period Overdue',
       'Principal (₹)',
       'Loan Balance (₹)',
@@ -273,6 +289,7 @@ router.get('/export', async (req: Request, res: Response) => {
       const nomName = rn && rn !== '-' ? rn : '';
       const nextFollow = f.nextFollowUpDate ? formatIstDmy(f.nextFollowUpDate) : '';
       const lastDueStr = f.lastDueDate ? formatIstDmy(f.lastDueDate) : '';
+      const disbursedStr = f.disbursedDate ? formatIstDmy(f.disbursedDate) : '';
       const latestHistDate = Array.isArray(f.history) && f.history.length > 0 ? f.history[f.history.length - 1]?.date : null;
       const lastUpdated = (f.updatedAt || latestHistDate) ? formatIstDateTime(f.updatedAt || latestHistDate) : '';
       const prin = Number(f.principal || 0);
@@ -300,6 +317,7 @@ router.get('/export', async (req: Request, res: Response) => {
         nomName,
         f.nomineePhone && f.nomineePhone !== '-' ? f.nomineePhone : '',
         statusLabel,
+        disbursedStr,
         `${f.overdueWeeks || 0} ${unit}`,
         prin,
         loanBal,
@@ -330,6 +348,7 @@ router.get('/export', async (req: Request, res: Response) => {
       '',
       '',
       `TOTAL (${sorted.length} Accounts)`,
+      '',
       '',
       '',
       '',

@@ -23,7 +23,8 @@ import {
   ChevronRight,
   Gauge,
   X,
-  Repeat
+  Repeat,
+  Landmark
 } from 'lucide-react';
 import { useAuth, useBranch, useSidebar } from '../context/appContexts';
 import { hasPageAccess } from '../utils/permissions';
@@ -267,7 +268,7 @@ export const Sidebar: React.FC = () => {
           )}
 
           {/* Administration Section */}
-          {(canSeePage('master-data') || canSeePage('logs') || canSeePage('branches') || canSeePage('staff')) && (
+          {(canSeePage('master-data') || canSeePage('logs') || canSeePage('branches') || canSeePage('partners') || canSeePage('staff')) && (
             <div>
               {!isCollapsed ? (
                 <button
@@ -311,6 +312,12 @@ export const Sidebar: React.FC = () => {
                     <NavLink to="/branches" onClick={handleNavClick} className={navItemClass} title="Branches">
                       <Building2 className="w-4 h-4 shrink-0" />
                       {!isCollapsed && <span>Branches</span>}
+                    </NavLink>
+                  )}
+                  {canSeePage('partners') && (
+                    <NavLink to="/partners" onClick={handleNavClick} className={navItemClass} title="Partner Investments">
+                      <Landmark className="w-4 h-4 shrink-0" />
+                      {!isCollapsed && <span>Partner Investments</span>}
                     </NavLink>
                   )}
                   {canSeePage('staff') && (

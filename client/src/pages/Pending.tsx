@@ -27,6 +27,7 @@ import { ShowFilterBar } from '../components/ShowFilterBar';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { isMonthlyLoan } from '../utils/scheduleLabel';
 import { getIstDateString } from '../utils/dateUtils';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortLoanNumber } from '../utils/loanNumber';
 import { uiAlert } from '../utils/uiConfirm';
 
@@ -86,6 +87,9 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   const [selectedDay, setSelectedDay] = useState('ALL');
   const [staffFilter, setStaffFilter] = useState('ALL');
   const statusFilter = mode;
+  const [selectedYear, setSelectedYear] = useState<string>('ALL');
+  const [disbursedStartDate, setDisbursedStartDate] = useState<string>('');
+  const [disbursedEndDate, setDisbursedEndDate] = useState<string>('');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 300);
   const [selectedFollowUp, setSelectedFollowUp] = useScopedState<any | null>(null, mode);
@@ -99,7 +103,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   const [isExporting, setIsExporting] = useState(false);
   const [currentPage, setCurrentPage] = useScopedState<number>(
     1,
-    `${selectedDay}|${mode}|${staffFilter}|${debouncedSearch}|${String(pageSize)}|${selectedBranchId}`
+    `${selectedDay}|${mode}|${staffFilter}|${selectedYear}|${disbursedStartDate}|${disbursedEndDate}|${debouncedSearch}|${String(pageSize)}|${selectedBranchId}`
   );
 
   const handleSort = (col: string) => {
@@ -118,14 +122,17 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   });
 
   const { data, isLoading } = useQuery({
-    queryKey: ['pendingFollowUps', mode, selectedBranchId, selectedDay, staffFilter, debouncedSearch],
+    queryKey: ['pendingFollowUps', mode, selectedBranchId, selectedDay, staffFilter, debouncedSearch, selectedYear, disbursedStartDate, disbursedEndDate],
     queryFn: () => api.getPending({
       branchId: selectedBranchId,
       weekday: selectedDay !== 'ALL' ? selectedDay : undefined,
       status: statusFilter,
       pageKey: meta.pageKey,
       staffId: staffFilter !== 'ALL' ? staffFilter : undefined,
-      search: debouncedSearch.trim() || undefined
+      search: debouncedSearch.trim() || undefined,
+      year: mode === 'BAD_DEBT' && selectedYear !== 'ALL' ? selectedYear : undefined,
+      disbursedStartDate: mode === 'BAD_DEBT' && disbursedStartDate ? disbursedStartDate : undefined,
+      disbursedEndDate: mode === 'BAD_DEBT' && disbursedEndDate ? disbursedEndDate : undefined
     }),
     staleTime: 5 * 60 * 1000
   });
@@ -214,7 +221,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
         return sortDir === 'asc' ? cmp : -cmp;
       }
       if (sortCol === 'status') {
-        const cmp = (a.status || '').localeCompare(b.status || '');
+        const cmp = formatLoanStatusLabel(a.status).localeCompare(formatLoanStatusLabel(b.status));
         return sortDir === 'asc' ? cmp : -cmp;
       }
       if (sortCol === 'overdueWeeks') {
@@ -290,6 +297,9 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       params.append('pageKey', meta.pageKey);
       if (staffFilter && staffFilter !== 'ALL') params.append('staffId', staffFilter);
       if (debouncedSearch.trim()) params.append('search', debouncedSearch.trim());
+      if (mode === 'BAD_DEBT' && selectedYear && selectedYear !== 'ALL') params.append('year', selectedYear);
+      if (mode === 'BAD_DEBT' && disbursedStartDate) params.append('disbursedStartDate', disbursedStartDate);
+      if (mode === 'BAD_DEBT' && disbursedEndDate) params.append('disbursedEndDate', disbursedEndDate);
       params.append('sortCol', sortCol);
       params.append('sortDir', sortDir);
 
@@ -380,6 +390,72 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
           </button>
         ))}
       </div>
+
+      {/* Bad Debts Loan Given Year-wise & Date-to-Date Filter (Defaults to ALL initially) */}
+      {mode === 'BAD_DEBT' && (
+        <div className="glass-card p-3 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px] font-black text-purple-950 uppercase tracking-wider">Loan Given Year:</span>
+            <button
+              type="button"
+              onClick={() => setSelectedYear('ALL')}
+              className={`px-3 py-1 rounded-xl text-xs font-bold transition cursor-pointer ${
+                selectedYear === 'ALL'
+                  ? 'bg-purple-700 text-white shadow-xs'
+                  : 'bg-white border border-purple-200 text-purple-900 hover:bg-purple-50'
+              }`}
+            >
+              All Years
+            </button>
+            {((summary.availableYears as string[]) || []).map((yr: string) => (
+              <button
+                key={yr}
+                type="button"
+                onClick={() => setSelectedYear(yr)}
+                className={`px-3 py-1 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  selectedYear === yr
+                    ? 'bg-purple-700 text-white shadow-xs'
+                    : 'bg-white border border-purple-200 text-purple-900 hover:bg-purple-50'
+                }`}
+              >
+                {yr}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[11px] font-bold text-stone-600 uppercase">Loan Given Range:</span>
+            <input
+              type="date"
+              value={disbursedStartDate}
+              onChange={(e) => setDisbursedStartDate(e.target.value)}
+              className="px-2.5 py-1 bg-white border border-[#cde0d3] rounded-xl text-xs font-semibold text-stone-800"
+              title="Loan Given From Date"
+            />
+            <span className="text-stone-400 font-bold">to</span>
+            <input
+              type="date"
+              value={disbursedEndDate}
+              onChange={(e) => setDisbursedEndDate(e.target.value)}
+              className="px-2.5 py-1 bg-white border border-[#cde0d3] rounded-xl text-xs font-semibold text-stone-800"
+              title="Loan Given To Date"
+            />
+            {(selectedYear !== 'ALL' || disbursedStartDate || disbursedEndDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedYear('ALL');
+                  setDisbursedStartDate('');
+                  setDisbursedEndDate('');
+                }}
+                className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] border border-rose-200 cursor-pointer"
+              >
+                Clear Filter
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* KPI Summary Cards + Right Filter Controls Container */}
       <div className="flex flex-col xl:flex-row xl:items-stretch justify-between gap-3">
@@ -592,6 +668,11 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                       {f.loanNumber && (
                         <div className="text-[10px] font-mono font-bold text-slate-500 mt-0.5" title={f.loanNumber}>
                           {formatShortLoanNumber(f.loanNumber)}
+                        </div>
+                      )}
+                      {f.disbursedDate && mode === 'BAD_DEBT' && (
+                        <div className="text-[10px] font-semibold text-purple-800 mt-0.5">
+                          Given: {new Date(f.disbursedDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })}
                         </div>
                       )}
                     </td>
@@ -845,18 +926,18 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                     {mode === 'LIVE_OD' && (
                       <>
                         <option value="LIVE_OD">PENDING</option>
-                        <option value="BAD_DEBT">Bad Debts</option>
+                        <option value="BAD_DEBT">BAD DEBTS</option>
                       </>
                     )}
                     {mode === 'CLOSED_OD' && (
                       <>
                         <option value="CLOSED_OD">OVERDUE</option>
-                        <option value="BAD_DEBT">Bad Debts</option>
+                        <option value="BAD_DEBT">BAD DEBTS</option>
                       </>
                     )}
                     {mode === 'BAD_DEBT' && (
                       <>
-                        <option value="BAD_DEBT">Bad Debts</option>
+                        <option value="BAD_DEBT">BAD DEBTS</option>
                         <option value="OVERDUE">Restore to Overdue / Pending</option>
                       </>
                     )}

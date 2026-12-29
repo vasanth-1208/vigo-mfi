@@ -20,6 +20,7 @@ import { sortRowsByKey, SortDirection, SortState, useTableSort } from '../utils/
 import { formatShortLoanNumber, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { getInstallmentUnits } from '../utils/scheduleLabel';
+import { formatCollectedDateTime } from '../utils/dateUtils';
 
 const formatInr = (val: number | undefined | null) => {
   const num = Math.round(val || 0);
@@ -264,7 +265,7 @@ export const CollectionsDetailTable: React.FC<CollectionsDetailTableProps> = ({
                   <td className="px-4 py-3 font-mono font-bold text-stone-800 whitespace-nowrap">{p.receiptNumber}</td>
                   {showDate && (
                     <td className="px-4 py-3 font-mono text-[11px] text-stone-600 whitespace-nowrap">
-                      {formatDisplayDate(p.paymentDate)}
+                      {formatCollectedDateTime(p.paymentDate, p.createdAt, { isSynthetic: Boolean(p.isSyntheticLedger) })}
                     </td>
                   )}
                   {showBranch && (

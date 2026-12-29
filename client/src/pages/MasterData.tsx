@@ -33,7 +33,7 @@ import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { useScopedState } from '../hooks/useScopedState';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
-import { getLocalDateString } from '../utils/dateUtils';
+import { formatClockTimeIst, formatCollectedDateTime, getIstDateString, getLocalDateString } from '../utils/dateUtils';
 import { getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
@@ -49,7 +49,7 @@ import {
   validateShortOrCanonicalGroupCode,
   validateShortOrCanonicalLoanNumber
 } from '../utils/loanNumber';
-import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
+import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
@@ -303,7 +303,8 @@ interface InlineSelectCellProps {
   value: string;
   options: { label: string; value: string }[];
   onSave: (val: string) => Promise<any> | void;
-  badgeClassName?: (val: string) => string;
+  badgeClassName?: (val: string, displayLabel?: string) => string;
+  displayLabel?: string;
   disabled?: boolean;
 }
 
@@ -312,6 +313,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   options,
   onSave,
   badgeClassName,
+  displayLabel,
   disabled = false
 }) => {
   const { canEdit: canModify } = usePagePermission('master-data');
@@ -319,6 +321,8 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const selectRef = React.useRef<HTMLSelectElement>(null);
+  const selectedOption = options.find((opt) => opt.value === value);
+  const resolvedLabel = displayLabel || selectedOption?.label || value;
 
   React.useEffect(() => {
     if (isEditing && selectRef.current) {
@@ -344,8 +348,8 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   };
 
   if (isDisabled) {
-    const badgeStyle = badgeClassName ? badgeClassName(value) : '';
-    return <span className={badgeStyle}>{value}</span>;
+    const badgeStyle = badgeClassName ? badgeClassName(value, resolvedLabel) : '';
+    return <span className={badgeStyle}>{resolvedLabel}</span>;
   }
 
   if (isEditing) {
@@ -371,7 +375,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
   }
 
   const badgeStyle = badgeClassName
-    ? badgeClassName(value)
+    ? badgeClassName(value, resolvedLabel)
     : 'px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200';
 
   return (
@@ -383,7 +387,7 @@ const InlineSelectCell: React.FC<InlineSelectCellProps> = ({
       title="Click to change"
       className="group/inline inline-flex items-center gap-1 cursor-pointer hover:opacity-85 transition"
     >
-      <span className={badgeStyle}>{value}</span>
+      <span className={badgeStyle}>{resolvedLabel}</span>
       <Edit3 className="w-2.5 h-2.5 text-stone-300 group-hover/inline:text-amber-700 opacity-0 group-hover/inline:opacity-100 transition shrink-0" />
     </div>
   );
@@ -681,12 +685,13 @@ export const MasterData: React.FC = () => {
   const debouncedCustSearch = useDebounce(custSearch, 300);
   const [custArea, setCustArea] = useState('');
   const [custPage, setCustPage] = useState(1);
+  const [custLimit, setCustLimit] = useState(50);
   const [editingCustomer, setEditingCustomer] = useState<any | null>(null);
   const [custForm, setCustForm] = useState<any>({});
 
   const { data: custData, isLoading: isCustLoading } = useQuery({
-    queryKey: ['masterCustomers', selectedBranchId, debouncedCustSearch, custArea, custPage],
-    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, search: debouncedCustSearch, area: custArea, page: custPage, limit: 50 }),
+    queryKey: ['masterCustomers', selectedBranchId, debouncedCustSearch, custArea, custPage, custLimit],
+    queryFn: () => api.getMasterCustomers({ branchId: selectedBranchId, search: debouncedCustSearch, area: custArea, page: custPage, limit: custLimit }),
     enabled: activeTab === 'CUSTOMERS'
   });
   const customers = custData?.customers || [];
@@ -760,12 +765,13 @@ export const MasterData: React.FC = () => {
   const [loanStatus, setLoanStatus] = useState('ALL');
   const [loanRouteDay, setLoanRouteDay] = useState('ALL');
   const [loanPage, setLoanPage] = useState(1);
+  const [loanLimit, setLoanLimit] = useState(50);
   const [editingLoan, setEditingLoan] = useState<any | null>(null);
   const [loanForm, setLoanForm] = useState<any>({});
 
   const { data: loansData, isLoading: isLoansLoading } = useQuery({
-    queryKey: ['masterLoans', selectedBranchId, debouncedLoanSearch, loanStatus, loanRouteDay, loanPage],
-    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, search: debouncedLoanSearch, status: loanStatus, routeDay: loanRouteDay, page: loanPage, limit: 50 }),
+    queryKey: ['masterLoans', selectedBranchId, debouncedLoanSearch, loanStatus, loanRouteDay, loanPage, loanLimit],
+    queryFn: () => api.getMasterLoans({ branchId: selectedBranchId, search: debouncedLoanSearch, status: loanStatus, routeDay: loanRouteDay, page: loanPage, limit: loanLimit }),
     enabled: activeTab === 'LOANS'
   });
   const loans = loansData?.loans || [];
@@ -835,7 +841,17 @@ export const MasterData: React.FC = () => {
     enabled: !!selectedLoanId
   });
   const scheduleLoan = instData?.loan;
-  const installments = instData?.installments || [];
+  const installments = React.useMemo(() => instData?.installments || [], [instData?.installments]);
+  const isScheduleLastCrossed = React.useMemo(() => {
+    const lastDueKey = installments.reduce((maxKey: string, item: any) => {
+      const k = item?.dueDate ? getIstDateString(item.dueDate) : '';
+      return k > maxKey ? k : maxKey;
+    }, '');
+    return (
+      String(scheduleLoan?.status || '').toUpperCase() === 'CLOSED_OD' ||
+      (Boolean(lastDueKey) && lastDueKey < getIstDateString())
+    );
+  }, [installments, scheduleLoan?.status]);
   const [collapsedRows, setCollapsedRows] = useState<Record<string, boolean>>({});
 
   const updateInstMutation = useMutation({
@@ -945,6 +961,8 @@ export const MasterData: React.FC = () => {
   const [grpDay, setGrpDay] = useState('ALL');
   const [grpStaffFilter, setGrpStaffFilter] = useState('ALL');
   const [grpStatusFilter, setGrpStatusFilter] = useState('ALL');
+  const [grpPage, setGrpPage] = useState(1);
+  const [grpLimit, setGrpLimit] = useState<number | 'ALL'>(50);
   const [grpSortBy, setGrpSortBy] = useState<
     | 'activeLoans_desc'
     | 'activeLoans_asc'
@@ -1031,6 +1049,15 @@ export const MasterData: React.FC = () => {
     });
     return list;
   }, [groups, grpSortBy, grpStatusFilter, grpStaffFilter, staffUsersData]);
+
+  const grpTotalCount = sortedGroups.length;
+  const grpTotalPages = grpLimit === 'ALL' ? 1 : Math.max(1, Math.ceil(grpTotalCount / grpLimit));
+  const safeGrpPage = Math.min(grpPage, grpTotalPages);
+  const pagedGroups = React.useMemo(() => {
+    if (grpLimit === 'ALL') return sortedGroups;
+    const startIdx = (safeGrpPage - 1) * grpLimit;
+    return sortedGroups.slice(startIdx, startIdx + grpLimit);
+  }, [sortedGroups, safeGrpPage, grpLimit]);
 
   const updateGroupMutation = useMutation({
     mutationFn: ({ id, data }: { id: string; data: any }) => api.updateMasterGroup(id, data),
@@ -1539,7 +1566,7 @@ export const MasterData: React.FC = () => {
                 <input
                   type="text"
                   value={grpSearch}
-                  onChange={(e) => setGrpSearch(e.target.value)}
+                  onChange={(e) => { setGrpSearch(e.target.value); setGrpPage(1); }}
                   placeholder="Search group code #, name, area, or collector..."
                   className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
@@ -1548,9 +1575,9 @@ export const MasterData: React.FC = () => {
               <ShowFilterBar
                 staffList={staffUsersData?.users || []}
                 staffValue={grpStaffFilter}
-                onStaffChange={setGrpStaffFilter}
+                onStaffChange={(val) => { setGrpStaffFilter(val); setGrpPage(1); }}
                 statusValue={grpStatusFilter}
-                onStatusChange={setGrpStatusFilter}
+                onStatusChange={(val) => { setGrpStatusFilter(val); setGrpPage(1); }}
                 statusOptions={[
                   { value: 'ALL', label: 'All Statuses' },
                   { value: 'LIVE', label: 'LIVE' },
@@ -1560,7 +1587,7 @@ export const MasterData: React.FC = () => {
 
               <select
                 value={grpDay}
-                onChange={(e) => setGrpDay(e.target.value)}
+                onChange={(e) => { setGrpDay(e.target.value); setGrpPage(1); }}
                 className="px-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800 focus:outline-none focus:border-emerald-600"
               >
                 <option value="ALL">All Collection Days</option>
@@ -1572,10 +1599,26 @@ export const MasterData: React.FC = () => {
                 <option value="SATURDAY">SATURDAY Route</option>
                 <option value="MONTHLY">MONTHLY Route</option>
               </select>
+
+              <select
+                value={String(grpLimit)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setGrpLimit(v === 'ALL' ? 'ALL' : Number(v));
+                  setGrpPage(1);
+                }}
+                className="px-2.5 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value="25">25 / page</option>
+                <option value="50">50 / page</option>
+                <option value="100">100 / page</option>
+                <option value="200">200 / page</option>
+                <option value="ALL">All ({grpTotalCount})</option>
+              </select>
             </div>
 
-            <div className="text-xs text-stone-500 font-bold self-end md:self-center">
-              Showing {sortedGroups.length} Groups
+            <div className="text-xs text-stone-500 font-bold self-end md:self-center whitespace-nowrap">
+              Page {safeGrpPage} of {grpTotalPages} • {grpTotalCount} Groups
             </div>
           </div>
 
@@ -1679,8 +1722,8 @@ export const MasterData: React.FC = () => {
                 <tbody className="divide-y divide-[#dcebe0]">
                   {isGrpLoading ? (
                     <GlassTableSkeleton rows={6} columns={9} hasActionColumn={canEdit || canDelete} />
-                  ) : sortedGroups.length > 0 ? (
-                    sortedGroups.map((g: any) => (
+                  ) : pagedGroups.length > 0 ? (
+                    pagedGroups.map((g: any) => (
                       <tr key={g._id} className="hover:bg-[#f2f8f4] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900 whitespace-nowrap">
                           <InlineTextCell
@@ -1869,6 +1912,32 @@ export const MasterData: React.FC = () => {
                   )}
                 </tbody>
               </table>
+            </div>
+
+            {/* Groups Pagination Controls */}
+            <div className="px-4 py-3 bg-[#f4faf6] border-t border-[#cde0d3] flex items-center justify-between text-xs">
+              <span className="text-stone-600 font-medium">
+                Showing {pagedGroups.length} of {grpTotalCount} groups
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setGrpPage((p) => Math.max(1, p - 1))}
+                  disabled={safeGrpPage <= 1 || grpLimit === 'ALL'}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Prev
+                </button>
+                <span className="px-2 font-bold text-stone-900">
+                  {safeGrpPage} / {grpTotalPages}
+                </span>
+                <button
+                  onClick={() => setGrpPage((p) => Math.min(grpTotalPages, p + 1))}
+                  disabled={safeGrpPage >= grpTotalPages || grpLimit === 'ALL'}
+                  className="px-3 py-1 bg-white border border-[#cde0d3] rounded-lg font-bold text-stone-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2099,12 +2168,13 @@ export const MasterData: React.FC = () => {
                           allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
                           paidAmount: (i: any) => Number(i.paidAmount || 0),
                           balanceAmount: (i: any) => Number(i.balanceAmount || 0),
-                          status: (i: any) => i.status || '',
+                          status: (i: any) => formatInstallmentStatusLabel(i.status, i.dueDate, isScheduleLastCrossed),
                           remarks: (i: any) => i.remarks || ''
                         }).map((ins: any) => {
                           const hasMulti = Boolean(ins.payments && ins.payments.length > 1);
                           // Default open: collapsedRows[ins._id] is undefined -> !collapsedRows[ins._id] is true
                           const isExpanded = !collapsedRows[ins._id];
+                          const displayStatus = formatInstallmentStatusLabel(ins.status, ins.dueDate, isScheduleLastCrossed);
 
                           return (
                             <React.Fragment key={ins._id}>
@@ -2151,19 +2221,26 @@ export const MasterData: React.FC = () => {
                                         </button>
                                       </div>
                                       <span className="text-[10px] text-stone-500 font-medium">
-                                        Latest: {formatMasterDisplayDate(ins.paidDate)}
+                                        Latest: {formatCollectedDateTime(ins.paidDate, ins.paidCreatedAt)}
                                       </span>
                                     </div>
                                   ) : (
-                                    <InlineDateCell
-                                      value={ins.paidDate}
-                                      onSave={async (val) => {
-                                        await updateInstMutation.mutateAsync({
-                                          id: ins._id,
-                                          data: { paidDate: val }
-                                        });
-                                      }}
-                                    />
+                                    <div className="flex items-center gap-1.5">
+                                      <InlineDateCell
+                                        value={ins.paidDate}
+                                        onSave={async (val) => {
+                                          await updateInstMutation.mutateAsync({
+                                            id: ins._id,
+                                            data: { paidDate: val }
+                                          });
+                                        }}
+                                      />
+                                      {formatClockTimeIst(ins.paidCreatedAt, ins.paidDate) && (
+                                        <span className="text-[9px] font-mono font-bold text-stone-500">
+                                          {formatClockTimeIst(ins.paidCreatedAt, ins.paidDate)}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </td>
                                 <td className="px-4 py-2.5 font-mono font-black text-stone-900">
@@ -2268,19 +2345,29 @@ export const MasterData: React.FC = () => {
                                 <td className="px-4 py-2.5">
                                   <InlineSelectCell
                                     value={ins.status || 'PENDING'}
+                                    displayLabel={displayStatus}
                                     options={[
                                       { label: 'PAID', value: 'PAID' },
                                       { label: 'PENDING', value: 'PENDING' },
                                       { label: 'OVERDUE', value: 'OVERDUE' },
                                       { label: 'PARTIAL', value: 'PARTIAL' }
                                     ]}
-                                    badgeClassName={(v) =>
-                                      v === 'PAID'
+                                    badgeClassName={(v, label) => {
+                                      const st = label || v;
+                                      return st === 'PAID'
                                         ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                        : v === 'OVERDUE'
+                                        : st === 'OVERDUE'
                                         ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300'
-                                        : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300'
-                                    }
+                                        : st === 'UPCOMING'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-200 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-500'
+                                        : st === 'BAD_DEBT' || st === 'BAD DEBTS'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300'
+                                        : st === 'DISCOUNT'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-300'
+                                        : st === 'WAIVED'
+                                        ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200'
+                                        : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300';
+                                    }}
                                     onSave={async (val) => {
                                       await updateInstMutation.mutateAsync({
                                         id: ins._id,
@@ -2356,6 +2443,11 @@ export const MasterData: React.FC = () => {
                                           });
                                         }}
                                       />
+                                      {formatClockTimeIst(p.createdAt, p.paymentDate) && (
+                                        <span className="text-[9px] font-mono font-bold text-stone-500">
+                                          {formatClockTimeIst(p.createdAt, p.paymentDate)}
+                                        </span>
+                                      )}
                                       <span className="text-[9px] font-black uppercase tracking-wider bg-stone-100 text-stone-700 px-1 py-0.5 rounded border border-stone-200">
                                         {p.paymentMethod || 'CASH'}
                                       </span>
@@ -2470,6 +2562,16 @@ export const MasterData: React.FC = () => {
                   className="w-full pl-9 pr-3 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-medium text-stone-800 focus:outline-none focus:border-emerald-600 shadow-xs"
                 />
               </div>
+              <select
+                value={custLimit}
+                onChange={(e) => { setCustLimit(Number(e.target.value)); setCustPage(1); }}
+                className="px-2.5 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={200}>200 / page</option>
+              </select>
             </div>
 
             <div className="text-xs text-stone-500 font-bold self-end sm:self-center">
@@ -2597,7 +2699,7 @@ export const MasterData: React.FC = () => {
                                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                                       : 'bg-stone-100 text-stone-600 border border-stone-200'
                                   }`}
-                                  title={`${ln.loanNumber} (Cycle ${ln.cycle || idx + 1}) - ₹${(ln.principal || 0).toLocaleString('en-IN')} (${ln.status}) - Click to open schedule`}
+                                  title={`${ln.loanNumber} (Cycle ${ln.cycle || idx + 1}) - ₹${(ln.principal || 0).toLocaleString('en-IN')} (${formatLoanStatusLabel(ln.status)}) - Click to open schedule`}
                                 >
                                   C{ln.cycle || idx + 1}: ₹{((ln.principal || 0) / 1000)}k
                                 </button>
@@ -2740,9 +2842,20 @@ export const MasterData: React.FC = () => {
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="LIVE_OD">PENDING</option>
                 <option value="CLOSED_OD">OVERDUE</option>
-                <option value="BAD_DEBT">BAD_DEBT</option>
+                <option value="BAD_DEBT">BAD DEBTS</option>
                 <option value="CLOSED">CLOSED</option>
                 <option value="SETTLED">SETTLED</option>
+              </select>
+
+              <select
+                value={loanLimit}
+                onChange={(e) => { setLoanLimit(Number(e.target.value)); setLoanPage(1); }}
+                className="px-2.5 py-2 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-800"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={200}>200 / page</option>
               </select>
             </div>
 
@@ -2780,7 +2893,7 @@ export const MasterData: React.FC = () => {
                       totalPayable: (l: any) => Number(l.totalPayable || 0),
                       totalPaid: (l: any) => Number(l.totalPaid || 0),
                       outstandingTotal: (l: any) => Number(l.outstandingTotal || 0),
-                      status: (l: any) => l.status || ''
+                      status: (l: any) => formatLoanStatusLabel(l.status || '')
                     }).map((l: any) => (
                       <tr key={l._id} className="hover:bg-[#f2f8f4] transition">
                         <td className="px-4 py-3 font-mono font-bold text-stone-900">
@@ -3078,15 +3191,22 @@ export const MasterData: React.FC = () => {
                           />
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <InlineDateCell
-                            value={p.paymentDate}
-                            onSave={async (val) => {
-                              await updateMasterPaymentMutation.mutateAsync({
-                                id: p._id,
-                                data: { paymentDate: val }
-                              });
-                            }}
-                          />
+                          <div className="flex items-center gap-1.5">
+                            <InlineDateCell
+                              value={p.paymentDate}
+                              onSave={async (val) => {
+                                await updateMasterPaymentMutation.mutateAsync({
+                                  id: p._id,
+                                  data: { paymentDate: val }
+                                });
+                              }}
+                            />
+                            {formatClockTimeIst(p.createdAt, p.paymentDate) && (
+                              <span className="text-[10px] font-mono font-bold text-stone-500">
+                                {formatClockTimeIst(p.createdAt, p.paymentDate)}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 min-w-[150px]">
                           <div className="font-bold text-stone-900 whitespace-normal break-words leading-tight">{p.customerId?.name || p.customerName || 'Unknown Customer'}</div>
@@ -4240,7 +4360,14 @@ export const MasterData: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-stone-800 mb-1">Status *</label>
+                  <label className="block font-bold text-stone-800 mb-1">
+                    Status *
+                    {(instForm.status === 'PENDING' || instForm.status === 'OVERDUE') && (
+                      <span className="ml-2 text-[10px] font-bold text-sky-800 bg-sky-100 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-500 px-1.5 py-0.5 rounded">
+                        UI Label: {formatInstallmentStatusLabel(instForm.status, instForm.dueDate || editingInstallment?.dueDate, isScheduleLastCrossed)}
+                      </span>
+                    )}
+                  </label>
                   <select
                     value={instForm.status || 'PENDING'}
                     onChange={(e) => {

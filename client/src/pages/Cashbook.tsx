@@ -36,6 +36,7 @@ import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
 import { getIstDateString } from '../utils/dateUtils';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatLoanNumbersInText, formatLoanVoucherDisplay, formatShortLoanNumber, matchesCustomerIdSearch, matchesGroupCodeSearch, matchesLoanNumberSearch } from '../utils/loanNumber';
 import { buildGoogleMapsUrl } from '../utils/location';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
@@ -164,6 +165,7 @@ export const Cashbook: React.FC = () => {
   const [takeToCoverSearch, setTakeToCoverSearch] = useState('');
   const [partnerFormData, setPartnerFormData] = useState({
     type: 'CREDIT' as 'CREDIT' | 'DEBIT',
+    partnerId: '',
     partnerName: '',
     reasonPreset: 'PARTNER CAPITAL CONTRIBUTION',
     customCategory: '',
@@ -171,6 +173,14 @@ export const Cashbook: React.FC = () => {
     vNo: '',
     description: ''
   });
+
+  const { data: partnerOptionsData } = useQuery({
+    queryKey: ['partnerOptions'],
+    queryFn: () => api.getPartnerOptions(),
+    staleTime: 5 * 60 * 1000
+  });
+  const partnerMasterOptions: Array<{ _id: string; code: string; name: string; status: string }> =
+    partnerOptionsData?.partners || [];
 
   const { data: staffUsersData } = useQuery({
     queryKey: ['staffUsersList', selectedBranchId],
@@ -490,10 +500,11 @@ export const Cashbook: React.FC = () => {
   const entryMutation = useMutation({
     mutationFn: (newTx: any) => api.createCashbookEntry(newTx),
     onSuccess: () => {
-      invalidateLedgerAndDashboardQueries(queryClient);
+      invalidateLedgerAndDashboardQueries(queryClient, [['partners'], ['partnerOptions']]);
       setIsEntryModalOpen(false);
       setPartnerFormData({
         type: 'CREDIT',
+        partnerId: '',
         partnerName: '',
         reasonPreset: 'PARTNER CAPITAL CONTRIBUTION',
         customCategory: '',
@@ -537,6 +548,15 @@ export const Cashbook: React.FC = () => {
     const autoVoucherNo = `${prefix}-${selectedDate.replace(/-/g, '').slice(2)}-${String(partnerTransactions.length + 1).padStart(2, '0')}`;
     const voucherNo = partnerFormData.vNo.trim() || autoVoucherNo;
 
+    const derivedPurpose =
+      partnerFormData.type === 'CREDIT'
+        ? 'CAPITAL_CONTRIBUTION'
+        : /profit|dividend/i.test(cat)
+          ? 'PROFIT_PAYOUT'
+          : /reliev|exit|settlement/i.test(cat)
+            ? 'PARTNER_RELIEVING_SETTLEMENT'
+            : 'CAPITAL_WITHDRAWAL';
+
     entryMutation.mutate({
       type: partnerFormData.type,
       accountType: 'CASH',
@@ -545,7 +565,10 @@ export const Cashbook: React.FC = () => {
       vNo: voucherNo,
       description: fullDesc,
       transactionDate: selectedDate,
-      branchId: selectedBranchId
+      branchId: selectedBranchId,
+      partnerId: partnerFormData.partnerId || undefined,
+      partnerName: partnerFormData.partnerName.trim(),
+      partnerPurpose: derivedPurpose
     });
   };
 
@@ -1506,7 +1529,7 @@ export const Cashbook: React.FC = () => {
                 principal: (d: any) => Number(d.principal || 0),
                 docCharges: (d: any) => Number(d.docCharges || 0),
                 totalPayable: (d: any) => Number(d.totalPayable || 0),
-                status: (d: any) => d.status || ''
+                status: (d: any) => formatLoanStatusLabel(d.status || '')
               });
 
               return (
@@ -1549,8 +1572,18 @@ export const Cashbook: React.FC = () => {
                               <td className="px-4 py-3 font-bold text-amber-800 dark:text-amber-400">₹{d.docCharges?.toLocaleString('en-IN')}</td>
                               <td className="px-4 py-3 font-bold text-stone-700 dark:text-stone-300">₹{d.totalPayable?.toLocaleString('en-IN')}</td>
                               <td className="px-4 py-3 text-right">
-                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                  {d.status}
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                  d.status === 'CLOSED_OD' || d.status === 'OVERDUE'
+                                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                    : d.status === 'LIVE_OD'
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                      : d.status === 'BAD_DEBT'
+                                        ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                        : d.status === 'CLOSED' || d.status === 'SETTLED'
+                                          ? 'bg-stone-100 text-stone-700 border-stone-300'
+                                          : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                }`}>
+                                  {formatLoanStatusLabel(d.status)}
                                 </span>
                               </td>
                             </tr>
@@ -3017,14 +3050,45 @@ export const Cashbook: React.FC = () => {
                 <label className="block text-[11px] font-bold text-stone-700 dark:text-stone-300 uppercase tracking-wider mb-1">
                   Partner / Owner Name *
                 </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Enter partner name"
-                  value={partnerFormData.partnerName}
-                  onChange={(e) => setPartnerFormData({ ...partnerFormData, partnerName: e.target.value })}
-                  className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
-                />
+                {partnerMasterOptions.length > 0 && (
+                  <select
+                    value={partnerFormData.partnerId || (partnerFormData.partnerName ? '__CUSTOM__' : '')}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setPartnerFormData({ ...partnerFormData, partnerId: '', partnerName: '' });
+                      } else if (val === '__CUSTOM__') {
+                        setPartnerFormData({ ...partnerFormData, partnerId: '', partnerName: '' });
+                      } else {
+                        const picked = partnerMasterOptions.find((p) => String(p._id) === val);
+                        setPartnerFormData({
+                          ...partnerFormData,
+                          partnerId: val,
+                          partnerName: picked?.name || ''
+                        });
+                      }
+                    }}
+                    className="w-full px-3 py-2 mb-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs cursor-pointer"
+                  >
+                    <option value="">-- Select Partner from Master List --</option>
+                    {partnerMasterOptions.map((p) => (
+                      <option key={p._id} value={p._id}>
+                        {p.name} ({p.code}{p.status === 'RELIEVED' ? ' • Relieved' : ''})
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">+ Enter New / Custom Partner Name...</option>
+                  </select>
+                )}
+                {(partnerMasterOptions.length === 0 || !partnerFormData.partnerId) && (
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter partner name"
+                    value={partnerFormData.partnerName}
+                    onChange={(e) => setPartnerFormData({ ...partnerFormData, partnerId: '', partnerName: e.target.value })}
+                    className="w-full px-3 py-2 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-bold text-stone-900 dark:text-stone-100 focus:outline-none focus:border-emerald-600 shadow-2xs"
+                  />
+                )}
               </div>
 
               {/* Purpose / Preset Category */}

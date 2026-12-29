@@ -27,6 +27,7 @@ import { useScopedState } from '../hooks/useScopedState';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { getFirstOfMonthLocalDateString, getLocalDateString } from '../utils/dateUtils';
+import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import {
   ReportOperationalStrip,
   CollectionsDetailTable,
@@ -1449,9 +1450,9 @@ export const Reports: React.FC = () => {
                   className="px-3 py-1.5 bg-white border border-[#cde0d3] rounded-xl text-xs font-bold text-stone-900 focus:outline-none focus:border-emerald-600 cursor-pointer shadow-2xs"
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="LIVE_OD">Live OD</option>
-                  <option value="CLOSED_OD">Closed OD</option>
-                  <option value="BAD_DEBT">Bad Debts</option>
+                  <option value="LIVE_OD">PENDING (Not Crossed)</option>
+                  <option value="CLOSED_OD">OVERDUE (Crossed)</option>
+                  <option value="BAD_DEBT">BAD DEBTS</option>
                 </select>
               </div>
             </div>
@@ -1484,7 +1485,7 @@ export const Reports: React.FC = () => {
                   </p>
                   <span className="text-[10px] text-stone-500 font-medium">
                     {(pendingData?.summary?.totalLiveOdCount || pendingData?.summary?.totalClosedOdCount || pendingData?.summary?.totalBadDebtsCount)
-                      ? `Live OD: ${pendingData?.summary?.totalLiveOdCount || 0} • Closed OD: ${pendingData?.summary?.totalClosedOdCount || 0} • Bad Debts: ${pendingData?.summary?.totalBadDebtsCount || 0}`
+                      ? `Pending: ${pendingData?.summary?.totalLiveOdCount || 0} • Overdue: ${pendingData?.summary?.totalClosedOdCount || 0} • Bad Debts: ${pendingData?.summary?.totalBadDebtsCount || 0}`
                       : 'Pending field follow-up'}
                   </span>
                 </div>
@@ -1543,7 +1544,7 @@ export const Reports: React.FC = () => {
                       customerName: (p: any) => p.customerName || '',
                       nomineePhone: (p: any) => p.nomineePhone || '',
                       groupName: (p: any) => p.groupName || '',
-                      status: (p: any) => p.status || '',
+                      status: (p: any) => formatLoanStatusLabel(p.status || 'OVERDUE'),
                       overdueWeeks: (p: any) => Number(p.overdueWeeks || 0),
                       actualPending: (p: any) => Number(p.actualPending || 0),
                       collector: (p: any) => p.collector || 'Staff',
@@ -1585,7 +1586,7 @@ export const Reports: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-black border ${badgeCls}`}>
-                            {p.status === 'LIVE_OD' ? 'LIVE OD' : p.status === 'CLOSED_OD' ? 'CLOSED OD' : p.status === 'BAD_DEBT' ? 'BAD DEBTS' : (p.status || 'OVERDUE')}
+                            {formatLoanStatusLabel(p.status || 'OVERDUE')}
                           </span>
                         </td>
                         <td className="px-4 py-3">

@@ -100,7 +100,7 @@ const getCollectionsTenantKey = (req: Request): string => {
 const ROUTE_LOAN_SELECT =
   '_id groupId customerId loanNumber principal disbursedDate savingsAmount outstandingTotal status collectionDay repaymentFrequency monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday tenureWeeks nomineePhone nomineeName assignedStaffId assignedStaffName';
 const ROUTE_CUSTOMER_SELECT = 'name phone customerId nomineePhone nomineeName location';
-const ROUTE_PAYMENT_SELECT = '_id loanId groupId amount paymentDate receiptNumber paymentMethod';
+const ROUTE_PAYMENT_SELECT = '_id loanId groupId amount paymentDate createdAt receiptNumber paymentMethod';
 const ROUTE_INST_EXPR = {
   _id: '$_id',
   installmentNumber: '$installmentNumber',
@@ -425,7 +425,7 @@ async function fetchRouteEntities(opts: {
           'allocations.installmentId': { $in: scheduledPaidInstIds },
           isReversed: false
         })
-          .select('loanId amount receiptNumber paymentDate paymentMethod allocations.installmentId allocations.amount')
+          .select('loanId amount receiptNumber paymentDate paymentMethod createdAt allocations.installmentId allocations.amount')
           .sort({ paymentDate: -1, createdAt: -1 })
           .lean()
       : [];
@@ -926,6 +926,7 @@ function buildRouteMemberRows(
       installmentId: instToDisplay?._id || null,
       dueDate: instToDisplay?.dueDate || null,
       paidDate: instToDisplay?.paidDate || null,
+      paidCreatedAt: lastPayment?.createdAt || resolvedLastPayment?.createdAt || null,
       installmentStatus: instStatus,
       overdueType: (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) ? (isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD') : null,
       loanStatus: l.status,
@@ -963,6 +964,7 @@ function buildRouteMemberRows(
       lastReceiptNumber: resolvedLastPayment?.receiptNumber || '',
       lastPaymentAmount: resolvedLastPayment?.amount || 0,
       lastPaymentDate: resolvedLastPayment?.paymentDate || null,
+      lastPaymentCreatedAt: resolvedLastPayment?.createdAt || null,
       lastPaymentMethod: resolvedLastPayment?.paymentMethod || '',
       reversalPending: Boolean(resolvedLastPayment && pendingReversalPaymentIds?.has(String(resolvedLastPayment._id))),
       upcomingInstallments: unpaidInsts.map(i => ({

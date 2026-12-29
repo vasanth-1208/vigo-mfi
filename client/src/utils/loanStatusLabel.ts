@@ -14,16 +14,25 @@ export function formatLoanStatusLabel(status?: string | null): string {
 }
 
 /**
- * Displays today/future uncollected `PENDING` installments (`dueKey >= todayKey` IST)
- * as `UPCOMING` while preserving underlying `PENDING` backend status.
+ * Displays installment statuses consistently across the UI:
+ * - Future uncollected (`dueKey >= todayKey` IST) => `UPCOMING`
+ * - Past/due uncollected when last installment date is NOT crossed => `PENDING`
+ * - Past/due uncollected when last installment date IS crossed => `OVERDUE`
  */
-export function formatInstallmentStatusLabel(status?: string | null, dueDate?: string | Date | null): string {
-  const s = String(status || '').trim();
-  if (s === 'PENDING') {
-    if (!dueDate) return 'UPCOMING';
-    const dueKey = getIstDateString(dueDate);
+export function formatInstallmentStatusLabel(
+  status?: string | null,
+  dueDate?: string | Date | null,
+  isLastInstallmentCrossed?: boolean | null
+): string {
+  const s = String(status || '').trim().toUpperCase();
+  if (s === 'BAD_DEBT') return 'BAD DEBTS';
+  if (s === 'PENDING' || s === 'OVERDUE') {
+    const dueKey = dueDate ? getIstDateString(dueDate) : '';
     const todayKey = getIstDateString();
-    if (dueKey >= todayKey) return 'UPCOMING';
+    if (!dueDate || (dueKey && dueKey >= todayKey)) {
+      return 'UPCOMING';
+    }
+    return isLastInstallmentCrossed ? 'OVERDUE' : 'PENDING';
   }
   return s;
 }

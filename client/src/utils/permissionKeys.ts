@@ -18,5 +18,6 @@ export const ALL_PAGE_KEYS = [
   'master-data',
   'logs',
   'branches',
+  'partners',
   'staff'
 ] as const;

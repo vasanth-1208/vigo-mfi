@@ -23,6 +23,9 @@ export interface PendingOverdueFilter {
   staffId?: string;
   startDate?: string | Date;
   endDate?: string | Date;
+  year?: string;
+  disbursedStartDate?: string;
+  disbursedEndDate?: string;
 }
 
 export interface PendingOverdueSummary {
@@ -36,6 +39,7 @@ export interface PendingOverdueSummary {
   totalClosedOdCount?: number;
   totalBadDebtsCount: number;
   totalBadDebtsAmount: number;
+  availableYears?: string[];
   summaryByDay: Record<string, { actualTotal: number; savingsTotal: number; balanceTotal: number; count: number }>;
 }
 
@@ -189,6 +193,17 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     arr.push(inst);
   }
 
+  const availableYearsSet = new Set<string>();
+  const toIstKey = (dtVal: any): string => {
+    if (!dtVal) return '';
+    const d = new Date(dtVal);
+    if (isNaN(d.getTime())) return '';
+    return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  };
+  const normYear = params.year && params.year !== 'ALL' ? String(params.year).trim() : '';
+  const normDisbStart = params.disbursedStartDate ? String(params.disbursedStartDate).slice(0, 10) : '';
+  const normDisbEnd = params.disbursedEndDate ? String(params.disbursedEndDate).slice(0, 10) : '';
+
   const followUps: any[] = [];
   const processedLoanIds = new Set<string>();
 
@@ -242,6 +257,8 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       _id: f?._id || ol._id,
       loanId: ol._id,
       loanNumber: ol.loanNumber,
+      disbursedDate: (ol as any).disbursedDate || (ol as any).loanDate || (ol as any).createdAt || null,
+      disbursedYear: toIstKey((ol as any).disbursedDate || (ol as any).loanDate || (ol as any).createdAt).slice(0, 4) || '',
       branchId: b,
       customerId: c,
       customerName: c?.name || f?.customerName || 'Borrower',
@@ -312,6 +329,20 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       if (!match) continue;
     }
 
+    if (item.disbursedYear) {
+      availableYearsSet.add(item.disbursedYear);
+    }
+
+    if (normYear && item.disbursedYear !== normYear) {
+      continue;
+    }
+    if (normDisbStart || normDisbEnd) {
+      const dKey = toIstKey(item.disbursedDate);
+      if (!dKey) continue;
+      if (normDisbStart && dKey < normDisbStart) continue;
+      if (normDisbEnd && dKey > normDisbEnd) continue;
+    }
+
     followUps.push(item);
   }
 
@@ -376,6 +407,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       totalClosedOdCount,
       totalBadDebtsCount,
       totalBadDebtsAmount,
+      availableYears: Array.from(availableYearsSet).sort((a, b) => b.localeCompare(a)),
       summaryByDay
     }
   };

@@ -714,6 +714,22 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
       : Math.max(0, (loan.totalPayable || 0) - totalPaid);
 
     const payments = mergeLedgerReceipts(loan, installments, rawPayments);
+    const instPaidCreatedAt = new Map<string, Date>();
+    for (const p of payments) {
+      if ((p as any).isSyntheticLedger || !p.createdAt) continue;
+      for (const a of p.allocations || []) {
+        if (!a?.installmentId) continue;
+        const k = String(a.installmentId);
+        const prev = instPaidCreatedAt.get(k);
+        if (!prev || new Date(p.createdAt).getTime() > prev.getTime()) {
+          instPaidCreatedAt.set(k, p.createdAt);
+        }
+      }
+    }
+    const enrichedInstallments = installments.map((inst: any) => ({
+      ...inst,
+      paidCreatedAt: instPaidCreatedAt.get(String(inst._id)) || null
+    }));
     const loanObj = loan.toObject ? loan.toObject() : loan;
 
     res.json({
@@ -725,7 +741,7 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
         totalPaid,
         outstandingTotal
       },
-      installments,
+      installments: enrichedInstallments,
       payments
     });
   } catch (error: any) {

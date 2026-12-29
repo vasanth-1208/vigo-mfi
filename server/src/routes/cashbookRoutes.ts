@@ -26,6 +26,7 @@ import { getUserPagePermission, hasMinPermission } from '../utils/permissions';
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { formatShortLoanNumber } from '../utils/loanNumberSearch';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
+import { syncCashbookEntryToPartnerLedger } from './partnerRoutes';
 
 export const isTakeToCoverEntry = (item: any): boolean => {
   const s = `${item?.particulars || ''} ${item?.category || ''} ${item?.details || ''} ${item?.description || ''} ${item?.vNo || ''}`;
@@ -4322,7 +4323,7 @@ router.get('/', requirePagePermission('cashbook', 'VIEW'), async (req: Request, 
 // Manual adjustment / journal entry (Requires EDIT permission on 'cashbook')
 router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { type, accountType = 'CASH', category, amount, vNo, description, transactionDate } = req.body;
+    const { type, accountType = 'CASH', category, amount, vNo, description, transactionDate, partnerId, partnerName, partnerPurpose, currentAccountId } = req.body;
     const reqTarget = getRequestTargetBranchId(req);
     const branchId = (reqTarget && reqTarget !== 'ALL' ? reqTarget : '') || req.user?.branchId;
 
@@ -4388,6 +4389,34 @@ router.post('/entry', requirePagePermission('cashbook', 'EDIT'), async (req: Req
       relatedEntityType: 'ADJUSTMENT',
       createdById: req.user?.id
     });
+
+    if (cleanAccountType === 'BANK' && currentAccountId) {
+      await adjustBranchCurrentAccountBalance(branchId, {
+        currentAccountId,
+        delta: cleanType === 'CREDIT' ? parsedAmt : -parsedAmt,
+        fallbackSingleCa: true
+      }).catch(() => {});
+    }
+
+    const isPartnerEntry =
+      Boolean(partnerId || partnerName) ||
+      /PARTNER/i.test(String(category || '')) ||
+      /\[Partner:\s*[^\]]+\]/i.test(String(description || ''));
+    if (isPartnerEntry) {
+      const branchMeta = await withPrimary(() => Branch.findById(branchId).select('_id name code').lean()).catch(() => null);
+      await syncCashbookEntryToPartnerLedger({
+        tx,
+        branch: branchMeta || { _id: branchId, name: '' },
+        tenantKey: String(branchId),
+        partnerId: partnerId ? String(partnerId) : undefined,
+        partnerName: partnerName ? String(partnerName) : undefined,
+        purpose: partnerPurpose,
+        currentAccountId: currentAccountId ? String(currentAccountId) : undefined,
+        user: req.user
+      }).catch((err) => {
+        console.warn('[Cashbook] Partner sync warning:', err?.message);
+      });
+    }
 
     await invalidateLedgerCache(branchId, tx.transactionDate, ['cashbook']);
 

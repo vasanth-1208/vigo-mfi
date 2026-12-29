@@ -592,6 +592,7 @@ html.dark .bg-yellow-100 {
   border-color: rgba(245, 158, 11, 0.4) !important;
 }
 
+html.dark .bg-sky-200,
 html.dark .bg-sky-100,
 html.dark .bg-sky-50,
 html.dark .bg-sky-50\/60,

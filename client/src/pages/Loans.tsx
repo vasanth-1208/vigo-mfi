@@ -4,6 +4,8 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
 import { useProgressiveRender } from '../utils/useProgressiveRender';
 import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
+import { formatCollectedDateTime } from '../utils/dateUtils';
+import { generateLoanStatementPdf } from '../utils/loanStatementPdf';
 import { getRestoredNavFilters, saveLoanNavContext, toLoanNavItems, LoanNavContext } from '../utils/loanNavQueue';
 import {
   sanitizePhoneInput,
@@ -649,9 +651,9 @@ export const Loans: React.FC = () => {
         case 'closedDate_asc':
           return new Date(a.lastPaymentDate || a.closedDate || 0).getTime() - new Date(b.lastPaymentDate || b.closedDate || 0).getTime();
         case 'status_asc':
-          return (a.status || '').localeCompare(b.status || '');
+          return formatLoanStatusLabel(a.status).localeCompare(formatLoanStatusLabel(b.status));
         case 'status_desc':
-          return (b.status || '').localeCompare(a.status || '');
+          return formatLoanStatusLabel(b.status).localeCompare(formatLoanStatusLabel(a.status));
         case 'newest':
         default:
           return new Date(b.loanDate || b.createdAt).getTime() - new Date(a.loanDate || a.createdAt).getTime();
@@ -1992,8 +1994,14 @@ export const Loans: React.FC = () => {
                       >
                         {formatShortLoanNumber(l.loanNumber)}
                       </Link>
-                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-stone-100 text-stone-700 border border-stone-200 uppercase">
-                        {l.status}
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-black border uppercase ${
+                        l.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
+                        l.status === 'CLOSED_OD' || l.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border-rose-300' :
+                        l.status === 'LIVE_OD' || l.status === 'PENDING' ? 'bg-amber-100 text-amber-900 border-amber-300' :
+                        l.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border-purple-300' :
+                        'bg-stone-100 text-stone-700 border-stone-200'
+                      }`}>
+                        {formatLoanStatusLabel(l.status)}
                       </span>
                     </td>
                     <td className="px-3 py-2.5">
@@ -2384,8 +2392,8 @@ export const Loans: React.FC = () => {
                           l.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' :
                           l.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-bold' :
                           l.status === 'CLOSED' || l.status === 'SETTLED' ? 'bg-stone-200 text-stone-800 border border-stone-300' :
-                          l.status === 'CLOSED_OD' ? 'bg-rose-100 text-rose-800 border border-rose-300' :
-                          l.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border border-amber-300' :
+                          l.status === 'CLOSED_OD' || l.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300' :
+                          l.status === 'LIVE_OD' || l.status === 'PENDING' ? 'bg-amber-100 text-amber-900 border border-amber-300' :
                           'bg-amber-100 text-amber-800 border border-amber-300'
                         }`}>
                           {formatLoanStatusLabel(l.status)}
@@ -2764,7 +2772,7 @@ export const Loans: React.FC = () => {
                                       phone: (ml: any) => ml.customerId?.phone || ml.customerPhone || '',
                                       principal: (ml: any) => Number(ml.principal || 0),
                                       outstandingTotal: (ml: any) => Number(ml.outstandingTotal || 0),
-                                      status: (ml: any) => ml.status || ''
+                                      status: (ml: any) => formatLoanStatusLabel(ml.status || '')
                                     }).map((ml: any) => (
                                       <tr key={ml._id} className="hover:bg-[#edf5ef] transition">
                                         {canMutate && (
@@ -2819,7 +2827,7 @@ export const Loans: React.FC = () => {
                                           <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold border ${
                                             ml.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
                                             ml.status === 'CLOSED_OD' || ml.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border-rose-300' :
-                                            ml.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border-amber-300' :
+                                            ml.status === 'LIVE_OD' || ml.status === 'PENDING' ? 'bg-amber-100 text-amber-900 border-amber-300' :
                                             ml.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border-purple-300' :
                                             'bg-stone-200 text-stone-700 border-stone-300'
                                           }`}>
@@ -4855,7 +4863,7 @@ export const Loans: React.FC = () => {
                       <option value="ACTIVE">ACTIVE</option>
                       <option value="LIVE_OD">PENDING</option>
                       <option value="CLOSED_OD">OVERDUE</option>
-                      <option value="BAD_DEBT">BAD_DEBT</option>
+                      <option value="BAD_DEBT">BAD DEBTS</option>
                       <option value="CLOSED">CLOSED</option>
                       <option value="SETTLED">SETTLED</option>
                       <option value="DRAFT">DRAFT</option>
@@ -5256,11 +5264,10 @@ export const Loans: React.FC = () => {
                       remarks: (p: any) => (p.isReversed ? 'REVERSED' : p.remarks || 'Regular Installment Repayment')
                     }).map((p: any) => (
                       <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
-                        <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
-                          {new Date(p.paymentDate || p.createdAt).toLocaleString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric'
+                        <td className="px-4 py-2.5 text-stone-700 font-mono font-medium whitespace-nowrap">
+                          {formatCollectedDateTime(p.paymentDate || p.createdAt, p.createdAt, {
+                            style: 'short',
+                            isSynthetic: Boolean(p.isSyntheticLedger)
                           })}
                         </td>
                         <td className="px-4 py-2.5 font-bold text-emerald-700">₹{p.amount?.toLocaleString('en-IN')}</td>
@@ -5293,17 +5300,36 @@ export const Loans: React.FC = () => {
               </table>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#cde0d3]">
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#cde0d3] flex-wrap">
               {modalLoanData?.loan && (
-                <Link
-                  to={`/loans/${modalLoanData.loan._id}`}
-                  state={{ navContext: allVisibleNavContext }}
-                  onClick={() => saveLoanNavContext(allVisibleNavContext)}
-                  className="text-xs font-bold text-brand-600 hover:underline flex items-center gap-1"
-                >
-                  <span>Open Full Amortization Ledger & Manage Loan</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </Link>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const doc = await generateLoanStatementPdf({
+                        loan: modalLoanData.loan,
+                        customer: modalLoanData.loan?.customerId,
+                        installments: modalLoanData.installments || [],
+                        payments: modalLoanData.payments || [],
+                        branch: modalLoanData.loan?.branchId
+                      });
+                      doc.save(`Statement_${formatShortLoanNumber(modalLoanData.loan.loanNumber)}_${modalLoanData.loan?.customerId?.name || modalLoanData.loan?.customerName || 'Loan'}.pdf`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold rounded-xl text-xs border border-emerald-300 transition cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Statement PDF</span>
+                  </button>
+                  <Link
+                    to={`/loans/${modalLoanData.loan._id}`}
+                    state={{ navContext: allVisibleNavContext }}
+                    onClick={() => saveLoanNavContext(allVisibleNavContext)}
+                    className="text-xs font-bold text-brand-600 hover:underline flex items-center gap-1"
+                  >
+                    <span>Open Full Amortization Ledger & Manage Loan</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
               )}
               <button
                 type="button"

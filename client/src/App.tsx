@@ -46,6 +46,7 @@ const Notifications = lazy(() => import('./pages/Notifications').then((m) => ({ 
 const Logs = lazy(() => import('./pages/Logs').then((m) => ({ default: m.Logs })));
 const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
 const Branches = lazy(() => import('./pages/Branches').then((m) => ({ default: m.Branches })));
+const PartnerInvestments = lazy(() => import('./pages/PartnerInvestments').then((m) => ({ default: m.PartnerInvestments })));
 const Staff = lazy(() => import('./pages/Staff').then((m) => ({ default: m.Staff })));
 const UserDetail = lazy(() => import('./pages/UserDetail').then((m) => ({ default: m.UserDetail })));
 const KmTracker = lazy(() => import('./pages/KmTracker').then((m) => ({ default: m.KmTracker })));
@@ -280,6 +281,9 @@ export const App: React.FC = () => {
       if (ep.startsWith('/branches')) {
         return ['branches', 'branchesList', 'dailyLedger', 'denominations', 'dashboardMetrics', 'deletedRecords7d'];
       }
+      if (ep.startsWith('/partners')) {
+        return ['partners', 'partnerOptions', 'branchesList', 'dailyLedger', 'denominations', 'dashboardMetrics', 'deletedRecords7d'];
+      }
       if (ep.startsWith('/logs')) {
         return ['auditLogs', 'collectionReversalRequests', 'dailyLedger', 'denominations', 'dashboardMetrics', 'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'branchesList', 'reportDaily', 'reportProfitLoss', 'deletedRecords7d'];
       }
@@ -299,7 +303,7 @@ export const App: React.FC = () => {
           'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'loansList', 'loan', 'loanDetails',
           'customers', 'customersList', 'customer', 'groups', 'groupsList', 'group',
           'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'denominations', 'takeToCover',
-          'expenses', 'expenseCategories', 'transfers', 'dashboardMetrics', 'branchesList',
+          'expenses', 'expenseCategories', 'transfers', 'partners', 'partnerOptions', 'dashboardMetrics', 'branchesList',
           'auditLogs', 'collectionReversalRequests', 'deletedRecords7d', 'reportDaily', 'reportWeekly',
           'reportMonthly', 'reportPendingEmi', 'reportProfitLoss'
         ];
@@ -399,6 +403,7 @@ export const App: React.FC = () => {
                 <Route path="reports" element={<PermissionRoute pageKey="reports"><Reports /></PermissionRoute>} />
                 <Route path="reports/:subtab" element={<PermissionRoute pageKey="reports"><Reports /></PermissionRoute>} />
                 <Route path="branches" element={<PermissionRoute pageKey="branches"><Branches /></PermissionRoute>} />
+                <Route path="partners" element={<PermissionRoute pageKey="partners"><PartnerInvestments /></PermissionRoute>} />
                 <Route path="staff" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />
                 <Route path="staff/:id" element={<PermissionRoute pageKey="staff"><UserDetail /></PermissionRoute>} />
                 <Route path="users" element={<PermissionRoute pageKey="staff"><Staff /></PermissionRoute>} />

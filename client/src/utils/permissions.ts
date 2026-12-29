@@ -176,6 +176,14 @@ export const ALL_PAGE_PERMISSIONS: PagePermissionDefinition[] = [
     defaultRoles: ['MAIN_ADMIN']
   },
   {
+    key: 'partners',
+    label: 'Partner Investments',
+    description: 'Partner capital register, profit drawings, share transfers and Z-Ledger reconciliation',
+    path: '/partners',
+    category: 'ADMINISTRATION',
+    defaultRoles: ['MAIN_ADMIN']
+  },
+  {
     key: 'staff',
     label: 'Staff & User Management',
     description: 'Staff accounts, password resets and per-user page permissions',
@@ -255,7 +263,7 @@ export function getDefaultPagePermissionForRole(
   isOwnBranch: boolean
 ): PermissionLevel {
   if (role === 'MAIN_ADMIN') return 'DELETE';
-  if (pageKey === 'branches' || pageKey === 'import') return 'NONE';
+  if (pageKey === 'branches' || pageKey === 'partners' || pageKey === 'import') return 'NONE';
 
   if (role === 'BRANCH_ADMIN') {
     return isOwnBranch ? 'DELETE' : 'VIEW';
@@ -366,7 +374,7 @@ export function getPagePermissionLevel(
     }
 
     if (user.role === 'BRANCH_ADMIN') {
-      if (normalizedKey === 'branches' || normalizedKey === 'import') return 'NONE';
+      if (normalizedKey === 'branches' || normalizedKey === 'partners' || normalizedKey === 'import') return 'NONE';
       if (Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
         const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
         return user.allowedPages.includes(normalizedKey) || hasSplitLegacy ? 'VIEW' : 'NONE';
@@ -490,6 +498,7 @@ export function getRoutePageKey(pathname: string): string {
   if (path.startsWith('/reports')) return 'reports';
   if (path.startsWith('/master-data')) return 'master-data';
   if (path.startsWith('/branches')) return 'branches';
+  if (path.startsWith('/partners')) return 'partners';
   if (path.startsWith('/staff') || path.startsWith('/users')) return 'staff';
   if (path.startsWith('/logs')) return 'logs';
   return '';

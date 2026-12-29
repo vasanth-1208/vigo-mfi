@@ -26,7 +26,8 @@ import { api } from '../services/api';
 import { useAuth, useBranch } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
-import { getIstDateString } from '../utils/dateUtils';
+import { formatCollectedDateTime, getIstDateString } from '../utils/dateUtils';
+import { generateLoanStatementPdf } from '../utils/loanStatementPdf';
 import { SortableTh } from '../components/SortableTh';
 import { useTableSort } from '../utils/tableSort';
 import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan } from '../utils/scheduleLabel';
@@ -330,6 +331,15 @@ export const LoanDetail: React.FC = () => {
     return map;
   }, [rawInstallments, rawPayments]);
 
+  const lastInstDueKey = useMemo(() => {
+    if (!Array.isArray(rawInstallments) || rawInstallments.length === 0) return '';
+    const last = rawInstallments[rawInstallments.length - 1];
+    return last?.dueDate ? getIstDateString(last.dueDate) : '';
+  }, [rawInstallments]);
+  const isLastLoanInstCrossed =
+    data?.loan?.status === 'CLOSED_OD' ||
+    (Boolean(lastInstDueKey) && lastInstDueKey < getIstDateString());
+
   const { sortState: instSortState, toggleSort: toggleInstSort, sortedRows: sortedInstallments } = useTableSort(rawInstallments, {
     installmentNumber: (i: any) => Number(i.installmentNumber || 0),
     dueDate: (i: any) => i.dueDate || '',
@@ -340,7 +350,7 @@ export const LoanDetail: React.FC = () => {
     allocatedSavings: (i: any) => Number(i.allocatedSavings || 0),
     paidAmount: (i: any) => Number(i.paidAmount || 0),
     balanceAmount: (i: any) => Number(i.balanceAmount || 0),
-    status: (i: any) => formatInstallmentStatusLabel(i.status, i.dueDate)
+    status: (i: any) => formatInstallmentStatusLabel(i.status, i.dueDate, isLastLoanInstCrossed)
   });
 
   const { sortState: paySortState, toggleSort: togglePaySort, sortedRows: sortedPayments } = useTableSort(rawPayments, {
@@ -442,7 +452,25 @@ export const LoanDetail: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={async () => {
+              const doc = await generateLoanStatementPdf({
+                loan,
+                customer: customerObj,
+                installments,
+                payments: rawPayments,
+                branch: loan.branchId
+              });
+              doc.save(`Statement_${formatShortLoanNumber(loan.loanNumber)}_${customerObj?.name || 'Loan'}.pdf`);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold rounded-xl text-xs border border-emerald-300 transition cursor-pointer shadow-xs"
+            title="Download Customer & Loan Account Repayment Statement PDF"
+          >
+            <Printer className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Statement PDF</span>
+          </button>
           <Link
             to={`/loans/${id}/collection-card`}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold rounded-xl text-xs border border-blue-300 transition cursor-pointer shadow-xs"
@@ -472,14 +500,14 @@ export const LoanDetail: React.FC = () => {
               {formatShortLoanNumber(loan.loanNumber)}
             </span>
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-              loan.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800' :
-              loan.status === 'SUBMITTED' ? 'bg-blue-100 text-blue-800' :
-              loan.status === 'APPROVED' ? 'bg-teal-100 text-teal-800' :
+              loan.status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' :
+              loan.status === 'SUBMITTED' ? 'bg-blue-100 text-blue-800 border border-blue-300' :
+              loan.status === 'APPROVED' ? 'bg-teal-100 text-teal-800 border border-teal-300' :
               loan.status === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
-              loan.status === 'CLOSED_OD' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-bold' :
-              loan.status === 'LIVE_OD' ? 'bg-amber-100 text-amber-900 border border-amber-300 font-bold' :
-              loan.status === 'SETTLED' ? 'bg-purple-100 text-purple-800' :
-              'bg-slate-100 text-slate-600'
+              loan.status === 'CLOSED_OD' || loan.status === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-bold' :
+              loan.status === 'LIVE_OD' || loan.status === 'PENDING' ? 'bg-amber-100 text-amber-900 border border-amber-300 font-bold' :
+              loan.status === 'SETTLED' ? 'bg-purple-100 text-purple-800 border border-purple-300' :
+              'bg-slate-100 text-slate-600 border border-slate-300'
             }`}>
               {formatLoanStatusLabel(loan.status)}
             </span>
@@ -899,7 +927,7 @@ export const LoanDetail: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {installments.map((inst: any) => {
-                const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate);
+                const displayStatus = formatInstallmentStatusLabel(inst.status, inst.dueDate, isLastLoanInstCrossed);
                 const instPayments = paymentsByInstallment[String(inst._id)] || [];
                 const hasMulti = instPayments.length > 1;
                 const isExpanded = !collapsedRows[String(inst._id)];
@@ -941,12 +969,12 @@ export const LoanDetail: React.FC = () => {
                         </div>
                         {inst.paidDate && ((inst.paidAmount || 0) > 0 || inst.status === 'WAIVED' || inst.status === 'DISCOUNT' || (inst.status === 'PAID' && (inst.expectedAmount || 0) <= 0)) && (
                           <span className="text-[10px] text-emerald-700 font-medium">
-                            Latest: {new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            Latest: {formatCollectedDateTime(inst.paidDate, inst.paidCreatedAt)}
                           </span>
                         )}
                       </div>
                     ) : inst.paidDate && ((inst.paidAmount || 0) > 0 || inst.status === 'WAIVED' || inst.status === 'DISCOUNT' || (inst.status === 'PAID' && (inst.expectedAmount || 0) <= 0)) ? (
-                      <span className="text-emerald-700 font-medium">{new Date(inst.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
+                      <span className="text-emerald-700 font-medium">{formatCollectedDateTime(inst.paidDate, inst.paidCreatedAt)}</span>
                     ) : (
                       <span className="text-slate-400 dark:text-stone-500">—</span>
                     )}
@@ -959,14 +987,15 @@ export const LoanDetail: React.FC = () => {
                   <td className="px-2 py-2 text-rose-600 font-semibold whitespace-nowrap">₹{inst.balanceAmount}</td>
                   <td className="px-2 py-2 text-right whitespace-nowrap">
                     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                      displayStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800' :
-                      displayStatus === 'BAD_DEBT' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
+                      displayStatus === 'PAID' ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' :
+                      displayStatus === 'BAD_DEBT' || displayStatus === 'BAD DEBTS' ? 'bg-purple-100 text-purple-900 border border-purple-300 font-black' :
                       displayStatus === 'OVERDUE' ? 'bg-rose-100 text-rose-800 border border-rose-300 font-black' :
-                      displayStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-800' :
+                      displayStatus === 'PENDING' ? 'bg-amber-100 text-amber-900 border border-amber-300 font-black' :
+                      displayStatus === 'PARTIAL' ? 'bg-amber-100 text-amber-800 border border-amber-300' :
                       displayStatus === 'DISCOUNT' ? 'bg-purple-100 text-purple-800 border border-purple-300 font-black' :
                       displayStatus === 'WAIVED' ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' :
                       displayStatus === 'UPCOMING' ? 'bg-sky-200 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-600' :
-                      'bg-slate-100 text-slate-600'
+                      'bg-slate-100 text-slate-600 border border-slate-300'
                     }`} title={inst.remarks || undefined}>
                       {displayStatus === 'PAID' && <CheckCircle2 className="w-2.5 h-2.5" />}
                       <span>{displayStatus}</span>
@@ -994,7 +1023,7 @@ export const LoanDetail: React.FC = () => {
                       <td className="px-2 py-1.5 font-mono whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className="text-emerald-700 font-semibold">
-                            {new Date(p.paymentDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}
+                            {formatCollectedDateTime(p.paymentDate, p.createdAt, { isSynthetic: Boolean(p.isSyntheticLedger) })}
                           </span>
                           <span className="text-[9px] font-black uppercase bg-stone-100 text-stone-700 px-1 py-0.5 rounded border border-stone-200">
                             {p.paymentMethod || 'CASH'}
@@ -1090,12 +1119,10 @@ export const LoanDetail: React.FC = () => {
               {payments.length > 0 ? (
                 payments.map((p: any) => (
                   <tr key={p._id} className="hover:bg-[#f2f8f4] transition">
-                    <td className="px-4 py-2.5 text-stone-700 font-mono font-medium">
-                      {new Date(p.paymentDate || p.createdAt).toLocaleString('en-IN', {
-                        timeZone: 'Asia/Kolkata',
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric'
+                    <td className="px-4 py-2.5 text-stone-700 font-mono font-medium whitespace-nowrap">
+                      {formatCollectedDateTime(p.paymentDate || p.createdAt, p.createdAt, {
+                        style: 'short',
+                        isSynthetic: Boolean(p.isSyntheticLedger)
                       })}
                     </td>
                     <td className={`px-4 py-2.5 font-bold ${p.paymentMethod === 'DISCOUNT' ? 'text-purple-700 font-black' : 'text-emerald-700'}`}>

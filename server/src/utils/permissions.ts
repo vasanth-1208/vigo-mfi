@@ -46,6 +46,7 @@ export const ALL_PAGE_KEYS = [
   'master-data',
   'logs',
   'branches',
+  'partners',
   'staff'
 ] as const;
 
@@ -140,8 +141,8 @@ export function getDefaultPagePermissionForRole(
     return 'DELETE';
   }
 
-  // Global branch settings & legacy import default to NONE for non-Main-Admin unless explicitly granted
-  if (pageKey === 'branches' || pageKey === 'import') {
+  // Global branch settings, partner capital ledger & legacy import default to NONE for non-Main-Admin unless explicitly granted
+  if (pageKey === 'branches' || pageKey === 'partners' || pageKey === 'import') {
     return 'NONE';
   }
 
@@ -254,7 +255,7 @@ export function getUserPagePermission(
 
     // Legacy fallback for Consolidated mode
     if (user.role === 'BRANCH_ADMIN') {
-      if (normalizedKey === 'branches' || normalizedKey === 'import') return 'NONE';
+      if (normalizedKey === 'branches' || normalizedKey === 'partners' || normalizedKey === 'import') return 'NONE';
       if (Array.isArray(user.allowedPages) && user.allowedPages.length > 0) {
         const hasSplitLegacy = !bp && isSplitPendingKey && user.allowedPages.includes('pending');
         return user.allowedPages.includes(normalizedKey) || hasSplitLegacy ? 'VIEW' : 'NONE';

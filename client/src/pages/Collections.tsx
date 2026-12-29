@@ -59,7 +59,7 @@ import {
   PREFETCH_UPDATED_EVENT,
   removeOutboxItem
 } from '../utils/offlineDb';
-import { getIstDateString, getLocalDateString } from '../utils/dateUtils';
+import { formatCollectedDateTime, getIstDateString, getLocalDateString } from '../utils/dateUtils';
 import { useScopedState, useUrlRouteDate } from '../hooks/useScopedState';
 import { formatMonthlyScheduleLabel, getInstallmentUnits, isMonthlyLoan } from '../utils/scheduleLabel';
 import {
@@ -2018,9 +2018,9 @@ export const Collections: React.FC = () => {
               ? 'BAD DEBTS'
               : (m.todayPaid || 0) > 0 || m.installmentStatus === 'PARTIAL'
               ? 'PARTIAL'
-              : (m.installmentStatus === 'LIVE_OD' || m.installmentStatus === 'OVERDUE' || m.loanStatus === 'LIVE_OD')
+              : (m.installmentStatus === 'LIVE_OD' || m.installmentStatus === 'OVERDUE' || m.loanStatus === 'LIVE_OD' || Number(m.overdueWeeks || 0) > 0)
               ? 'PENDING'
-              : (m.installmentStatus || 'PENDING')
+              : 'UPCOMING'
           });
         }
 
@@ -3132,7 +3132,7 @@ export const Collections: React.FC = () => {
                                         </span>
                                         {row.isClearedLater ? (
                                           <span className="px-1.5 py-0.5 rounded font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                            Paid Later{row.paidLaterDate ? ` (${new Date(row.paidLaterDate).toLocaleDateString('en-IN')})` : ''}
+                                            Paid Later{row.paidLaterDate ? ` (${formatCollectedDateTime(row.paidLaterDate, row.paidLaterDate)})` : ''}
                                           </span>
                                         ) : row.paidLaterAmt > 0 ? (
                                           <span className="px-1.5 py-0.5 rounded font-black bg-sky-100 text-sky-900 border border-sky-300">
@@ -3161,6 +3161,8 @@ export const Collections: React.FC = () => {
                                           ? 'bg-rose-100 text-rose-800 border border-rose-300'
                                           : row.status === 'BAD DEBTS'
                                           ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                          : row.status === 'UPCOMING'
+                                          ? 'bg-sky-100 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-500'
                                           : 'bg-amber-100 text-amber-900 border border-amber-300'
                                       }`}>
                                         {row.status}{row.overdueWeeks > 0 && (row.status === 'PENDING' || row.status === 'OVERDUE') ? ` (${row.overdueWeeks}${rowUnits.shortCode})` : ''}
@@ -3650,7 +3652,7 @@ export const Collections: React.FC = () => {
                                         {m.paidDate && (
                                           <div className="flex items-center gap-1 mt-0.5">
                                             <span className="text-[10px] text-emerald-800 font-bold">
-                                              Collected: {new Date(m.paidDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' })}
+                                              Collected: {formatCollectedDateTime(m.paidDate, m.paidCreatedAt)}
                                             </span>
                                           </div>
                                         )}
@@ -3789,7 +3791,7 @@ export const Collections: React.FC = () => {
                                       </div>
                                     ) : (
                                       <div>
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-stone-100 text-stone-700 border border-stone-300">
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-500">
                                           <span>UPCOMING</span>
                                         </span>
                                         {displayTodayPaid > 0 && (
@@ -4920,7 +4922,7 @@ export const Collections: React.FC = () => {
                     <span className="text-stone-600 dark:text-stone-400">Method / Date:</span>
                     <span className="font-bold text-stone-800 dark:text-stone-200">
                       {actionMember.lastPaymentMethod || 'CASH'} •{' '}
-                      {actionMember.lastPaymentDate ? new Date(actionMember.lastPaymentDate).toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata' }) : '-'}
+                      {actionMember.lastPaymentDate ? formatCollectedDateTime(actionMember.lastPaymentDate, actionMember.lastPaymentCreatedAt) : '-'}
                     </span>
                   </div>
                 </div>

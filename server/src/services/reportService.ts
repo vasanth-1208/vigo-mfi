@@ -1606,7 +1606,7 @@ async function augmentPaymentsWithLedgerReceipts(
     preloadedPays
       ? Promise.resolve(null)
       : Payment.find({ loanId: { $in: uncoveredLoanIds }, isReversed: false })
-          .select('_id loanId amount paymentDate paymentMethod receiptNumber allocations')
+          .select('_id loanId amount paymentDate createdAt paymentMethod receiptNumber allocations')
           .lean()
   ]);
 
@@ -2855,8 +2855,8 @@ export class ReportService {
 
     const formatPendingEmiStatus = (rawSt?: string | null): string => {
       const s = String(rawSt || '').trim().toUpperCase();
-      if (s === 'LIVE_OD') return 'LIVE OD';
-      if (s === 'CLOSED_OD') return 'CLOSED OD';
+      if (s === 'LIVE_OD') return 'PENDING';
+      if (s === 'CLOSED_OD') return 'OVERDUE';
       if (s === 'BAD_DEBT') return 'BAD DEBTS';
       return formatExportLoanStatus(rawSt);
     };
@@ -3754,7 +3754,7 @@ export class ReportService {
     }
 
     const loanSelect = '_id loanNumber branchId customerId groupId disbursedDate closedDate status principal interestAmount savingsAmount docCharges totalPayable totalPaid tenureWeeks groupNo assignedStaffId assignedStaffName';
-    const paymentSelect = '_id loanId paymentDate amount paymentMethod allocations receiptNumber remarks collectorId';
+    const paymentSelect = '_id loanId paymentDate createdAt amount paymentMethod allocations receiptNumber remarks collectorId';
     const expenseSelect = '_id expenseDate category travelKM amount description staffId staffName paymentMethod branchId billRef voucherNumber voucherType status';
     const instSelect = 'loanId installmentNumber expectedAmount allocatedPrincipal allocatedInterest allocatedSavings';
     const statusFilter = filter.status && filter.status !== 'ALL' ? String(filter.status) : '';

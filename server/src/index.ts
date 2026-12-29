@@ -27,6 +27,7 @@ import logRoutes from './routes/logRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import kmRoutes from './routes/kmRoutes';
 import reloanRoutes from './routes/reloanRoutes';
+import partnerRoutes from './routes/partnerRoutes';
 import { tenantMiddleware } from './config/tenantContext';
 
 export const app = express();
@@ -117,6 +118,7 @@ app.use('/api/logs', logRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/km-logs', kmRoutes);
 app.use('/api/reloans', reloanRoutes);
+app.use('/api/partners', partnerRoutes);
 
 // Error Handler
 app.use(errorHandler);

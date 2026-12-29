@@ -510,6 +510,19 @@ export const api = {
   setCustomerNoReloan: (customerId: string, data: { noReloan: boolean; reason?: string }) =>
     apiRequest(`/reloans/customers/${customerId}/no-reloan`, { method: 'PATCH', body: JSON.stringify(data) }),
 
+  // Partner Investments & Capital Ledger
+  getPartners: (params?: any) => apiRequest(`/partners${cleanQuery(params)}`),
+  getPartnerOptions: () => apiRequest('/partners/options'),
+  createPartner: (data: any) => apiRequest('/partners', { method: 'POST', body: JSON.stringify(data) }),
+  updatePartner: (id: string, data: any) => apiRequest(`/partners/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deletePartner: (id: string) => apiRequest(`/partners/${id}`, { method: 'DELETE' }),
+  createPartnerTransaction: (data: any) =>
+    apiRequest('/partners/transactions', { method: 'POST', body: JSON.stringify(data) }),
+  deletePartnerTransaction: (id: string) =>
+    apiRequest(`/partners/transactions/${id}`, { method: 'DELETE' }),
+  syncPartnersFromCashbook: () =>
+    apiRequest('/partners/sync-cashbook', { method: 'POST' }),
+
   // Health Check
   pingHealth: () => fetch(`${API_BASE}/health`).then(r => r.json()).catch(() => null)
 };

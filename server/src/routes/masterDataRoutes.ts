@@ -928,6 +928,7 @@ router.get('/loans/:id/installments', async (req: Request, res: Response) => {
           _id: p._id,
           receiptNumber: p.receiptNumber,
           paymentDate: p.paymentDate,
+          createdAt: p.createdAt || null,
           amount: alloc?.amount || p.amount,
           principalPortion: alloc?.principalPortion || 0,
           interestPortion: alloc?.interestPortion || 0,
@@ -937,6 +938,7 @@ router.get('/loans/:id/installments', async (req: Request, res: Response) => {
         };
       });
 
+      const latestMatchedPayment = matchedPayments.length > 0 ? matchedPayments[matchedPayments.length - 1] : null;
       const hasVisiblePaid =
         (ins.paidAmount || 0) > 0 ||
         ['WAIVED', 'DISCOUNT'].includes(ins.status) ||
@@ -944,8 +946,9 @@ router.get('/loans/:id/installments', async (req: Request, res: Response) => {
       return {
         ...ins,
         paidDate: hasVisiblePaid
-          ? (ins.paidDate || (matchedPayments.length > 0 ? matchedPayments[matchedPayments.length - 1].paymentDate : (ins.paidAmount > 0 ? ins.dueDate : null)))
+          ? (ins.paidDate || (latestMatchedPayment ? latestMatchedPayment.paymentDate : (ins.paidAmount > 0 ? ins.dueDate : null)))
           : null,
+        paidCreatedAt: hasVisiblePaid ? (latestMatchedPayment?.createdAt || null) : null,
         payments: matchedPayments
       };
     });

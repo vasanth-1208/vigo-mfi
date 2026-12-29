@@ -988,12 +988,12 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
         const [lList, fUps] = await Promise.all([
           Loan.find({ customerId: customer!._id })
             .populate('groupId', 'name collectionDay monthlyScheduleType monthlyDayOfMonth monthlyWeekOrdinal monthlyWeekday')
-            .sort({ createdAt: -1 })
+            .sort({ cycle: 1, disbursedDate: 1, createdAt: 1 })
             .lean(),
           FollowUp.find({ customerId: customer!._id }).sort({ createdAt: -1 }).lean()
         ]);
 
-        const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[0];
+        const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[lList.length - 1];
         let insts: any[] = [];
         let pymts: any[] = [];
 
@@ -1005,8 +1005,23 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
               .sort({ paymentDate: -1 })
               .lean()
           ]);
-          insts = fetchedInsts;
-          pymts = mergeLedgerReceipts(aLoan, insts, rawPymts);
+          pymts = mergeLedgerReceipts(aLoan, fetchedInsts, rawPymts);
+          const instPaidCreatedAt = new Map<string, Date>();
+          for (const p of pymts) {
+            if ((p as any).isSyntheticLedger || !p.createdAt) continue;
+            for (const a of p.allocations || []) {
+              if (!a?.installmentId) continue;
+              const k = String(a.installmentId);
+              const prev = instPaidCreatedAt.get(k);
+              if (!prev || new Date(p.createdAt).getTime() > prev.getTime()) {
+                instPaidCreatedAt.set(k, p.createdAt);
+              }
+            }
+          }
+          insts = fetchedInsts.map((inst: any) => ({
+            ...inst,
+            paidCreatedAt: instPaidCreatedAt.get(String(inst._id)) || null
+          }));
         }
 
         return { loans: lList, activeLoan: aLoan, installments: insts, payments: pymts, followUps: fUps };
