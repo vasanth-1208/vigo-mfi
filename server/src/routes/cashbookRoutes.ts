@@ -107,30 +107,86 @@ interface BranchStaffResolver {
   byId: Map<string, string>;
   byNormName: Map<string, string>;
   userNameMap: Map<string, string>;
+  userRoleById: Map<string, string>;
   staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }>;
   resolveStaffKey: (loanObj: any, grpObj: any, collectorObj?: any) => string | null;
 }
 
+const resolveUserRoleFromMap = (
+  rawUser: any,
+  userRoleById: Map<string, string>,
+  staffById: Map<string, string>
+): string => {
+  const uid = rawUser ? String(rawUser?._id || rawUser).trim() : '';
+  if (uid && userRoleById.has(uid)) return userRoleById.get(uid)!;
+  if (uid && staffById.has(uid)) return 'COLLECTION_STAFF';
+  return String(rawUser?.role || '').trim();
+};
+
+interface OfficeVaultRefundSets {
+  officeRefundLoanSet: Set<string>;
+  officeExplicitVaultLoanSet: Set<string>;
+  officeExplicitVaultPayIds: Set<string>;
+}
+
+const buildOfficeVaultRefundLoanSets = (
+  txs: any[],
+  resolver: Pick<BranchStaffResolver, 'byId' | 'userRoleById'>
+): OfficeVaultRefundSets => {
+  const officeRefundLoanSet = new Set<string>();
+  const officeExplicitVaultLoanSet = new Set<string>();
+  const officeExplicitVaultPayIds = new Set<string>();
+  for (const tx of txs || []) {
+    if (!tx || tx.relatedEntityType !== 'SETTLEMENT' || !tx.relatedEntityId) continue;
+    if (tx.accountType && tx.accountType !== 'CASH') continue;
+    const cat = String(tx.category || '');
+    if (tx.type === 'CREDIT' && /^EARLY LOAN SETTLEMENT/i.test(cat)) {
+      if (tx.savingsReturnSource === 'BRANCH_VAULT') {
+        officeExplicitVaultPayIds.add(String(tx.relatedEntityId));
+      }
+      continue;
+    }
+    if (tx.type !== 'DEBIT') continue;
+    if (!/^SAVINGS RETURN REFUND/i.test(cat)) continue;
+    if (tx.savingsReturnSource === 'STAFF_HANDOVER') continue;
+    const lidStr = String(tx.relatedEntityId);
+    if (tx.savingsReturnSource === 'BRANCH_VAULT') {
+      officeRefundLoanSet.add(lidStr);
+      officeExplicitVaultLoanSet.add(lidStr);
+      continue;
+    }
+    const creatorRole = resolveUserRoleFromMap(tx.createdById, resolver.userRoleById, resolver.byId);
+    if (creatorRole && creatorRole !== 'COLLECTION_STAFF') {
+      officeRefundLoanSet.add(lidStr);
+    }
+  }
+  return { officeRefundLoanSet, officeExplicitVaultLoanSet, officeExplicitVaultPayIds };
+};
+
 async function buildBranchStaffResolver(branchId: any): Promise<BranchStaffResolver> {
-  const staffUsers = await withPrimary(() =>
-    User.find({ ...(branchId ? { branchId } : {}), role: 'COLLECTION_STAFF', active: true })
-      .select('_id name username')
+  const allBranchUsers = await withPrimary(() =>
+    User.find(branchId ? { $or: [{ branchId }, { branchId: null }, { role: 'MAIN_ADMIN' }] } : {})
+      .select('_id name username role active')
       .lean()
   );
 
   const byId = new Map<string, string>();
   const byNormName = new Map<string, string>();
   const userNameMap = new Map<string, string>();
+  const userRoleById = new Map<string, string>();
   const staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }> = [];
 
-  for (const su of staffUsers as any[]) {
-    const disp = String(su.name || su.username || '').trim();
+  for (const u of allBranchUsers as any[]) {
+    const uid = u?._id ? String(u._id) : '';
+    const disp = String(u.name || u.username || '').trim();
+    if (uid && disp) userNameMap.set(uid, disp);
+    if (uid && u?.role) userRoleById.set(uid, String(u.role));
+    if (u?.role !== 'COLLECTION_STAFF' || u?.active === false) continue;
     const nk = normalizeStaffNameKey(disp);
-    if (su?._id && disp) userNameMap.set(String(su._id), disp);
     if (!nk) continue;
-    byId.set(String(su._id), nk);
+    byId.set(uid, nk);
     byNormName.set(nk, nk);
-    const uname = normalizeStaffNameKey(su.username);
+    const uname = normalizeStaffNameKey(u.username);
     if (uname) byNormName.set(uname, nk);
     staffMeta.push({ normKey: nk, firstToken: nk.split(' ')[0] || nk, displayName: disp });
   }
@@ -163,7 +219,7 @@ async function buildBranchStaffResolver(branchId: any): Promise<BranchStaffResol
     return fallback || null;
   };
 
-  return { byId, byNormName, userNameMap, staffMeta, resolveStaffKey };
+  return { byId, byNormName, userNameMap, userRoleById, staffMeta, resolveStaffKey };
 }
 
 interface DayCloseMeta {
@@ -436,12 +492,39 @@ const isEmptyUnclosedPastDay = (
   return !routePayments.some((p: any) => !isMasterDataBackfillPayment(p));
 };
 
+const isOfficeVaultClosurePayment = (
+  payment: any,
+  resolver: Pick<BranchStaffResolver, 'byId' | 'userRoleById'>,
+  officeSets: OfficeVaultRefundSets,
+  settlementIds?: Set<string>
+): boolean => {
+  if (!payment || payment.directToOfficeCa) return false;
+  if (classifyDenomPayMethod(payment.paymentMethod) !== 'CASH') return false;
+  const colRole = resolveUserRoleFromMap(payment.collectorId, resolver.userRoleById, resolver.byId);
+  const explicitColSrc = String(payment.collectionSource || '').trim().toUpperCase();
+  if (isSettlementPaymentDoc(payment, settlementIds)) {
+    if (explicitColSrc === 'STAFF_HANDOVER') return false;
+    if (explicitColSrc === 'BRANCH_VAULT' && (!colRole || colRole !== 'COLLECTION_STAFF')) return true;
+    const pid = String(payment._id || payment.id || '');
+    return Boolean(pid && officeSets.officeExplicitVaultPayIds.has(pid));
+  }
+  if (explicitColSrc === 'STAFF_HANDOVER') return false;
+  if (explicitColSrc === 'BRANCH_VAULT') {
+    return Boolean(!colRole || colRole !== 'COLLECTION_STAFF');
+  }
+  const lid = String(payment.loanId?._id || payment.loanId || '');
+  if (!lid || !officeSets.officeRefundLoanSet.has(lid)) return false;
+  return Boolean(colRole && colRole !== 'COLLECTION_STAFF');
+};
+
 const classifyPaymentRolloverOut = (
   payment: any,
   meta: DayCloseMeta,
   resolver: BranchStaffResolver,
   forceSession1Only = false,
-  allowUnclosedCarryPassThrough = false
+  allowUnclosedCarryPassThrough = false,
+  officeRefundSets?: OfficeVaultRefundSets,
+  settlementIds?: Set<string>
 ): RolloverReason | null => {
   if (isMasterDataBackfillPayment(payment)) return null;
   if (!meta.hasRolloverTrigger && !allowUnclosedCarryPassThrough) return null;
@@ -450,6 +533,9 @@ const classifyPaymentRolloverOut = (
     return 'AFTER_VAULT_CLOSE';
   }
   if (payment.directToOfficeCa) {
+    return null;
+  }
+  if (officeRefundSets && isOfficeVaultClosurePayment(payment, resolver, officeRefundSets, settlementIds)) {
     return null;
   }
   if (allowUnclosedCarryPassThrough && forceSession1Only && !meta.vaultClosedAt && meta.s1ApprovedSet.size === 0 && (payment as any)?.isCarriedOverFromPrevDay) {
@@ -561,11 +647,11 @@ async function getRolledInPaymentsForDate(
       transactionDate: { $gte: minStart, $lte: maxEnd },
       relatedEntityType: 'SETTLEMENT'
     })
-      .select('relatedEntityId transactionDate')
+      .select('type category accountType createdById savingsReturnSource relatedEntityType relatedEntityId transactionDate')
       .lean(),
     summaryOnly
       ? Payment.find({ branchId, paymentDate: { $gte: minStart, $lte: maxEnd }, isReversed: false })
-          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
+          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa collectionSource currentAccountId createdAt paymentDate collectorId loanId groupId')
           .lean()
       : Payment.find({ branchId, paymentDate: { $gte: minStart, $lte: maxEnd }, isReversed: false })
           .populate('customerId', 'name phone')
@@ -599,6 +685,7 @@ async function getRolledInPaymentsForDate(
   }
 
   const settleIdsByDay = new Map<string, Set<string>>();
+  const settleTxsByDay = new Map<string, any[]>();
   for (const t of allSettleTxs as any[]) {
     if (!t?.transactionDate || !t?.relatedEntityId) continue;
     const dk = new Date(t.transactionDate).toISOString().split('T')[0];
@@ -608,6 +695,12 @@ async function getRolledInPaymentsForDate(
       settleIdsByDay.set(dk, set);
     }
     set.add(String(t.relatedEntityId));
+    let txArr = settleTxsByDay.get(dk);
+    if (!txArr) {
+      txArr = [];
+      settleTxsByDay.set(dk, txArr);
+    }
+    txArr.push(t);
   }
 
   const paymentsByDay = new Map<string, any[]>();
@@ -629,6 +722,7 @@ async function getRolledInPaymentsForDate(
     const stepMeta = parseDayCloseMeta(step.doc, resolver);
     const stepIsPastDay = step.dateKey < todayDateKey;
     const stepSettleIds = settleIdsByDay.get(step.dateKey);
+    const stepOfficeRefunds = buildOfficeVaultRefundLoanSets(settleTxsByDay.get(step.dateKey) || [], resolver);
     const stepRawPayments = paymentsByDay.get(step.dateKey) || [];
     const stepRoutePayments = stepRawPayments.filter((p) => !isSettlementPaymentDoc(p, stepSettleIds));
     const stepPassThrough = step.hasAutoRoll || isEmptyUnclosedPastDay(stepIsPastDay, step.doc, stepRoutePayments);
@@ -642,7 +736,7 @@ async function getRolledInPaymentsForDate(
 
     if (step.hasTrigger || step.hasAutoRoll) {
       for (const p of stepRoutePayments) {
-        const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false, step.hasAutoRoll);
+        const reason = classifyPaymentRolloverOut(p, stepMeta, resolver, false, step.hasAutoRoll, stepOfficeRefunds, stepSettleIds);
         if (reason) {
           nextCarry.push({
             ...p,
@@ -702,14 +796,14 @@ const computeSingleDayTransactions = async (
   const [rawCashTxList, rawPayments, rawDisbursements, rawExpenses, todayDenomDoc, hasPriorRolloverTriggerDoc, earliestWorkflowDoc, rolledInVault] = await Promise.all([
     summaryOnly
       ? CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
-          .select(needTimestamps ? 'type category relatedEntityType relatedEntityId amount description createdAt' : 'type category relatedEntityType relatedEntityId amount description')
+          .select(needTimestamps ? 'type category accountType createdById savingsReturnSource relatedEntityType relatedEntityId amount description createdAt' : 'type category accountType createdById savingsReturnSource relatedEntityType relatedEntityId amount description')
           .lean()
       : CashTransaction.find({ branchId, transactionDate: { $gte: startOfDay, $lte: endOfDay } })
           .sort({ createdAt: 1 })
           .lean(),
     summaryOnly
       ? Payment.find({ branchId, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
-          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa currentAccountId createdAt paymentDate collectorId loanId groupId')
+          .select('amount paymentMethod remarks referenceNo receiptNumber directToOfficeCa collectionSource currentAccountId createdAt paymentDate collectorId loanId groupId')
           .lean()
       : Payment.find({ branchId, paymentDate: { $gte: startOfDay, $lte: endOfDay }, isReversed: false })
           .populate('customerId', 'name phone')
@@ -927,8 +1021,9 @@ const computeSingleDayTransactions = async (
     }
 
     if ((todayMeta.hasRolloverTrigger || autoRollUnapprovedPastDay) && !options?.ignoreVaultFreeze) {
+      const todayOfficeRefunds = buildOfficeVaultRefundLoanSets(cashTxList, staffResolver);
       settledTodayRoutePayments = rawRoutePayments.filter(
-        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, autoRollUnapprovedPastDay) === null
+        (p: any) => classifyPaymentRolloverOut(p, todayMeta, staffResolver, false, autoRollUnapprovedPastDay, todayOfficeRefunds, cashSettlementPaymentIds) === null
       );
     }
 
@@ -1680,8 +1775,25 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   const todayVcMs = (dateKey >= FULL_VAULT_FREEZE_START_DATE && todayDenomDoc?.vaultClosedAt)
     ? new Date(todayDenomDoc.vaultClosedAt).getTime()
     : null;
+  const excludedPostCloseBtIds = new Set<string>();
+  const excludedPostCloseVNos = new Set<string>();
+  if (todayVcMs !== null) {
+    for (const t of rawTodayCashTx as any[]) {
+      if (!t?.createdAt || new Date(t.createdAt).getTime() <= todayVcMs) continue;
+      if (
+        !isTakeToCoverEntry(t) &&
+        (t.relatedEntityType === 'BRANCH_TRANSFER' ||
+          (t.category && t.category.toUpperCase().includes('TRANSFER')) ||
+          (t.description && /Transfer (to|from)/i.test(t.description)))
+      ) {
+        if (t.relatedEntityId) excludedPostCloseBtIds.add(String(t.relatedEntityId));
+        if (t.vNo) excludedPostCloseVNos.add(String(t.vNo).trim().toUpperCase());
+      }
+    }
+  }
+  const prevCarriedTransferTxs = (prevVaultData as any[]).map((t) => ({ ...t, isCarriedOverFromPrevDay: true, carriedFromDate: prevDateKey }));
   const cashTxList = [
-    ...(prevVaultData as any[]),
+    ...prevCarriedTransferTxs,
     ...(todayVcMs !== null
       ? (rawTodayCashTx as any[]).filter((t) => !t.createdAt || new Date(t.createdAt).getTime() <= todayVcMs)
       : (rawTodayCashTx as any[]))
@@ -1784,12 +1896,15 @@ export const getTransfersForDate = async (branchId: any, dateKey: string) => {
   });
 
   // Also include any btDocs for this date that may not have had a separate cashTx
-  // Wait: skip unaccepted INCOMING PENDING transfers so receiver's vault/ledger is only credited upon acceptance
+  // Wait: skip unaccepted INCOMING PENDING transfers so receiver's vault/ledger is only credited upon acceptance,
+  // and skip transfers whose CashTransaction was frozen out after Today's Vault Close (`todayVcMs`).
   btDocs.forEach(bt => {
     if (!handledBtIds.has(String(bt._id))) {
       const isOutgoing = String(bt.sourceBranchId?._id || bt.sourceBranchId) === String(branchId);
       if (bt.status === 'CANCELLED') return;
       if (bt.status === 'PENDING' && (!isOutgoing || bt.direction === 'INCOMING')) return;
+      if (excludedPostCloseBtIds.has(String(bt._id))) return;
+      if (bt.transferNumber && excludedPostCloseVNos.has(String(bt.transferNumber).trim().toUpperCase())) return;
       handledBtIds.add(String(bt._id));
       items.push({
         id: String(bt._id),
@@ -2304,6 +2419,8 @@ interface DenomPaymentEntry {
   customerName: string;
   customerPhone: string;
   groupName: string;
+  assignedStaffName?: string;
+  collectedByName?: string;
   staffName: string;
   staffKey: string;
   paymentMethod: string;
@@ -2320,7 +2437,7 @@ interface DenomPaymentEntry {
   staffClosedAt: Date | null;
   vaultClosedAt: Date | null;
   sessionNumber: 1 | 2;
-  sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' | 'CARRIED_IN';
+  sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' | 'OFFICE_COUNTER' | 'CARRIED_IN';
 }
 
 export interface StaffSessionBreakdown {
@@ -2329,6 +2446,8 @@ export interface StaffSessionBreakdown {
   grossTotal: number;
   savingsRefundDeduction: number;
   total: number;
+  submittableTotal?: number;
+  reimburseAmount?: number;
   todayCollectedTotal: number;
   carriedForwardTotal: number;
   cashTotal: number;
@@ -2354,6 +2473,8 @@ export interface StaffDaySummary {
   grossTotal: number;
   savingsRefundDeduction: number;
   total: number;
+  submittableTotal?: number;
+  reimburseAmount?: number;
   todayCollectedTotal: number;
   carriedForwardTotal: number;
   postCloseNextDayTotal: number;
@@ -2373,12 +2494,8 @@ async function computeStaffAndDayBreakdown(
   startOfDay: Date,
   endOfDay: Date
 ) {
-  const [staffUsers, todayDenomDoc, prevDenomDocs] = await Promise.all([
-    withPrimary(() =>
-      User.find({ ...(branchId ? { branchId } : {}), role: 'COLLECTION_STAFF', active: true })
-        .select('_id name username')
-        .lean()
-    ),
+  const [breakdownResolver, todayDenomDoc, prevDenomDocs] = await Promise.all([
+    buildBranchStaffResolver(branchId),
     branchId
       ? Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } })
           .select('staffDenominations vaultClosedAt vaultClosedByName')
@@ -2393,49 +2510,7 @@ async function computeStaffAndDayBreakdown(
       : Promise.resolve([])
   ]);
 
-  const byId = new Map<string, string>();
-  const byNormName = new Map<string, string>();
-  const userNameMap = new Map<string, string>();
-  const staffMeta: Array<{ normKey: string; firstToken: string; displayName: string }> = [];
-  for (const su of staffUsers as any[]) {
-    const disp = String(su.name || su.username || '').trim();
-    const nk = normalizeStaffNameKey(disp);
-    if (su?._id && disp) userNameMap.set(String(su._id), disp);
-    if (!nk) continue;
-    byId.set(String(su._id), nk);
-    byNormName.set(nk, nk);
-    const uname = normalizeStaffNameKey(su.username);
-    if (uname) byNormName.set(uname, nk);
-    staffMeta.push({ normKey: nk, firstToken: nk.split(' ')[0] || nk, displayName: disp });
-  }
-
-  const resolveStaffKey = (loanObj: any, grpObj: any, collectorObj?: any): string | null => {
-    const colId = collectorObj?._id || collectorObj;
-    if (colId && byId.has(String(colId))) return byId.get(String(colId))!;
-    const colNm = normalizeStaffNameKey(collectorObj?.name);
-    if (colNm) {
-      if (byNormName.has(colNm)) return byNormName.get(colNm)!;
-      const colFirst = colNm.split(' ')[0];
-      const colMatches = staffMeta.filter((m) => m.firstToken === colFirst);
-      if (colMatches.length === 1) return colMatches[0].normKey;
-    }
-
-    const candidatesId = [loanObj?.assignedStaffId, grpObj?.staffId];
-    for (const cid of candidatesId) {
-      if (cid && byId.has(String(cid))) return byId.get(String(cid))!;
-    }
-    const candidatesName = [loanObj?.assignedStaffName, grpObj?.staffName];
-    for (const nm of candidatesName) {
-      const nk = normalizeStaffNameKey(nm);
-      if (!nk) continue;
-      if (byNormName.has(nk)) return byNormName.get(nk)!;
-      const first = nk.split(' ')[0];
-      const matches = staffMeta.filter((m) => m.firstToken === first);
-      if (matches.length === 1) return matches[0].normKey;
-    }
-    const fallback = normalizeStaffNameKey(collectorObj?.name || loanObj?.assignedStaffName || grpObj?.staffName);
-    return fallback || null;
-  };
+  const { byId, byNormName, userNameMap, userRoleById, staffMeta, resolveStaffKey } = breakdownResolver;
 
   const todaySession1ClosedAtMap = new Map<string, Date>();
   const todaySession2ClosedAtMap = new Map<string, Date>();
@@ -2506,15 +2581,15 @@ async function computeStaffAndDayBreakdown(
       paymentDate: { $gte: startOfDay, $lte: endOfDay },
       isReversed: false
     })
-      .select('amount receiptNumber paymentMethod remarks currentAccountId directToOfficeCa referenceNo loanId groupId customerId collectorId createdAt paymentDate')
+      .select('amount receiptNumber paymentMethod remarks currentAccountId directToOfficeCa collectionSource referenceNo loanId groupId customerId collectorId createdAt paymentDate')
       .populate('customerId', 'name phone')
       .populate({
         path: 'loanId',
-        select: 'loanNumber assignedStaffId assignedStaffName customerId savingsReturnedBy',
+        select: 'loanNumber assignedStaffId assignedStaffName customerId savingsReturnedBy savingsReturnSource',
         populate: { path: 'customerId', select: 'name phone' }
       })
       .populate('groupId', 'name groupCode staffId staffName')
-      .populate('collectorId', '_id name username')
+      .populate('collectorId', '_id name username role')
       .lean(),
     prevClosedByStaff.size > 0 && minPrevStart && maxPrevEnd
       ? Payment.find({
@@ -2522,23 +2597,23 @@ async function computeStaffAndDayBreakdown(
           paymentDate: { $gte: minPrevStart, $lte: maxPrevEnd },
           isReversed: false
         })
-          .select('amount paymentMethod directToOfficeCa receiptNumber currentAccountId referenceNo loanId groupId collectorId createdAt paymentDate')
+          .select('amount paymentMethod directToOfficeCa collectionSource receiptNumber currentAccountId referenceNo loanId groupId collectorId createdAt paymentDate')
           .populate('loanId', 'assignedStaffId assignedStaffName')
           .populate('groupId', 'name staffId staffName')
-          .populate('collectorId', '_id name username')
+          .populate('collectorId', '_id name username role')
           .lean()
       : Promise.resolve([]),
     CashTransaction.find({
       ...(branchId ? { branchId } : {}),
       transactionDate: { $gte: startOfDay, $lte: endOfDay },
-      accountType: 'CASH',
+      accountType: { $in: ['CASH', 'BANK'] },
       relatedEntityType: 'SETTLEMENT',
       $or: [
         { type: 'DEBIT', category: /^SAVINGS RETURN REFUND/i },
         { type: 'CREDIT', category: /^EARLY LOAN SETTLEMENT/i }
       ]
     })
-      .select('type amount category relatedEntityId')
+      .select('type amount category accountType relatedEntityType relatedEntityId createdById savingsReturnSource createdAt')
       .lean()
   ]);
 
@@ -2643,21 +2718,39 @@ async function computeStaffAndDayBreakdown(
   };
 
   const settlementCreditPayIds = new Set<string>();
-  const sameDayRefundByLoan = new Map<string, number>();
+  const sameDayAnyCashRefundByLoan = new Map<string, number>();
+  const sameDayStaffRefundByLoan = new Map<string, { amount: number; explicitStaffSource: boolean; createdMs: number }>();
+  const allRefundTxs: any[] = [];
+  const officeRefundSets = buildOfficeVaultRefundLoanSets(sameDaySettlementTxs as any[], breakdownResolver);
   for (const stx of (sameDaySettlementTxs as any[])) {
     const eid = stx?.relatedEntityId ? String(stx.relatedEntityId) : '';
     if (!eid) continue;
-    if (stx.type === 'CREDIT') {
+    if (stx.type === 'CREDIT' && stx.accountType === 'CASH') {
       settlementCreditPayIds.add(eid);
     } else if (stx.type === 'DEBIT' && /^SAVINGS RETURN REFUND/i.test(String(stx.category || ''))) {
-      sameDayRefundByLoan.set(eid, (sameDayRefundByLoan.get(eid) || 0) + (Number(stx.amount) || 0));
+      allRefundTxs.push(stx);
+      if (stx.accountType && stx.accountType !== 'CASH') continue;
+      const amt = Number(stx.amount) || 0;
+      sameDayAnyCashRefundByLoan.set(eid, (sameDayAnyCashRefundByLoan.get(eid) || 0) + amt);
+      const creatorRole = resolveUserRoleFromMap(stx.createdById, userRoleById, byId);
+      const isStaffRefund =
+        stx.savingsReturnSource === 'STAFF_HANDOVER' ||
+        (stx.savingsReturnSource !== 'BRANCH_VAULT' && (!creatorRole || creatorRole === 'COLLECTION_STAFF'));
+      if (isStaffRefund) {
+        const prev = sameDayStaffRefundByLoan.get(eid);
+        const crMs = stx.createdAt ? new Date(stx.createdAt).getTime() : 0;
+        sameDayStaffRefundByLoan.set(eid, {
+          amount: (prev?.amount || 0) + amt,
+          explicitStaffSource: Boolean(prev?.explicitStaffSource || stx.savingsReturnSource === 'STAFF_HANDOVER'),
+          createdMs: Math.max(prev?.createdMs || 0, crMs)
+        });
+      }
     }
   }
 
   const dayDateKey = startOfDay.toISOString().split('T')[0];
   const todayDateKey = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
   const isPastDay = dayDateKey < todayDateKey;
-  const breakdownResolver: BranchStaffResolver = { byId, byNormName, userNameMap, staffMeta, resolveStaffKey };
   const todayMetaForRoll = parseDayCloseMeta(todayDenomDoc, breakdownResolver);
   const hasWorkflowInWindow =
     hasWorkflowDenomActivity(todayDenomDoc) ||
@@ -2766,7 +2859,7 @@ async function computeStaffAndDayBreakdown(
     }
   }
 
-  const cashSettlementSessionByLoan = new Map<string, { staffKey: string; sessionNumber: 1 | 2 }>();
+  const cashSettlementSessionByLoan = new Map<string, { staffKey: string; sessionNumber: 1 | 2; refundAmt: number }>();
 
   const breakdownPayments: DenomPaymentEntry[] = [];
   let totalDayCollected = 0;
@@ -2778,39 +2871,56 @@ async function computeStaffAndDayBreakdown(
   for (const p of dayPayments as any[]) {
     const lid = String(p.loanId?._id || p.loanId || '');
     const key = resolveStaffKey(p.loanId, p.groupId, p.collectorId) || 'BRANCH_STAFF';
-    const rawName = String(p.loanId?.assignedStaffName || p.groupId?.staffName || p.collectorId?.name || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
+    const colIdStr = p.collectorId ? String((p.collectorId as any)._id || p.collectorId) : '';
+    const colDisplayName = String((colIdStr && userNameMap.get(colIdStr)) || p.collectorId?.name || '').trim();
+    const rawName = String(p.loanId?.assignedStaffName || p.groupId?.staffName || colDisplayName || (key === 'BRANCH_STAFF' ? 'Branch Staff' : key)).trim();
     const amt = Number(p.amount || 0);
     const isDirectCa = Boolean(p.directToOfficeCa);
-    const s1ClosedAt = !isDirectCa && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession1ClosedAtMap, key) : undefined;
-    const s2ClosedAt = !isDirectCa && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession2ClosedAtMap, key) : undefined;
+    const methodKind = classifyDenomPayMethod(p.paymentMethod);
+    const isExplicitSettle =
+      settlementCreditPayIds.has(String(p._id)) ||
+      String(p.paymentMethod || '').toUpperCase() === 'SETTLEMENT' ||
+      String(p.receiptNumber || '').toUpperCase().startsWith('SETTLE') ||
+      /^Early Settlement/i.test(String(p.remarks || ''));
+    const isOfficeVaultClosure =
+      !isDirectCa &&
+      methodKind === 'CASH' &&
+      isOfficeVaultClosurePayment(p, breakdownResolver, officeRefundSets, settlementCreditPayIds);
+
+    const s1ClosedAt = !isDirectCa && !isOfficeVaultClosure && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession1ClosedAtMap, key) : undefined;
+    const s2ClosedAt = !isDirectCa && !isOfficeVaultClosure && key !== 'BRANCH_STAFF' ? getClosedAtForKey(todaySession2ClosedAtMap, key) : undefined;
     const latestStaffClosedAt = s2ClosedAt || s1ClosedAt || undefined;
     const recordedAtDt = new Date(p.createdAt || p.paymentDate);
     const recordedMs = recordedAtDt.getTime();
-    const methodKind = classifyDenomPayMethod(p.paymentMethod);
 
     const afterVaultClose = Boolean(vaultClosedAtRaw && recordedMs > vaultClosedAtRaw.getTime());
 
     let sessionNumber: 1 | 2 = 1;
-    let sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' = isDirectCa ? 'DIRECT_OFFICE_CA' : 'SESSION_1';
-    if (!isDirectCa && s1ClosedAt && recordedMs > s1ClosedAt.getTime()) {
+    let sessionTag: 'SESSION_1' | 'SESSION_2' | 'POST_CLOSE' | 'DIRECT_OFFICE_CA' | 'OFFICE_COUNTER' = isDirectCa
+      ? 'DIRECT_OFFICE_CA'
+      : isOfficeVaultClosure
+      ? (afterVaultClose ? 'POST_CLOSE' : 'OFFICE_COUNTER')
+      : 'SESSION_1';
+    if (!isDirectCa && !isOfficeVaultClosure && s1ClosedAt && recordedMs > s1ClosedAt.getTime()) {
       sessionNumber = 2;
       if ((s2ClosedAt && recordedMs > s2ClosedAt.getTime()) || afterVaultClose) {
         sessionTag = 'POST_CLOSE';
       } else {
         sessionTag = 'SESSION_2';
       }
-    } else if (!isDirectCa && afterVaultClose) {
+    } else if (!isDirectCa && !isOfficeVaultClosure && afterVaultClose) {
       sessionTag = 'POST_CLOSE';
     }
 
-    const afterStaffClose = !isDirectCa && Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
+    const afterStaffClose = !isDirectCa && !isOfficeVaultClosure && Boolean(latestStaffClosedAt && recordedMs > latestStaffClosedAt.getTime());
     const isAfterAnyClose = afterStaffClose || afterVaultClose;
     const unapprovedRolledOut =
       !isDirectCa &&
+      !isOfficeVaultClosure &&
       !isAfterAnyClose &&
       !isSettlementPaymentDoc(p, settlementCreditPayIds) &&
       (todayMetaForRoll.hasRolloverTrigger || autoRollUnapprovedPastDay) &&
-      classifyPaymentRolloverOut(p, todayMetaForRoll, breakdownResolver, false, autoRollUnapprovedPastDay) === 'UNAPPROVED_HANDOVER';
+      classifyPaymentRolloverOut(p, todayMetaForRoll, breakdownResolver, false, autoRollUnapprovedPastDay, officeRefundSets, settlementCreditPayIds) === 'UNAPPROVED_HANDOVER';
 
     const custObj = p.customerId && typeof p.customerId === 'object' ? p.customerId : p.loanId?.customerId;
     breakdownPayments.push({
@@ -2821,8 +2931,10 @@ async function computeStaffAndDayBreakdown(
       customerName: custObj?.name || 'Customer',
       customerPhone: custObj?.phone || '',
       groupName: p.groupId?.name || 'Unknown Group',
-      staffName: rawName,
-      staffKey: key,
+      assignedStaffName: rawName !== 'Branch Staff' ? rawName : (p.loanId?.assignedStaffName || p.groupId?.staffName || '—'),
+      collectedByName: colDisplayName || rawName,
+      staffName: isOfficeVaultClosure ? (colDisplayName ? `${colDisplayName} (Office)` : 'Office Vault') : rawName,
+      staffKey: isOfficeVaultClosure ? 'OFFICE_COUNTER' : key,
       paymentMethod: String(p.paymentMethod || 'CASH').toUpperCase(),
       directToOfficeCa: isDirectCa,
       referenceNo: p.referenceNo || '',
@@ -2846,7 +2958,7 @@ async function computeStaffAndDayBreakdown(
     if (isAfterAnyClose) afterAnyCloseTotal += amt;
     else if (!unapprovedRolledOut) beforeCloseTotal += amt;
 
-    if (isDirectCa || key === 'BRANCH_STAFF') continue;
+    if (isDirectCa || isOfficeVaultClosure || key === 'BRANCH_STAFF') continue;
     const entry = ensureStaffEntry(key, rawName);
 
     if (sessionTag === 'SESSION_1') {
@@ -2878,39 +2990,176 @@ async function computeStaffAndDayBreakdown(
       lid &&
       methodKind === 'CASH' &&
       (sessionTag === 'SESSION_1' || sessionTag === 'SESSION_2') &&
-      !(p.loanId as any)?.savingsReturnedBy &&
       !/Held for later return/i.test(String(p.remarks || ''))
     ) {
-      const isExplicitSettle =
-        settlementCreditPayIds.has(String(p._id)) ||
-        String(p.paymentMethod || '').toUpperCase() === 'SETTLEMENT' ||
-        String(p.receiptNumber || '').toUpperCase().startsWith('SETTLE') ||
-        /^Early Settlement/i.test(String(p.remarks || ''));
-      const prevMatch = cashSettlementSessionByLoan.get(lid);
-      // Match both pre-close settlements and normal full-cycle closure collections; prefer explicit settlement or S2/latest closure payment
-      if (!prevMatch || isExplicitSettle || sessionNumber >= prevMatch.sessionNumber) {
-        cashSettlementSessionByLoan.set(lid, { staffKey: key, sessionNumber });
+      const savRetBy = (p.loanId as any)?.savingsReturnedBy;
+      const savRetRole = savRetBy ? resolveUserRoleFromMap(savRetBy, userRoleById, byId) : '';
+      const staffRefundInfo = sameDayStaffRefundByLoan.get(lid);
+      const returnedByExplicitVault = Boolean(
+        officeRefundSets.officeExplicitVaultPayIds.has(String(p._id)) ||
+        (!isExplicitSettle && officeRefundSets.officeExplicitVaultLoanSet.has(lid)) ||
+        ((p.loanId as any)?.savingsReturnSource === 'BRANCH_VAULT' && !staffRefundInfo?.explicitStaffSource)
+      );
+      const returnedByNonStaffLegacy = Boolean(savRetBy && (!savRetRole || savRetRole !== 'COLLECTION_STAFF') && !staffRefundInfo?.explicitStaffSource);
+      const applicableRefund = returnedByExplicitVault || returnedByNonStaffLegacy
+        ? 0
+        : isExplicitSettle
+        ? (sameDayAnyCashRefundByLoan.get(lid) || 0)
+        : (staffRefundInfo?.amount || 0);
+      if (applicableRefund > 0) {
+        const prevMatch = cashSettlementSessionByLoan.get(lid);
+        // Match explicit settlements or field-staff closure refunds; prefer explicit settlement or S2/latest closure payment
+        if (!prevMatch || isExplicitSettle || sessionNumber >= prevMatch.sessionNumber) {
+          cashSettlementSessionByLoan.set(lid, { staffKey: key, sessionNumber, refundAmt: applicableRefund });
+        }
       }
     }
   }
 
-  for (const [loanIdStr, refundAmt] of sameDayRefundByLoan.entries()) {
-    const target = cashSettlementSessionByLoan.get(loanIdStr);
-    if (!target || !(refundAmt > 0)) continue;
+  const deductedRefundTargetByLoan = new Map<string, { staffName: string; staffKey: string; sessionNumber: 1 | 2; deductedAmount: number }>();
+
+  for (const [loanIdStr, target] of cashSettlementSessionByLoan.entries()) {
+    if (!target || !(target.refundAmt > 0)) continue;
     const entry = result[target.staffKey];
     if (!entry) continue;
     const sessObj = target.sessionNumber === 2 ? entry.session2 : entry.session1;
-    const ded = Math.min(Math.max(0, sessObj.cashTotal), refundAmt);
-    if (ded <= 0) continue;
+    const ded = target.refundAmt;
     sessObj.savingsRefundDeduction += ded;
     sessObj.cashTotal -= ded;
     sessObj.total -= ded;
     if (target.sessionNumber === 1) {
       entry.savingsRefundDeduction += ded;
-      entry.cashTotal = Math.max(0, entry.cashTotal - ded);
-      entry.total = Math.max(0, entry.total - ded);
+      entry.cashTotal -= ded;
+      entry.total -= ded;
     }
+    deductedRefundTargetByLoan.set(loanIdStr, {
+      staffName: entry.staffName,
+      staffKey: target.staffKey,
+      sessionNumber: target.sessionNumber,
+      deductedAmount: ded
+    });
   }
+
+  // Standalone /return-savings (no same-day payment) where Manager explicitly selected STAFF_HANDOVER
+  const standaloneStaffRefundIds = Array.from(sameDayStaffRefundByLoan.entries())
+    .filter(([lid, info]) => !cashSettlementSessionByLoan.has(lid) && info.explicitStaffSource && info.amount > 0)
+    .map(([lid]) => lid);
+  const allRefundLoanIds = Array.from(new Set(allRefundTxs.map((t) => String(t.relatedEntityId || '')).filter(Boolean)));
+  const refundLoanDocs = allRefundLoanIds.length > 0
+    ? await Loan.find({ _id: { $in: allRefundLoanIds } })
+        .select('loanNumber customerId groupId assignedStaffId assignedStaffName savingsReturnMethod savingsReturnSource savingsReturnedBy')
+        .populate('customerId', 'name phone')
+        .populate('groupId', 'name groupCode staffId staffName')
+        .lean()
+    : [];
+  const refundLoanMap = new Map<string, any>((refundLoanDocs as any[]).map((l) => [String(l._id), l]));
+
+  for (const lid of standaloneStaffRefundIds) {
+    const info = sameDayStaffRefundByLoan.get(lid);
+    const lDoc = refundLoanMap.get(lid);
+    if (!info || !lDoc) continue;
+    if (vaultClosedAtRaw && info.createdMs > vaultClosedAtRaw.getTime()) continue;
+    const sk = resolveStaffKey(lDoc, lDoc.groupId);
+    if (!sk || !result[sk]) continue;
+    const entry = result[sk];
+    const s1ClosedAt = getClosedAtForKey(todaySession1ClosedAtMap, sk);
+    const s2ClosedAt = getClosedAtForKey(todaySession2ClosedAtMap, sk);
+    const targetSessNum: 1 | 2 = s1ClosedAt && info.createdMs > s1ClosedAt.getTime() ? 2 : 1;
+    if (targetSessNum === 2 && s2ClosedAt && info.createdMs > s2ClosedAt.getTime()) continue;
+    const sessObj = targetSessNum === 2 ? entry.session2 : entry.session1;
+    const ded = info.amount;
+    sessObj.savingsRefundDeduction += ded;
+    sessObj.cashTotal -= ded;
+    sessObj.total -= ded;
+    if (targetSessNum === 1) {
+      entry.savingsRefundDeduction += ded;
+      entry.cashTotal -= ded;
+      entry.total -= ded;
+    }
+    deductedRefundTargetByLoan.set(lid, {
+      staffName: entry.staffName,
+      staffKey: sk,
+      sessionNumber: targetSessNum,
+      deductedAmount: ded
+    });
+  }
+
+  for (const entry of Object.values(result)) {
+    for (const s of [entry.session1, entry.session2]) {
+      s.submittableTotal = Math.max(0, Number(s.cashTotal || 0)) + Number(s.digitalTotal || 0);
+      s.reimburseAmount = Math.max(0, -Number(s.cashTotal || 0));
+    }
+    entry.submittableTotal = Math.max(0, Number(entry.cashTotal || 0)) + Number(entry.digitalTotal || 0);
+    entry.reimburseAmount = Math.max(0, -Number(entry.cashTotal || 0));
+  }
+
+  const savingsRefunds = allRefundTxs.map((stx: any) => {
+    const lid = String(stx.relatedEntityId || '');
+    const lDoc = refundLoanMap.get(lid);
+    const dedInfo = deductedRefundTargetByLoan.get(lid);
+    const creatorIdStr = stx.createdById ? String(stx.createdById._id || stx.createdById) : '';
+    const issuedByName = (creatorIdStr && userNameMap.get(creatorIdStr)) || 'Branch Manager';
+    const issuedByRole = resolveUserRoleFromMap(stx.createdById, userRoleById, byId) || '';
+    const assignedStaffKey = lDoc ? (resolveStaffKey(lDoc, lDoc.groupId) || '') : '';
+    const assignedStaffName =
+      (assignedStaffKey && result[assignedStaffKey]?.staffName) ||
+      lDoc?.assignedStaffName ||
+      lDoc?.groupId?.staffName ||
+      '—';
+    const custObj = lDoc?.customerId && typeof lDoc.customerId === 'object' ? lDoc.customerId : null;
+    const grpObj = lDoc?.groupId && typeof lDoc.groupId === 'object' ? lDoc.groupId : null;
+    const acctType = stx.accountType || 'CASH';
+    const recordedDt = stx.createdAt ? new Date(stx.createdAt) : startOfDay;
+    const afterVault = Boolean(vaultClosedAtRaw && recordedDt.getTime() > vaultClosedAtRaw.getTime());
+    const effSource: 'STAFF_HANDOVER' | 'BRANCH_VAULT' | 'BANK_CA' =
+      acctType !== 'CASH'
+        ? 'BANK_CA'
+        : dedInfo && dedInfo.deductedAmount > 0
+        ? 'STAFF_HANDOVER'
+        : 'BRANCH_VAULT';
+    return {
+      id: String(stx._id),
+      loanId: lid,
+      loanNumber: lDoc?.loanNumber || stx.vNo || '',
+      customerName: custObj?.name || 'Customer',
+      customerPhone: custObj?.phone || '',
+      groupName: grpObj?.name || String(stx.category || '').replace(/^SAVINGS RETURN REFUND\s*-\s*/i, '') || 'Group',
+      assignedStaffName,
+      assignedStaffKey,
+      issuedByName,
+      issuedByRole,
+      accountType: acctType,
+      paymentMethod: lDoc?.savingsReturnMethod || (acctType === 'BANK' ? 'BANK_TRANSFER' : 'CASH'),
+      amount: Number(stx.amount || 0),
+      recordedAt: recordedDt,
+      afterVaultClose: afterVault,
+      savingsReturnSource: effSource,
+      deductedFromStaff: Boolean(dedInfo && dedInfo.deductedAmount > 0),
+      deductedStaffName: dedInfo?.staffName || '',
+      deductedSessionNumber: dedInfo?.sessionNumber || null,
+      deductedAmount: dedInfo?.deductedAmount || 0
+    };
+  });
+  savingsRefunds.sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
+
+  const officeCounterPre = breakdownPayments.filter((p) => p.sessionTag === 'OFFICE_COUNTER' && !p.afterVaultClose);
+  const officeCounterPost = breakdownPayments.filter((p) => p.staffKey === 'OFFICE_COUNTER' && p.afterVaultClose);
+  const directCaPre = breakdownPayments.filter((p) => Boolean(p.directToOfficeCa) && !p.afterVaultClose);
+  const vaultRefundPre = savingsRefunds.filter((r) => r.savingsReturnSource === 'BRANCH_VAULT' && !r.afterVaultClose);
+  const vaultRefundPost = savingsRefunds.filter((r) => r.savingsReturnSource === 'BRANCH_VAULT' && r.afterVaultClose);
+  const officeCounterCashTotal = officeCounterPre.reduce((s, p) => s + Number(p.amount || 0), 0);
+  const vaultRefundTotal = vaultRefundPre.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const officeSummary = {
+    officeCounterCount: officeCounterPre.length,
+    officeCounterCashTotal,
+    directOfficeCaCount: directCaPre.length,
+    directOfficeCaTotal: directCaPre.reduce((s, p) => s + Number(p.amount || 0), 0),
+    vaultRefundCount: vaultRefundPre.length,
+    vaultRefundTotal,
+    postCloseOfficeCounterTotal: officeCounterPost.reduce((s, p) => s + Number(p.amount || 0), 0),
+    postCloseVaultRefundTotal: vaultRefundPost.reduce((s, r) => s + Number(r.amount || 0), 0),
+    netOfficeCashImpact: officeCounterCashTotal - vaultRefundTotal
+  };
 
   breakdownPayments.sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
 
@@ -2927,9 +3176,55 @@ async function computeStaffAndDayBreakdown(
       afterVaultCloseTotal,
       carriedInTotal: carriedInEntries.reduce((s, e) => s + Number(e.amount || 0), 0),
       carriedInPayments: carriedInEntries,
-      payments: breakdownPayments
+      payments: breakdownPayments,
+      savingsRefunds,
+      officeSummary
     }
   };
+}
+
+export async function validateStaffCashCoversSavingsRefund(opts: {
+  branchId: any;
+  loan: any;
+  transactionDate: Date;
+  refundAmt: number;
+  currentCashInflow?: number;
+  allowNegativeOutOfPocket?: boolean;
+}): Promise<void> {
+  const { branchId, loan, transactionDate, refundAmt, currentCashInflow = 0, allowNegativeOutOfPocket = false } = opts;
+  if (!(refundAmt > 0)) return;
+  const dateKey = new Date(transactionDate || Date.now()).toISOString().split('T')[0];
+  const startOfDay = new Date(`${dateKey}T00:00:00.000Z`);
+  const endOfDay = new Date(`${dateKey}T23:59:59.999Z`);
+  const resolver = await buildBranchStaffResolver(branchId);
+  const staffKey = resolver.resolveStaffKey(loan, loan?.groupId);
+  if (!staffKey || !resolver.byNormName.has(staffKey)) {
+    const err: any = new Error('Cannot deduct savings refund from staff handover: loan is not assigned to an active field collection staff. Choose "Paid from Branch Vault" instead.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const { staffTotals } = await computeStaffAndDayBreakdown(branchId, startOfDay, endOfDay);
+  const entry =
+    staffTotals[staffKey] ||
+    lookupUnambiguousStaffEntry(
+      Object.entries(staffTotals).map(([k, v]) => [k, v] as [string, StaffDaySummary]),
+      staffKey
+    );
+  if (entry?.s2ClosedAt) {
+    const err: any = new Error(`Cannot deduct ₹${refundAmt.toLocaleString('en-IN')} from ${entry.staffName}'s handover: Session #1 and Session #2 on ${dateKey} are already approved. Choose "Paid from Branch Vault" instead.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const activeSessNum: 1 | 2 = entry?.s1ClosedAt ? 2 : 1;
+  const activeSess = activeSessNum === 2 ? entry?.session2 : entry?.session1;
+  const availableCash = Number(activeSess?.cashTotal || 0) + Math.max(0, Number(currentCashInflow || 0));
+  if (!allowNegativeOutOfPocket && availableCash + 0.001 < refundAmt) {
+    const err: any = new Error(
+      `Cannot deduct ₹${refundAmt.toLocaleString('en-IN')} from ${entry?.staffName || staffKey}'s Session #${activeSessNum} cash handover: available cash is only ₹${Math.max(0, availableCash).toLocaleString('en-IN')}. Choose "Paid from Branch Vault" instead.`
+    );
+    err.statusCode = 400;
+    throw err;
+  }
 }
 
 async function computeStaffCollectedTotalsForDate(
@@ -3135,6 +3430,12 @@ router.get('/denominations', async (req: Request, res: Response) => {
       : rawCarriedInPayments;
     visibleCarriedIn.sort((a: any, b: any) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
 
+    const rawSavingsRefunds = perBranch.flatMap(r => (r.collectionBreakdown as any)?.savingsRefunds || []);
+    const visibleSavingsRefunds = isCollectionStaffUser
+      ? rawSavingsRefunds.filter((sr: any) => isSameOrUnambiguousSingleWordStaff(sr.deductedStaffName ? normalizeStaffNameKey(sr.deductedStaffName) : sr.assignedStaffKey, userNormName))
+      : rawSavingsRefunds;
+    visibleSavingsRefunds.sort((a: any, b: any) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
+
     const mergedBreakdown = {
       vaultClosedAt: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedAt || null) : null,
       vaultClosedByName: perBranch.length === 1 ? (perBranch[0].collectionBreakdown?.vaultClosedByName || '') : '',
@@ -3148,7 +3449,44 @@ router.get('/denominations', async (req: Request, res: Response) => {
       carriedInPayments: visibleCarriedIn,
       directOfficeCaTotal: visiblePayments.filter(p => Boolean(p.directToOfficeCa)).reduce((s, p) => s + p.amount, 0),
       directOfficeCaCount: visiblePayments.filter(p => Boolean(p.directToOfficeCa)).length,
-      payments: visiblePayments
+      payments: visiblePayments,
+      savingsRefunds: visibleSavingsRefunds,
+      savingsRefundSummary: {
+        count: visibleSavingsRefunds.length,
+        totalAmount: visibleSavingsRefunds.reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+        staffDeductedTotal: visibleSavingsRefunds.reduce((s: number, r: any) => s + Number(r.deductedAmount || 0), 0),
+        branchVaultTotal: visibleSavingsRefunds.filter((r: any) => r.savingsReturnSource === 'BRANCH_VAULT').reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+        bankTotal: visibleSavingsRefunds.filter((r: any) => r.savingsReturnSource === 'BANK_CA').reduce((s: number, r: any) => s + Number(r.amount || 0), 0)
+      },
+      officeSummary: isCollectionStaffUser
+        ? undefined
+        : perBranch.reduce(
+            (acc, r) => {
+              const os: any = (r.collectionBreakdown as any)?.officeSummary;
+              if (!os) return acc;
+              acc.officeCounterCount += Number(os.officeCounterCount || 0);
+              acc.officeCounterCashTotal += Number(os.officeCounterCashTotal || 0);
+              acc.directOfficeCaCount += Number(os.directOfficeCaCount || 0);
+              acc.directOfficeCaTotal += Number(os.directOfficeCaTotal || 0);
+              acc.vaultRefundCount += Number(os.vaultRefundCount || 0);
+              acc.vaultRefundTotal += Number(os.vaultRefundTotal || 0);
+              acc.postCloseOfficeCounterTotal += Number(os.postCloseOfficeCounterTotal || 0);
+              acc.postCloseVaultRefundTotal += Number(os.postCloseVaultRefundTotal || 0);
+              acc.netOfficeCashImpact += Number(os.netOfficeCashImpact || 0);
+              return acc;
+            },
+            {
+              officeCounterCount: 0,
+              officeCounterCashTotal: 0,
+              directOfficeCaCount: 0,
+              directOfficeCaTotal: 0,
+              vaultRefundCount: 0,
+              vaultRefundTotal: 0,
+              postCloseOfficeCounterTotal: 0,
+              postCloseVaultRefundTotal: 0,
+              netOfficeCashImpact: 0
+            }
+          )
     };
 
     const currentSystemBalance = perBranch.reduce((s, r) => s + (r.closingBalance || 0), 0);
@@ -3163,20 +3501,26 @@ router.get('/denominations', async (req: Request, res: Response) => {
     const approvedStaffCaTotal = perBranch.reduce((s, r) => s + (r.approvedStaffCaTotal || 0), 0);
     const caAutoSynced = perBranch.some(r => r.caAutoSynced);
 
-    const mergeSess = (a: StaffSessionBreakdown, b: StaffSessionBreakdown): StaffSessionBreakdown => ({
-      sessionNumber: a.sessionNumber,
-      unlocked: a.unlocked || b.unlocked,
-      grossTotal: (a.grossTotal || 0) + (b.grossTotal || 0),
-      savingsRefundDeduction: (a.savingsRefundDeduction || 0) + (b.savingsRefundDeduction || 0),
-      total: a.total + b.total,
-      todayCollectedTotal: a.todayCollectedTotal + b.todayCollectedTotal,
-      carriedForwardTotal: a.carriedForwardTotal + b.carriedForwardTotal,
-      cashTotal: a.cashTotal + b.cashTotal,
-      caTotal: a.caTotal + b.caTotal,
-      upiTotal: a.upiTotal + b.upiTotal,
-      digitalTotal: a.digitalTotal + b.digitalTotal,
-      closedAt: a.closedAt || b.closedAt
-    });
+    const mergeSess = (a: StaffSessionBreakdown, b: StaffSessionBreakdown): StaffSessionBreakdown => {
+      const baseCash = Number(a.cashTotal || 0) + Number(b.cashTotal || 0);
+      const baseDigital = Number(a.digitalTotal || 0) + Number(b.digitalTotal || 0);
+      return {
+        sessionNumber: a.sessionNumber,
+        unlocked: a.unlocked || b.unlocked,
+        grossTotal: (a.grossTotal || 0) + (b.grossTotal || 0),
+        savingsRefundDeduction: (a.savingsRefundDeduction || 0) + (b.savingsRefundDeduction || 0),
+        total: a.total + b.total,
+        submittableTotal: Math.max(0, baseCash) + baseDigital,
+        reimburseAmount: Math.max(0, -baseCash),
+        todayCollectedTotal: a.todayCollectedTotal + b.todayCollectedTotal,
+        carriedForwardTotal: a.carriedForwardTotal + b.carriedForwardTotal,
+        cashTotal: baseCash,
+        caTotal: a.caTotal + b.caTotal,
+        upiTotal: a.upiTotal + b.upiTotal,
+        digitalTotal: baseDigital,
+        closedAt: a.closedAt || b.closedAt
+      };
+    };
 
     const mergedStaffExpected: Record<string, StaffDaySummary> = {};
     for (const r of perBranch) {
@@ -3203,6 +3547,9 @@ router.get('/denominations', async (req: Request, res: Response) => {
           mergedStaffExpected[k].closedAt = mergedStaffExpected[k].s2ClosedAt || mergedStaffExpected[k].s1ClosedAt;
           mergedStaffExpected[k].session1 = mergeSess(mergedStaffExpected[k].session1, v.session1);
           mergedStaffExpected[k].session2 = mergeSess(mergedStaffExpected[k].session2, v.session2);
+          mergedStaffExpected[k].submittableTotal =
+            Math.max(0, mergedStaffExpected[k].cashTotal) + mergedStaffExpected[k].digitalTotal;
+          mergedStaffExpected[k].reimburseAmount = Math.max(0, -mergedStaffExpected[k].cashTotal);
         }
       }
     }
@@ -3544,15 +3891,33 @@ router.post('/denominations', async (req: Request, res: Response) => {
         const expectedEntryObj = resolveExpectedEntry(incoming.staffName);
         const expectedSessObj = sessNum === 2 ? expectedEntryObj?.session2 : expectedEntryObj?.session1;
         const expectedTotal = Number(expectedSessObj?.total ?? (sessNum === 1 ? expectedEntryObj?.total : 0) ?? 0);
+        const expectedCashTotal = Number(expectedSessObj?.cashTotal ?? (sessNum === 1 ? expectedEntryObj?.cashTotal : 0) ?? 0);
+        const expectedDigitalTotal = Number(expectedSessObj?.digitalTotal ?? (sessNum === 1 ? expectedEntryObj?.digitalTotal : 0) ?? 0);
+        const expectedSubmittableTotal = expectedCashTotal < 0 ? expectedDigitalTotal : expectedTotal;
         const expectedCaTotal = Number(expectedSessObj?.caTotal ?? (sessNum === 1 ? expectedEntryObj?.caTotal : 0) ?? 0);
         const enteredCaAcc = Number(incoming.caAcc || 0);
+        const physicalSubmitted =
+          (Number(incoming.notes500 || 0) * 500) +
+          (Number(incoming.notes200 || 0) * 200) +
+          (Number(incoming.notes100 || 0) * 100) +
+          (Number(incoming.notes50 || 0) * 50) +
+          (Number(incoming.notes20 || 0) * 20) +
+          (Number(incoming.notes10 || 0) * 10) +
+          Number(incoming.coins || 0);
 
-        // Enforce strict match with collected amount (and CA Acc) for collection staff, and for any non-zero manager entry
-        if (isCollectionStaffUser || entryTotal > 0) {
-          if (Math.abs(entryTotal - expectedTotal) >= 1) {
-            const diff = entryTotal - expectedTotal;
+        // Enforce strict match with collected amount (or ₹0 cash + digital when excess savings refund made net cash < 0)
+        if (isCollectionStaffUser || entryTotal > 0 || Boolean((incoming as any)?.explicitSubmit)) {
+          if (expectedCashTotal < 0 && physicalSubmitted > 0) {
             const err: any = new Error(
-              `Session #${sessNum} denomination total for ${incoming.staffName} (₹${entryTotal.toLocaleString('en-IN')}) must match collected amount (₹${expectedTotal.toLocaleString('en-IN')}). Difference: ${diff > 0 ? '+' : ''}₹${diff.toLocaleString('en-IN')}.`
+              `Session #${sessNum} cash handover for ${incoming.staffName} is negative (Office owes ₹${Math.abs(expectedCashTotal).toLocaleString('en-IN')}). Submit ₹0 cash notes.`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+          if (Math.abs(entryTotal - expectedSubmittableTotal) >= 1) {
+            const diff = entryTotal - expectedSubmittableTotal;
+            const err: any = new Error(
+              `Session #${sessNum} denomination total for ${incoming.staffName} (₹${entryTotal.toLocaleString('en-IN')}) must match collected amount (₹${expectedSubmittableTotal.toLocaleString('en-IN')}). Difference: ${diff > 0 ? '+' : ''}₹${diff.toLocaleString('en-IN')}.`
             );
             err.statusCode = 400;
             throw err;
@@ -3731,30 +4096,14 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
 
     let earliestInvalidateDate: Date = startOfDay;
     const updated = await withTenant(branchId, async () => {
-      const [doc, breakdown] = await Promise.all([
+      const [existingReviewDoc, breakdown] = await Promise.all([
         Denomination.findOne({ branchId, date: { $gte: startOfDay, $lte: endOfDay } }),
         computeStaffAndDayBreakdown(branchId, startOfDay, endOfDay)
       ]);
       const expectedMap = breakdown.staffTotals;
-      if (!doc) {
-        const err: any = new Error('No denomination submission found for this date');
-        err.statusCode = 404;
-        throw err;
-      }
-
+      let doc = existingReviewDoc;
       const targetKey = normalizeStaffNameKey(staffName);
-      const idx = (doc.staffDenominations || []).findIndex(
-        (s: any) =>
-          normalizeStaffNameKey(s.staffName) === targetKey &&
-          (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
-      );
-      if (idx === -1) {
-        const err: any = new Error(`No Session #${sessNum} denomination handover found for ${staffName} on this date`);
-        err.statusCode = 404;
-        throw err;
-      }
 
-      const entry: any = doc.staffDenominations[idx];
       let matchedKey = '';
       let matchedExpected: StaffDaySummary | undefined;
       if (expectedMap[targetKey]) {
@@ -3772,12 +4121,79 @@ router.post('/denominations/review', async (req: Request, res: Response) => {
       }
       const expectedSess = sessNum === 2 ? matchedExpected?.session2 : matchedExpected?.session1;
       const expectedTotal = Number(expectedSess?.total ?? (sessNum === 1 ? matchedExpected?.total : 0) ?? 0);
+      const expectedCashTotal = Number(expectedSess?.cashTotal ?? (sessNum === 1 ? matchedExpected?.cashTotal : 0) ?? 0);
+      const expectedDigitalTotal = Number(expectedSess?.digitalTotal ?? (sessNum === 1 ? matchedExpected?.digitalTotal : 0) ?? 0);
+      const expectedSubmittableTotal = expectedCashTotal < 0 ? expectedDigitalTotal : expectedTotal;
       const expectedCaTotal = Number(expectedSess?.caTotal ?? (sessNum === 1 ? matchedExpected?.caTotal : 0) ?? 0);
 
+      let idx = doc
+        ? (doc.staffDenominations || []).findIndex(
+            (s: any) =>
+              normalizeStaffNameKey(s.staffName) === targetKey &&
+              (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === sessNum
+          )
+        : -1;
+
+      if (idx === -1) {
+        if (action === 'APPROVE' && expectedCashTotal < 0 && expectedDigitalTotal === 0) {
+          if (sessNum === 2) {
+            const s1Entry = (doc?.staffDenominations || []).find(
+              (s: any) =>
+                normalizeStaffNameKey(s.staffName) === targetKey &&
+                (Number(s.sessionNumber || 1) === 2 ? 2 : 1) === 1
+            );
+            if (!s1Entry || s1Entry.approvalStatus !== 'APPROVED') {
+              const err: any = new Error(`Session #1 handover for ${staffName} must be approved before settling Session #2.`);
+              err.statusCode = 400;
+              throw err;
+            }
+          }
+          if (!doc) {
+            doc = new Denomination({
+              branchId,
+              date: startOfDay,
+              notes500: 0, notes200: 0, notes100: 0, notes50: 0, notes20: 0, notes10: 0,
+              coins: 0, sbAcc: 0, caAcc: 0,
+              staffDenominations: []
+            });
+          }
+          doc.staffDenominations.push({
+            staffName: matchedExpected?.staffName || staffName,
+            sessionNumber: sessNum,
+            notes500: 0, notes200: 0, notes100: 0, notes50: 0, notes20: 0, notes10: 0,
+            coins: 0, sbAcc: 0, caAcc: 0,
+            total: 0,
+            expectedCollectionTotal: expectedTotal,
+            carriedForwardFromPrevDay: sessNum === 1 ? Number(matchedExpected?.carriedForwardTotal || 0) : 0,
+            submittedById: req.user?.id,
+            submittedByName: req.user?.name || 'Manager',
+            submittedAt: new Date(),
+            remarks: `Excess savings refund settled & approved by Office (Reimburse ₹${Math.abs(expectedCashTotal).toLocaleString('en-IN')})`
+          } as any);
+          idx = doc.staffDenominations.length - 1;
+        } else if (!doc) {
+          const err: any = new Error('No denomination submission found for this date');
+          err.statusCode = 404;
+          throw err;
+        } else {
+          const err: any = new Error(`No Session #${sessNum} denomination handover found for ${staffName} on this date`);
+          err.statusCode = 404;
+          throw err;
+        }
+      }
+
+      if (!doc) {
+        const err: any = new Error('No denomination submission found for this date');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const entry: any = doc.staffDenominations[idx];
+
       if (action === 'APPROVE') {
-        if (Math.abs(Number(entry.total || 0) - expectedTotal) >= 1) {
+        if (Math.abs(Number(entry.total || 0) - expectedSubmittableTotal) >= 1) {
           const err: any = new Error(
-            `Cannot approve: ${entry.staffName} Session #${sessNum} handover total (₹${Number(entry.total || 0).toLocaleString('en-IN')}) does not match collected amount (₹${expectedTotal.toLocaleString('en-IN')}).`
+            `Cannot approve: ${entry.staffName} Session #${sessNum} handover total (₹${Number(entry.total || 0).toLocaleString('en-IN')}) does not match collected amount (₹${expectedSubmittableTotal.toLocaleString('en-IN')}).`
           );
           err.statusCode = 400;
           throw err;

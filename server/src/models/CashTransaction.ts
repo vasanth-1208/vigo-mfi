@@ -23,6 +23,7 @@ export interface ICashTransaction extends Document {
   description: string;
   runningBalance: number;
   createdById: mongoose.Types.ObjectId | null;
+  savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -44,7 +45,8 @@ const CashTransactionSchema: Schema = new Schema(
     relatedEntityId: { type: Schema.Types.ObjectId, default: null },
     description: { type: String, default: '' },
     runningBalance: { type: Number, required: true },
-    createdById: { type: Schema.Types.ObjectId, ref: 'User', default: null }
+    createdById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    savingsReturnSource: { type: String, enum: ['BRANCH_VAULT', 'STAFF_HANDOVER', null], default: null }
   },
   { timestamps: true }
 );

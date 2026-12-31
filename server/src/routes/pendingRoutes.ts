@@ -13,7 +13,7 @@ import { createNotification } from '../services/notificationService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { getPendingOverdueRegister, PendingOverdueSummary } from '../services/pendingService';
-import { invalidateLedgerCache } from './cashbookRoutes';
+import { invalidateLedgerCache, validateStaffCashCoversSavingsRefund } from './cashbookRoutes';
 import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
 import { withTenant, withPrimary } from '../config/tenantContext';
 import { authenticate } from '../middleware/auth';
@@ -420,9 +420,29 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       paymentMethod = 'CASH',
       currentAccountId = '',
       referenceNo = '',
-      returnSavings = true
+      returnSavings = true,
+      savingsReturnSource = null,
+      collectionSource = null
     } = req.body;
     const shouldReturnSavings = returnSavings !== false && returnSavings !== 'false';
+    const rawPendSavSrc = String(savingsReturnSource || '').trim().toUpperCase();
+    const resolvedPendCashSavSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+      shouldReturnSavings && paymentMethod === 'CASH'
+        ? (req.user?.role === 'COLLECTION_STAFF'
+            ? 'STAFF_HANDOVER'
+            : rawPendSavSrc === 'STAFF_HANDOVER'
+            ? 'STAFF_HANDOVER'
+            : 'BRANCH_VAULT')
+        : null;
+    const rawPendColSrc = String(collectionSource || '').trim().toUpperCase();
+    const resolvedPendCashColSource: 'STAFF_HANDOVER' | 'BRANCH_VAULT' | null =
+      paymentMethod === 'CASH' && req.user?.role !== 'COLLECTION_STAFF'
+        ? (rawPendColSrc === 'BRANCH_VAULT' || rawPendColSrc === 'OFFICE' || rawPendColSrc === 'OFFICE_COUNTER'
+            ? 'BRANCH_VAULT'
+            : rawPendColSrc === 'STAFF_HANDOVER' || rawPendColSrc === 'STAFF'
+            ? 'STAFF_HANDOVER'
+            : null)
+        : null;
     const cleanRemarks = String(remarks || '').trim();
     const lookupId = id || loanId;
     if (!lookupId || !cleanRemarks) {
@@ -516,6 +536,22 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     if (loan && !isNaN(payAmt) && payAmt > 0) {
       const paymentDate = getIstTodayNoonUtc(); // Physical cash received today in IST
 
+      const pendSavAmt = Number(loan.savingsAmount) || 0;
+      if (
+        resolvedPendCashSavSource === 'STAFF_HANDOVER' &&
+        req.user?.role !== 'COLLECTION_STAFF' &&
+        pendSavAmt > 0 &&
+        loan.outstandingTotal - payAmt <= 0
+      ) {
+        await validateStaffCashCoversSavingsRefund({
+          branchId: loan.branchId,
+          loan,
+          transactionDate: paymentDate,
+          refundAmt: pendSavAmt,
+          currentCashInflow: resolvedPendCashColSource === 'BRANCH_VAULT' ? 0 : payAmt
+        });
+      }
+
       // Find overdue / pending installments in sequence
       const targetInsts = await Installment.find({
         loanId: loan._id,
@@ -590,6 +626,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
             amount: payAmt,
             paymentMethod,
             currentAccountId: currentAccountId || null,
+            collectionSource: resolvedPendCashColSource,
             referenceNo: referenceNo || '',
             remarks: `Delinquency Recovery: ${cleanRemarks}`,
             allocations
@@ -670,6 +707,8 @@ router.post('/follow-up', async (req: Request, res: Response) => {
             loan.savingsReturnMethod = paymentMethod;
             (loan as any).savingsReturnCurrentAccountId =
               paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+            (loan as any).savingsReturnedBy = req.user?.id || null;
+            (loan as any).savingsReturnSource = resolvedPendCashSavSource;
             await loan.save();
             await recordSavingsReturnRefundOnClosure({
               branchId: loan.branchId,
@@ -682,13 +721,16 @@ router.post('/follow-up', async (req: Request, res: Response) => {
               paymentMethod,
               currentAccountId,
               referenceNo,
-              createdById: req.user?.id
+              createdById: req.user?.id,
+              savingsReturnSource: resolvedPendCashSavSource
             });
           } else {
             loan.savingsReturned = false;
             loan.savingsReturnedDate = null;
             loan.savingsReturnMethod = '';
             (loan as any).savingsReturnCurrentAccountId = null;
+            (loan as any).savingsReturnedBy = null;
+            (loan as any).savingsReturnSource = null;
             await loan.save();
           }
         }

@@ -272,6 +272,7 @@ export const Loans: React.FC = () => {
   const [returnCaId, setReturnCaId] = useState('');
   const [returnDate, setReturnDate] = useState<string>(() => getIstDateString());
   const [returnRemarks, setReturnRemarks] = useState('');
+  const [returnSavingsSource, setReturnSavingsSource] = useState<'' | 'BRANCH_VAULT' | 'STAFF_HANDOVER'>('');
   const [search, setSearch] = useState<string>(() => String(initialNavFilters?.search ?? ''));
   const debouncedSearch = useDebounce(search, 300);
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(() =>
@@ -2037,6 +2038,7 @@ export const Loans: React.FC = () => {
                             setReturnCaId('');
                             setReturnDate(getIstDateString());
                             setReturnRemarks('');
+                            setReturnSavingsSource('');
                           }}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs cursor-pointer transition"
                         >
@@ -3357,6 +3359,47 @@ export const Loans: React.FC = () => {
                 />
               </div>
 
+              {returnMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF' && (() => {
+                const assignedStaffLabel = returnSavingsLoan.assignedStaffName || returnSavingsLoan.groupId?.staffName || 'Assigned Staff';
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-300 space-y-2">
+                    <label className="block text-[11px] font-black text-amber-950 uppercase tracking-wider">
+                      Where was ₹{Number(returnSavingsLoan.savingsAmount || 0).toLocaleString('en-IN')} cash paid from? *
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReturnSavingsSource('BRANCH_VAULT')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          returnSavingsSource === 'BRANCH_VAULT'
+                            ? 'bg-emerald-600 text-white border-emerald-700 font-black shadow-xs'
+                            : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>Paid from Branch Vault (Office Cash Box)</div>
+                        <div className={`text-[10px] ${returnSavingsSource === 'BRANCH_VAULT' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                          Does not reduce {assignedStaffLabel}&apos;s handover tally
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReturnSavingsSource('STAFF_HANDOVER')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          returnSavingsSource === 'STAFF_HANDOVER'
+                            ? 'bg-rose-700 text-white border-rose-800 font-black shadow-xs'
+                            : 'bg-white text-stone-800 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>Deduct from Staff Handover ({assignedStaffLabel})</div>
+                        <div className={`text-[10px] ${returnSavingsSource === 'STAFF_HANDOVER' ? 'text-rose-100' : 'text-stone-500'}`}>
+                          Reduces {assignedStaffLabel}&apos;s open S1/S2 handover (requires sufficient cash)
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Remarks (Optional)</label>
                 <input
@@ -3386,12 +3429,22 @@ export const Loans: React.FC = () => {
                   const firstCa = branchObj?.currentAccounts?.[0];
                   const chosenCaId = returnMethod === 'BANK_TRANSFER' ? (returnCaId || firstCa?._id || '') : '';
                   const savAmt = Number(returnSavingsLoan?.savingsAmount || 0);
+                  if (returnMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF' && !returnSavingsSource) {
+                    uiAlert(`Please select whether ₹${savAmt.toLocaleString('en-IN')} cash was paid from the Branch Vault or deducted from the Staff Handover.`);
+                    return;
+                  }
                   const custLabel = returnSavingsLoan?.customerId?.name || returnSavingsLoan?.customerName || 'Customer';
                   const loanLabel = formatShortLoanNumber(returnSavingsLoan?.loanNumber);
+                  const staffLbl = returnSavingsLoan?.assignedStaffName || returnSavingsLoan?.groupId?.staffName || 'Staff';
+                  const sourceSummary = returnMethod === 'BANK_TRANSFER'
+                    ? 'Bank Transfer (Current Account)'
+                    : returnSavingsSource === 'STAFF_HANDOVER'
+                    ? `Cash — Deducted from ${staffLbl}'s Handover`
+                    : 'Cash — Paid from Branch Vault (Office)';
                   const ok = await uiConfirm({
                     title: 'Return Customer Savings?',
                     subtitle: `${custLabel} • ${loanLabel}`,
-                    message: `Are you sure you want to return ₹${savAmt.toLocaleString('en-IN')} savings via ${returnMethod === 'BANK_TRANSFER' ? 'Bank Transfer (Current Account)' : 'Cash (Vault)'} on ${returnDate}?`,
+                    message: `Are you sure you want to return ₹${savAmt.toLocaleString('en-IN')} savings via ${sourceSummary} on ${returnDate}?`,
                     details: 'This records a debit outflow in the Cashbook Ledger and updates Branch / Vault balance.',
                     tone: 'warning',
                     confirmLabel: 'Yes, Return Savings'
@@ -3403,7 +3456,8 @@ export const Loans: React.FC = () => {
                       paymentMethod: returnMethod,
                       currentAccountId: chosenCaId || undefined,
                       returnDate,
-                      remarks: returnRemarks
+                      remarks: returnRemarks,
+                      ...(returnMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF' ? { savingsReturnSource: returnSavingsSource } : {})
                     }
                   });
                 }}

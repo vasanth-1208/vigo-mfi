@@ -14,7 +14,7 @@ import { AuditLog } from '../models/AuditLog';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
 import { getNextReceiptNumber } from '../services/receiptService';
 import { createNotification } from '../services/notificationService';
-import { invalidateLedgerCache, onLedgerCacheInvalidate } from './cashbookRoutes';
+import { invalidateLedgerCache, onLedgerCacheInvalidate, validateStaffCashCoversSavingsRefund } from './cashbookRoutes';
 import { tenantContext, withPrimary, withTenant } from '../config/tenantContext';
 import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedBranchId } from '../utils/branchScope';
 import { authenticate } from '../middleware/auth';
@@ -1959,6 +1959,8 @@ interface SingleCollectionInput {
   checkConflicts?: boolean;
   targetInstallmentOnly?: boolean;
   returnSavings?: boolean;
+  savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | string | null;
+  collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | string | null;
   collectionLocation?: unknown;
   user: any;
 }
@@ -2042,11 +2044,31 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     checkConflicts = false,
     targetInstallmentOnly = false,
     returnSavings = true,
+    savingsReturnSource = null,
+    collectionSource = null,
     collectionLocation,
     user
   } = input;
   const validCollectionLocation = buildValidCollectionLocation(collectionLocation);
   const shouldReturnSavings = returnSavings !== false && String(returnSavings) !== 'false';
+  const rawSavSrc = String(savingsReturnSource || '').trim().toUpperCase();
+  const resolvedCashSavSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+    shouldReturnSavings && paymentMethod === 'CASH'
+      ? (user?.role === 'COLLECTION_STAFF'
+          ? 'STAFF_HANDOVER'
+          : rawSavSrc === 'STAFF_HANDOVER'
+          ? 'STAFF_HANDOVER'
+          : 'BRANCH_VAULT')
+      : null;
+  const rawColSrc = String(collectionSource || '').trim().toUpperCase();
+  const resolvedCashColSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+    paymentMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF'
+      ? (rawColSrc === 'BRANCH_VAULT' || rawColSrc === 'OFFICE'
+          ? 'BRANCH_VAULT'
+          : rawColSrc === 'STAFF_HANDOVER' || rawColSrc === 'STAFF'
+          ? 'STAFF_HANDOVER'
+          : null)
+      : null;
 
   // Reject query-operator objects (e.g. { $ne: null }) before they reach a database filter
   if (clientMutationId && typeof clientMutationId !== 'string') {
@@ -2236,6 +2258,35 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
     };
   }
 
+  if (
+    resolvedCashSavSource === 'STAFF_HANDOVER' &&
+    user?.role !== 'COLLECTION_STAFF' &&
+    Number(loan.savingsAmount) > 0 &&
+    Math.max(0, loan.outstandingTotal - payAmt) <= 0
+  ) {
+    const preInstsForSav = await Installment.find({ loanId: loan._id, status: { $ne: 'WAIVED' } })
+      .select('paidAmount allocatedPrincipal allocatedInterest allocatedSavings')
+      .lean();
+    const { isSavingsCollected, refundAmt } = resolveCollectedSavingsRefund(loan, preInstsForSav as any[]);
+    if (isSavingsCollected && refundAmt > 0) {
+      try {
+        await validateStaffCashCoversSavingsRefund({
+          branchId: loan.branchId,
+          loan,
+          transactionDate: paymentDate,
+          refundAmt,
+          currentCashInflow: resolvedCashColSource === 'BRANCH_VAULT' ? 0 : payAmt,
+          allowNegativeOutOfPocket: true
+        });
+      } catch (valErr: any) {
+        return {
+          status: 'FAILED',
+          message: valErr?.message || 'Insufficient open staff handover cash for savings refund.'
+        };
+      }
+    }
+  }
+
   let remainingToAllocate = payAmt;
   const allocations: any[] = [];
 
@@ -2312,6 +2363,7 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
         paymentMethod,
         ...(currentAccountId ? { currentAccountId } : {}),
         directToOfficeCa: false,
+        ...(resolvedCashColSource ? { collectionSource: resolvedCashColSource } : {}),
         referenceNo,
         remarks,
         allocations
@@ -2406,6 +2458,8 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
         loan.savingsReturnMethod = paymentMethod;
         (loan as any).savingsReturnCurrentAccountId =
           paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+        (loan as any).savingsReturnedBy = user?.id || null;
+        (loan as any).savingsReturnSource = resolvedCashSavSource;
         await loan.save();
         await recordSavingsReturnRefundOnClosure({
           branchId: loan.branchId,
@@ -2418,13 +2472,16 @@ async function processSingleCollectionImpl(input: SingleCollectionInput): Promis
           paymentMethod,
           currentAccountId,
           referenceNo,
-          createdById: user?.id
+          createdById: user?.id,
+          savingsReturnSource: resolvedCashSavSource
         });
       } else {
         loan.savingsReturned = false;
         loan.savingsReturnedDate = null;
         loan.savingsReturnMethod = '';
         (loan as any).savingsReturnCurrentAccountId = null;
+        (loan as any).savingsReturnedBy = null;
+        (loan as any).savingsReturnSource = null;
         await loan.save();
       }
     }
@@ -2477,6 +2534,8 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       actionType = 'COLLECT',
       targetInstallmentOnly = false,
       returnSavings = true,
+      savingsReturnSource = null,
+      collectionSource = null,
       collectionLocation
     } = req.body;
 
@@ -2494,6 +2553,8 @@ router.post('/record', requirePagePermission('collections', 'EDIT'), async (req:
       checkConflicts: false,
       targetInstallmentOnly: Boolean(targetInstallmentOnly),
       returnSavings,
+      savingsReturnSource,
+      collectionSource,
       collectionLocation,
       user: req.user
     });
@@ -2556,6 +2617,8 @@ router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (
             forceApplyNextInstallment: Boolean(item.forceApplyNextInstallment),
             targetInstallmentOnly: Boolean(item.targetInstallmentOnly),
             returnSavings: item.returnSavings,
+            savingsReturnSource: item.savingsReturnSource,
+            collectionSource: item.collectionSource,
             collectionLocation: item.collectionLocation,
             checkConflicts: true,
             user: req.user
@@ -2593,7 +2656,7 @@ router.post('/sync-batch', requirePagePermission('collections', 'EDIT'), async (
 // Fast 1-click Collect Entire Group (Requires EDIT permission)
 router.post('/record-group', requirePagePermission('collections', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { groupId, weekday, paymentMethod = 'CASH', referenceNo = '', currentAccountId = '', remarks = 'Full group collection', collectionDate, mode = 'LIVE', date: customDateStr, returnSavings = true, returnSavingsByLoan = {}, collectionLocation } = req.body;
+    const { groupId, weekday, paymentMethod = 'CASH', referenceNo = '', currentAccountId = '', remarks = 'Full group collection', collectionDate, mode = 'LIVE', date: customDateStr, returnSavings = true, returnSavingsByLoan = {}, savingsReturnSource = null, savingsReturnSourceByLoan = {}, collectionSource = null, collectionSourceByLoan = {}, collectionLocation } = req.body;
     const validGrpLocation = buildValidCollectionLocation(collectionLocation);
     if (!groupId) {
       res.status(400).json({ success: false, message: 'Valid groupId is required' });
@@ -2707,6 +2770,58 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
 
       if (payAmt <= 0) continue;
 
+      const grpSavAmt = Number(loan.savingsAmount) || 0;
+      const grpRetChoice = returnSavingsByLoan && Object.prototype.hasOwnProperty.call(returnSavingsByLoan, String(loan._id))
+        ? returnSavingsByLoan[String(loan._id)]
+        : returnSavings;
+      const grpShouldRet = grpRetChoice !== false && grpRetChoice !== 'false';
+      const rawGrpSavSrc = String(
+        (savingsReturnSourceByLoan && Object.prototype.hasOwnProperty.call(savingsReturnSourceByLoan, String(loan._id))
+          ? savingsReturnSourceByLoan[String(loan._id)]
+          : savingsReturnSource) || ''
+      ).trim().toUpperCase();
+      const grpEffSavSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+        grpShouldRet && paymentMethod === 'CASH'
+          ? (req.user?.role === 'COLLECTION_STAFF'
+              ? 'STAFF_HANDOVER'
+              : rawGrpSavSrc === 'STAFF_HANDOVER'
+              ? 'STAFF_HANDOVER'
+              : 'BRANCH_VAULT')
+          : null;
+
+      const rawGrpColSrc = String(
+        (collectionSourceByLoan && Object.prototype.hasOwnProperty.call(collectionSourceByLoan, String(loan._id))
+          ? collectionSourceByLoan[String(loan._id)]
+          : collectionSource) || ''
+      ).trim().toUpperCase();
+      const grpEffColSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+        paymentMethod === 'CASH' && req.user?.role !== 'COLLECTION_STAFF'
+          ? (rawGrpColSrc === 'BRANCH_VAULT' || rawGrpColSrc === 'OFFICE'
+              ? 'BRANCH_VAULT'
+              : rawGrpColSrc === 'STAFF_HANDOVER' || rawGrpColSrc === 'STAFF'
+              ? 'STAFF_HANDOVER'
+              : null)
+          : null;
+
+      if (
+        grpEffSavSource === 'STAFF_HANDOVER' &&
+        req.user?.role !== 'COLLECTION_STAFF' &&
+        grpSavAmt > 0 &&
+        loan.outstandingTotal - payAmt <= 0
+      ) {
+        const { isSavingsCollected, refundAmt } = resolveCollectedSavingsRefund(loan, loanInsts as any[]);
+        if (isSavingsCollected && refundAmt > 0) {
+          await validateStaffCashCoversSavingsRefund({
+            branchId: loan.branchId,
+            loan,
+            transactionDate: paymentDate,
+            refundAmt,
+            currentCashInflow: grpEffColSource === 'BRANCH_VAULT' ? 0 : payAmt,
+            allowNegativeOutOfPocket: true
+          });
+        }
+      }
+
       let remainingToAlloc = payAmt;
       const allocations: any[] = [];
       let totalAllocP = 0;
@@ -2777,6 +2892,7 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
             paymentMethod,
             ...(currentAccountId ? { currentAccountId } : {}),
             directToOfficeCa: false,
+            ...(grpEffColSource ? { collectionSource: grpEffColSource } : {}),
             referenceNo: referenceNo || '',
             remarks: `${remarks} - W${instsToPay[0].installmentNumber}`,
             allocations
@@ -2861,6 +2977,8 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
             loan.savingsReturnMethod = paymentMethod;
             (loan as any).savingsReturnCurrentAccountId =
               paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+            (loan as any).savingsReturnedBy = req.user?.id || null;
+            (loan as any).savingsReturnSource = grpEffSavSource;
             await loan.save();
             await recordSavingsReturnRefundOnClosure({
               branchId: loan.branchId,
@@ -2873,13 +2991,16 @@ router.post('/record-group', requirePagePermission('collections', 'EDIT'), async
               paymentMethod,
               currentAccountId,
               referenceNo,
-              createdById: req.user?.id
+              createdById: req.user?.id,
+              savingsReturnSource: grpEffSavSource
             });
           } else {
             loan.savingsReturned = false;
             loan.savingsReturnedDate = null;
             loan.savingsReturnMethod = '';
             (loan as any).savingsReturnCurrentAccountId = null;
+            (loan as any).savingsReturnedBy = null;
+            (loan as any).savingsReturnSource = null;
             await loan.save();
           }
         }
@@ -3183,6 +3304,7 @@ export async function hardDeleteAndRevertPayment(payment: any): Promise<{
     (loan as any).savingsReturnCurrentAccountId = null;
     loan.savingsReturnRemarks = '';
     loan.savingsReturnedBy = null;
+    (loan as any).savingsReturnSource = null;
     await loan.save();
 
     const savingsRefundFilter = {

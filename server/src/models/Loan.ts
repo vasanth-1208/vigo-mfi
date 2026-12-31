@@ -95,6 +95,7 @@ export interface ILoan extends Document {
   savingsReturnCurrentAccountId?: mongoose.Types.ObjectId | null;
   savingsReturnRemarks?: string;
   savingsReturnedBy?: mongoose.Types.ObjectId | null;
+  savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null;
   excludeFromCashbook?: boolean;
   notes: string;
   createdAt: Date;
@@ -192,6 +193,7 @@ const LoanSchema: Schema = new Schema(
     savingsReturnCurrentAccountId: { type: Schema.Types.ObjectId, default: null },
     savingsReturnRemarks: { type: String, default: '' },
     savingsReturnedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    savingsReturnSource: { type: String, enum: ['BRANCH_VAULT', 'STAFF_HANDOVER', null], default: null },
     excludeFromCashbook: { type: Boolean, default: false },
     notes: { type: String, default: '' }
   },

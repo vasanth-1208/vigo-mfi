@@ -53,6 +53,8 @@ export const LoanDetail: React.FC = () => {
   const [settleRemarks, setSettleRemarks] = useState('');
   const [manualDiscount, setManualDiscount] = useState<number>(0);
   const [savingsReturnOption, setSavingsReturnOption] = useState<'RETURN_NOW' | 'HOLD'>('RETURN_NOW');
+  const [settleSavingsSource, setSettleSavingsSource] = useState<'' | 'BRANCH_VAULT' | 'STAFF_HANDOVER'>('');
+  const [settleCollectionSource, setSettleCollectionSource] = useState<'' | 'BRANCH_VAULT' | 'STAFF_HANDOVER'>('');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [locationModalCustomer, setLocationModalCustomer] = useState<any | null>(null);
   const [selectedStaffId, setSelectedStaffId] = useState('');
@@ -701,6 +703,8 @@ export const LoanDetail: React.FC = () => {
                 setSettleRemarks('');
                 setSettleMethod('CASH');
                 setSettleCaId('');
+                setSettleSavingsSource('');
+                setSettleCollectionSource('');
                 setIsSettleModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer"
@@ -1369,6 +1373,92 @@ export const LoanDetail: React.FC = () => {
                   );
                 })()}
               </div>
+              {settleMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF' && (() => {
+                const assignedStaffLbl = loan?.assignedStaffName || loan?.groupId?.staffName || 'Assigned Staff';
+                return (
+                  <div className="p-3 rounded-xl bg-[#f4faf6] dark:bg-[#0d1d14] border border-[#cde0d3] space-y-2">
+                    <label className="block text-[11px] font-black text-stone-900 dark:text-stone-200 uppercase tracking-wider">
+                      Payoff Cash Collected / Held By *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSettleCollectionSource('BRANCH_VAULT')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          settleCollectionSource === 'BRANCH_VAULT'
+                            ? 'bg-emerald-600 text-white border-emerald-700 font-black shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-800 dark:text-stone-200 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>Office Vault (Counter)</div>
+                        <div className={`text-[10px] ${settleCollectionSource === 'BRANCH_VAULT' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                          Direct at office — not in {assignedStaffLbl}&apos;s handover
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSettleCollectionSource('STAFF_HANDOVER')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          settleCollectionSource === 'STAFF_HANDOVER'
+                            ? 'bg-amber-700 text-white border-amber-800 font-black shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-800 dark:text-stone-200 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>With Staff ({assignedStaffLbl})</div>
+                        <div className={`text-[10px] ${settleCollectionSource === 'STAFF_HANDOVER' ? 'text-amber-100' : 'text-stone-500'}`}>
+                          Included in {assignedStaffLbl}&apos;s handover
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+              {(() => {
+                const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
+                const savAmt = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                if (!savingsIncludedInPayable || !(savAmt > 0) || savingsReturnOption !== 'RETURN_NOW' || settleMethod !== 'CASH' || user?.role === 'COLLECTION_STAFF') {
+                  return null;
+                }
+                const assignedStaffLbl = loan?.assignedStaffName || loan?.groupId?.staffName || 'Assigned Staff';
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 space-y-2">
+                    <label className="block text-[11px] font-black text-amber-950 dark:text-amber-300 uppercase tracking-wider">
+                      Where was ₹{Number(savAmt).toLocaleString('en-IN')} savings cash refunded from? *
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSettleSavingsSource('BRANCH_VAULT')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          settleSavingsSource === 'BRANCH_VAULT'
+                            ? 'bg-emerald-600 text-white border-emerald-700 font-black shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-800 dark:text-stone-200 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>Settled at Branch Vault (Office)</div>
+                        <div className={`text-[10px] ${settleSavingsSource === 'BRANCH_VAULT' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                          No impact on {assignedStaffLbl}&apos;s handover
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSettleSavingsSource('STAFF_HANDOVER')}
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition cursor-pointer ${
+                          settleSavingsSource === 'STAFF_HANDOVER'
+                            ? 'bg-rose-700 text-white border-rose-800 font-black shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-800 dark:text-stone-200 border-[#cde0d3] hover:bg-[#edf5ef] font-semibold'
+                        }`}
+                      >
+                        <div>Collected &amp; Paid by Staff ({assignedStaffLbl})</div>
+                        <div className={`text-[10px] ${settleSavingsSource === 'STAFF_HANDOVER' ? 'text-rose-100' : 'text-stone-500'}`}>
+                          Payoff + savings refund map to {assignedStaffLbl}
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <label className="block font-bold text-stone-800 mb-1">Settlement / Closing Date</label>
                 <DateInputWithArrows
@@ -1410,13 +1500,25 @@ export const LoanDetail: React.FC = () => {
                     const loanBranchId = String(loan?.branchId?._id || loan?.branchId || selectedBranchId || '');
                     const branchObj = branches.find((b: any) => String(b._id) === loanBranchId);
                     const firstCa = branchObj?.currentAccounts?.[0];
+                    const savingsIncludedInPayable = (loan?.totalPayable || 0) > (loan?.principal || 0) + (loan?.interestAmount || 0);
+                    const savAmt = loan?.savingsAmount ?? quote?.savingsAmount ?? 0;
+                    const needsColSource = Boolean(settleMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF');
+                    if (needsColSource && !settleCollectionSource) {
+                      uiAlert('Please select whether the Pre Close cash payoff was collected at Office Vault or by Assigned Staff.');
+                      return;
+                    }
+                    const needsSavSource = Boolean(savingsIncludedInPayable && savAmt > 0 && savingsReturnOption !== 'HOLD' && settleMethod === 'CASH' && user?.role !== 'COLLECTION_STAFF');
+                    if (needsSavSource && !settleSavingsSource) {
+                      uiAlert(`Please select whether the ₹${Number(savAmt).toLocaleString('en-IN')} cash savings return was paid from Branch Vault or Staff Handover.`);
+                      return;
+                    }
                     const chosenCaId = settleMethod === 'BANK_TRANSFER' ? (settleCaId || firstCa?._id || '') : '';
                     const custName = loan.customerId?.name || loan.customerName || 'Customer';
                     const ok = await uiConfirm({
                       title: 'Confirm Pre Close & Loan Settlement?',
                       subtitle: `${custName} • ${formatShortLoanNumber(loan.loanNumber)}`,
                       message: `Are you sure you want to settle and close this loan for ₹${netPayoffAmount.toLocaleString('en-IN')} via ${settleMethod === 'BANK_TRANSFER' ? 'Bank Transfer (Current Account)' : settleMethod} on ${settleDate}?`,
-                      details: `Discount: ₹${discountVal.toLocaleString('en-IN')} • Savings: ${savingsReturnOption === 'HOLD' ? 'Hold in Vault (Return Later)' : 'Return Now to Customer'}`,
+                      details: `${needsColSource ? `Payoff: ${settleCollectionSource === 'STAFF_HANDOVER' ? 'With Staff' : 'Office Vault'} • ` : ''}Discount: ₹${discountVal.toLocaleString('en-IN')} • Savings: ${savingsReturnOption === 'HOLD' ? 'Hold in Vault (Return Later)' : needsSavSource ? `Return Now (${settleSavingsSource === 'STAFF_HANDOVER' ? 'Staff Handover' : 'Branch Vault'})` : 'Return Now to Customer'}`,
                       tone: 'warning',
                       confirmLabel: 'Yes, Pre Close Loan'
                     });
@@ -1428,6 +1530,8 @@ export const LoanDetail: React.FC = () => {
                       remarks: settleRemarks,
                       discountAmount: discountVal,
                       returnSavings: savingsReturnOption !== 'HOLD',
+                      ...(needsColSource ? { collectionSource: settleCollectionSource } : {}),
+                      ...(needsSavSource ? { savingsReturnSource: settleSavingsSource } : {}),
                       settlementAmount: netPayoffAmount,
                       settlementDate: settleDate
                     });

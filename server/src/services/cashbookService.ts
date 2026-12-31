@@ -16,6 +16,7 @@ export interface RecordCashbookEntryInput {
   relatedEntityId?: string | mongoose.Types.ObjectId | null;
   description?: string;
   createdById?: string | mongoose.Types.ObjectId | null;
+  savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null;
 }
 
 export async function recordCashbookEntry(input: RecordCashbookEntryInput): Promise<any> {
@@ -30,7 +31,8 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
     relatedEntityType = 'ADJUSTMENT',
     relatedEntityId = null,
     description = '',
-    createdById = null
+    createdById = null,
+    savingsReturnSource = null
   } = input;
 
   const numAmount = Number(amount);
@@ -72,7 +74,8 @@ export async function recordCashbookEntry(input: RecordCashbookEntryInput): Prom
         relatedEntityId,
         description,
         runningBalance,
-        createdById
+        createdById,
+        ...(savingsReturnSource ? { savingsReturnSource } : {})
       });
       return await transaction.save();
     });
@@ -230,6 +233,7 @@ export interface RecordSavingsReturnRefundInput {
   referenceNo?: string;
   remarks?: string;
   createdById?: string | mongoose.Types.ObjectId | null;
+  savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null;
 }
 
 /**
@@ -267,7 +271,8 @@ export async function recordSavingsReturnRefundOnClosure(
     relatedEntityType: 'SETTLEMENT',
     relatedEntityId: input.loanId,
     description: `Savings return refunded to customer upon account closure for loan ${formatShortLoanNumber(input.loanNumber)}.${extraDesc}`,
-    createdById: input.createdById ?? null
+    createdById: input.createdById ?? null,
+    savingsReturnSource: input.savingsReturnSource ?? null
   });
 
   if (

@@ -13,7 +13,7 @@ import { resolveStaffAssignment } from '../utils/entitySyncHelpers';
 import { calculateLoanSchedule, getNextWeekdayDate, calculateInstallmentDueDate, shiftSundayToSaturday, applyLoanTierAndBalanceGuard } from '../services/loanCalculator';
 import { calculateEarlySettlement, allocateEarlySettlementAcrossInstallments } from '../services/earlySettlementService';
 import { adjustBranchCurrentAccountBalance, recordCashbookEntry, recordSavingsReturnRefundOnClosure } from '../services/cashbookService';
-import { invalidateLedgerCache } from './cashbookRoutes';
+import { invalidateLedgerCache, validateStaffCashCoversSavingsRefund } from './cashbookRoutes';
 import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboardRoutes';
 
 const LOAN_HEADER_COUNTS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -1831,7 +1831,7 @@ router.get('/:id/settlement-quote', requirePagePermission('loans', 'VIEW'), asyn
 // Execute early settlement (Requires EDIT permission)
 router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, returnSavings = true, settlementAmount, settlementDate } = req.body;
+    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', remarks = '', discountAmount = 0, returnSavings = true, settlementAmount, settlementDate, savingsReturnSource, collectionSource } = req.body;
     let loan = await Loan.findById(req.params.id).populate('groupId');
     if (!loan) {
       const found = await findTenantForId(() => Loan.findById(req.params.id).populate('groupId'));
@@ -1888,6 +1888,36 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
     // Collect full contractual balance (never reduce interest on loan/installments); record discount separately as an Expense
     const fullCollectionAmt = Math.min(totalRemaining, settleAmt + discount);
     const accountType: 'CASH' | 'BANK' = (paymentMethod === 'UPI' || paymentMethod === 'BANK_TRANSFER') ? 'BANK' : 'CASH';
+    const rawSettleSource = String(savingsReturnSource || '').trim().toUpperCase();
+    const effectiveSettleSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+      shouldReturnSavings && savingsAmount > 0 && accountType === 'CASH'
+        ? (rawSettleSource === 'BRANCH_VAULT'
+            ? 'BRANCH_VAULT'
+            : rawSettleSource === 'STAFF_HANDOVER'
+            ? 'STAFF_HANDOVER'
+            : null)
+        : null;
+    const rawSettleColSrc = String(collectionSource || '').trim().toUpperCase();
+    const resolvedSettleColSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+      accountType === 'CASH' && req.user?.role !== 'COLLECTION_STAFF'
+        ? (rawSettleColSrc === 'BRANCH_VAULT' || rawSettleColSrc === 'OFFICE'
+            ? 'BRANCH_VAULT'
+            : rawSettleColSrc === 'STAFF_HANDOVER' || rawSettleColSrc === 'STAFF'
+            ? 'STAFF_HANDOVER'
+            : null)
+        : null;
+
+    if (effectiveSettleSource === 'STAFF_HANDOVER') {
+      await withTenant(loanBranchId, () =>
+        validateStaffCashCoversSavingsRefund({
+          branchId: loan!.branchId,
+          loan,
+          transactionDate: paymentDate,
+          refundAmt: savingsAmount,
+          currentCashInflow: resolvedSettleColSource === 'BRANCH_VAULT' ? 0 : fullCollectionAmt
+        })
+      );
+    }
 
     const { payment, discountExpense } = await withTenant(loanBranchId, async () => {
       // Mark remaining installments as PAID in full (no interest deduction; discount is booked to Expenses)
@@ -1960,6 +1990,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
             amount: fullCollectionAmt,
             paymentMethod,
             currentAccountId: currentAccountId || null,
+            ...(resolvedSettleColSource ? { collectionSource: resolvedSettleColSource } : {}),
             referenceNo,
             remarks: `Early Settlement (Full Collected: ₹${fullCollectionAmt}, Net Payoff: ₹${settleAmt}${discount > 0 ? `, Interest Discount Expense: ₹${discount}` : ''}, Savings: ₹${savingsAmount} (${shouldReturnSavings ? 'Refunded in cash' : 'Held for later return'})). ${remarks}`.trim(),
             allocations,
@@ -1994,11 +2025,16 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
           loan!.savingsReturnMethod = paymentMethod;
           loan!.savingsReturnCurrentAccountId =
             paymentMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
+          loan!.savingsReturnSource = effectiveSettleSource;
+          if (effectiveSettleSource === 'BRANCH_VAULT') {
+            (loan as any).savingsReturnedBy = req.user?.id || null;
+          }
         } else {
           loan!.savingsReturned = false;
           loan!.savingsReturnedDate = null;
           loan!.savingsReturnMethod = '';
           loan!.savingsReturnCurrentAccountId = null;
+          loan!.savingsReturnSource = null;
         }
       }
       await loan!.save();
@@ -2037,7 +2073,8 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
           relatedEntityType: 'SETTLEMENT',
           relatedEntityId: createdPayment._id,
           description: `Settlement receipt ${createdPayment.receiptNumber}. Contractual Bal ₹${totalRemaining}${discount > 0 ? `, Discount ₹${discount} debited to Expenses` : ''}`,
-          createdById: req.user?.id
+          createdById: req.user?.id,
+          savingsReturnSource: shouldReturnSavings ? effectiveSettleSource : null
         });
         if (paymentMethod === 'BANK_TRANSFER') {
           await adjustBranchCurrentAccountBalance(loan!.branchId, {
@@ -2107,7 +2144,8 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
           paymentMethod,
           currentAccountId,
           referenceNo,
-          createdById: req.user?.id
+          createdById: req.user?.id,
+          savingsReturnSource: effectiveSettleSource
         });
       }
 
@@ -2137,7 +2175,7 @@ router.post('/:id/settle', requirePagePermission('loans', 'EDIT'), async (req: R
 // POST /api/loans/:id/return-savings - Return held customer savings for a closed/settled loan
 router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', returnDate, remarks = '' } = req.body;
+    const { paymentMethod = 'CASH', currentAccountId = '', referenceNo = '', returnDate, remarks = '', savingsReturnSource } = req.body;
     const located = await findTenantForId<any>(() => Loan.findById(req.params.id).populate('groupId'));
     if (!located) {
       res.status(404).json({ success: false, message: 'Loan not found' });
@@ -2190,6 +2228,22 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
         throw err;
       }
 
+      const rawRetSource = String(savingsReturnSource || '').trim().toUpperCase();
+      const effectiveRetSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null =
+        accountType === 'CASH'
+          ? (rawRetSource === 'STAFF_HANDOVER' ? 'STAFF_HANDOVER' : 'BRANCH_VAULT')
+          : null;
+
+      if (effectiveRetSource === 'STAFF_HANDOVER') {
+        await validateStaffCashCoversSavingsRefund({
+          branchId: loan.branchId,
+          loan,
+          transactionDate: txDate,
+          refundAmt,
+          currentCashInflow: 0
+        });
+      }
+
       const grpName = ((loan.groupId as any)?.name || loan.groupName || 'GROUP');
       const recorded = await recordSavingsReturnRefundOnClosure({
         branchId: loan.branchId,
@@ -2203,7 +2257,8 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
         currentAccountId,
         referenceNo,
         remarks,
-        createdById: req.user?.id
+        createdById: req.user?.id,
+        savingsReturnSource: effectiveRetSource
       });
       if (!recorded) {
         throw new Error('Savings return refund is already recorded in cashbook for this loan.');
@@ -2215,6 +2270,7 @@ router.post('/:id/return-savings', requirePagePermission('loans', 'EDIT'), async
       loan.savingsReturnCurrentAccountId = cleanMethod === 'BANK_TRANSFER' && currentAccountId ? currentAccountId : null;
       loan.savingsReturnRemarks = String(remarks || '').trim();
       loan.savingsReturnedBy = req.user?.id || null;
+      loan.savingsReturnSource = effectiveRetSource;
       await loan.save();
 
       await recordDbAuditLog({

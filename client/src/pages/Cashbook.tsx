@@ -293,6 +293,7 @@ export const Cashbook: React.FC = () => {
     reasonInput: string;
     certifyVault: boolean;
   } | null>(null);
+  const [officeAuditFlowFilter, setOfficeAuditFlowFilter] = useState<'ALL' | 'INCOMING' | 'OUTGOING'>('ALL');
   const [manualNotesTouched, setManualNotesTouched] = useState<{
     base: typeof emptyDenomForm;
     touched: boolean;
@@ -373,7 +374,8 @@ export const Cashbook: React.FC = () => {
       ([1, 2] as const).forEach((sessNum) => {
         const sessInfo = sessNum === 2 ? info?.session2 : info?.session1;
         const sessAmt = Number(sessInfo?.total || 0);
-        if (sessAmt <= 0) return;
+        const sessCash = Number(sessInfo?.cashTotal ?? sessAmt);
+        if (sessAmt === 0 && sessCash >= 0) return;
         const saved = findSavedStaffDenomEntry(savedStaffList, normKey, sessNum);
         if (saved?.approvalStatus !== 'APPROVED') {
           sessions.push({
@@ -2499,13 +2501,17 @@ export const Cashbook: React.FC = () => {
                       const saved = findSavedStaffDenomEntry(denomData?.denomination?.staffDenominations || [], normKey, sessNum);
                       const sessInfo = sessNum === 2 ? info.session2 : info.session1;
                       const sessExpectedTotal = Number(sessInfo?.total ?? (sessNum === 1 ? info.total : 0) ?? 0);
+                      const sessCashTotal = Number(sessInfo?.cashTotal ?? sessExpectedTotal);
+                      const sessDigitalTotal = Number(sessInfo?.digitalTotal || 0);
+                      const sessReimburseAmt = Math.max(0, -sessCashTotal);
+                      const sessSubmittableTotal = sessCashTotal < 0 ? sessDigitalTotal : sessExpectedTotal;
                       const sessGrossTotal = Number(sessInfo?.grossTotal ?? sessExpectedTotal);
                       const sessSavingsRefundDeduction = Number(sessInfo?.savingsRefundDeduction || 0);
                       const sessCaTotal = Number(sessInfo?.caTotal || 0);
                       const sessClosedAt = sessInfo?.closedAt || (sessNum === 1 ? info.s1ClosedAt : info.s2ClosedAt);
 
                       const statusLabel = saved?.approvalStatus
-                        ? (isPastDenomDate && sessExpectedTotal > 0 && saved.approvalStatus !== 'APPROVED'
+                        ? (isPastDenomDate && (sessExpectedTotal !== 0 || sessReimburseAmt > 0) && saved.approvalStatus !== 'APPROVED'
                             ? (saved.approvalStatus === 'REJECTED' ? 'REJECTED • UNAPPROVED' : 'UNAPPROVED')
                             : saved.approvalStatus)
                         : (sessNum === 2 && !info.s1ClosedAt
@@ -2513,8 +2519,8 @@ export const Cashbook: React.FC = () => {
                             : 'NOT SUBMITTED');
                       const isUnapprovedHighlight =
                         (saved?.approvalStatus === 'REJECTED') ||
-                        (isPastDenomDate && sessExpectedTotal > 0 && saved?.approvalStatus !== 'APPROVED') ||
-                        (!saved && sessExpectedTotal > 0 && !(sessNum === 2 && !info.s1ClosedAt));
+                        (isPastDenomDate && (sessExpectedTotal !== 0 || sessReimburseAmt > 0) && saved?.approvalStatus !== 'APPROVED') ||
+                        (!saved && (sessExpectedTotal !== 0 || sessReimburseAmt > 0) && !(sessNum === 2 && !info.s1ClosedAt));
 
                       return (
                         <div key={`${normKey}-${sessNum}`} className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
@@ -2556,11 +2562,18 @@ export const Cashbook: React.FC = () => {
                           </div>
                           <div className="flex justify-between font-mono text-[11px] text-stone-700 dark:text-stone-300">
                             <span>S{sessNum} Handover Due:</span>
-                            <strong className="text-stone-950 dark:text-white">₹{sessExpectedTotal.toLocaleString('en-IN')}</strong>
+                            <strong className={sessExpectedTotal < 0 ? 'text-rose-700 dark:text-rose-400 font-black' : 'text-stone-950 dark:text-white'}>
+                              {sessExpectedTotal < 0 ? `-₹${Math.abs(sessExpectedTotal).toLocaleString('en-IN')}` : `₹${sessExpectedTotal.toLocaleString('en-IN')}`}
+                            </strong>
                           </div>
+                          {sessReimburseAmt > 0 && (
+                            <div className="px-2 py-1 rounded bg-rose-100/90 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-200 font-mono text-[10px] font-bold">
+                              Office Owes / Reimburse Staff: ₹{sessReimburseAmt.toLocaleString('en-IN')} {sessDigitalTotal > 0 ? `(Submit Digital: ₹${sessDigitalTotal.toLocaleString('en-IN')})` : '(Submit ₹0 Cash)'}
+                            </div>
+                          )}
                           {sessSavingsRefundDeduction > 0 && (
                             <div className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200 font-mono text-[10px] font-semibold">
-                              Gross ₹{sessGrossTotal.toLocaleString('en-IN')} − Savings Refund ₹{sessSavingsRefundDeduction.toLocaleString('en-IN')} = Net ₹{sessExpectedTotal.toLocaleString('en-IN')}
+                              Gross ₹{sessGrossTotal.toLocaleString('en-IN')} − Savings Refund ₹{sessSavingsRefundDeduction.toLocaleString('en-IN')} = Net {sessExpectedTotal < 0 ? `-₹${Math.abs(sessExpectedTotal).toLocaleString('en-IN')}` : `₹${sessExpectedTotal.toLocaleString('en-IN')}`}
                             </div>
                           )}
                           {sessCaTotal > 0 && (
@@ -2617,8 +2630,10 @@ export const Cashbook: React.FC = () => {
                                   const ok = await uiConfirm({
                                     title: `Approve ${info.staffName} (Session #${sessNum})?`,
                                     subtitle: `${selectedDate} • ${selectedBranch?.name || 'Branch'}`,
-                                    message: `Are you sure you want to approve ${info.staffName}'s Session #${sessNum} handover (Submitted: ₹${Number(saved?.total || 0).toLocaleString('en-IN')} vs Expected: ₹${sessExpectedTotal.toLocaleString('en-IN')})?`,
-                                    details: 'Approving certifies this handover and credits any linked Current Account receipts to the branch balance.',
+                                    message: `Are you sure you want to approve ${info.staffName}'s Session #${sessNum} handover (Submitted: ₹${Number(saved?.total || 0).toLocaleString('en-IN')} vs Expected: ${sessExpectedTotal < 0 ? `-₹${Math.abs(sessExpectedTotal).toLocaleString('en-IN')} • Settle ₹${sessSubmittableTotal.toLocaleString('en-IN')}` : `₹${sessExpectedTotal.toLocaleString('en-IN')}`})?`,
+                                    details: sessReimburseAmt > 0
+                                      ? `Approving settles this negative handover cleanly (Office reimburses ₹${sessReimburseAmt.toLocaleString('en-IN')} excess savings cash paid by ${info.staffName}).`
+                                      : 'Approving certifies this handover and credits any linked Current Account receipts to the branch balance.',
                                     tone: 'info',
                                     confirmLabel: `Yes, Approve S${sessNum}`
                                   });
@@ -2663,7 +2678,36 @@ export const Cashbook: React.FC = () => {
                               </button>
                             </div>
                           )}
-                          {sessNum === 2 && Number(info.postCloseNextDayTotal || 0) > 0 && (
+                          {canReviewStaffDenom && !isPastDenomDate && selectedBranchId && !saved && sessReimburseAmt > 0 && sessDigitalTotal === 0 && !(sessNum === 2 && !info.s1ClosedAt) && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                disabled={reviewDenomMutation.isPending}
+                                onClick={async () => {
+                                  const ok = await uiConfirm({
+                                    title: `Settle & Approve ${info.staffName} (Session #${sessNum})?`,
+                                    subtitle: `${selectedDate} • ${selectedBranch?.name || 'Branch'}`,
+                                    message: `${info.staffName} collected ₹${sessGrossTotal.toLocaleString('en-IN')} cash and paid ₹${sessSavingsRefundDeduction.toLocaleString('en-IN')} savings refund (Net: -₹${sessReimburseAmt.toLocaleString('en-IN')}). Approve ₹0 cash handover & reimburse ₹${sessReimburseAmt.toLocaleString('en-IN')} from Branch Vault?`,
+                                    details: 'Certifies Session #' + sessNum + ' directly without waiting for a ₹0 denomination submission.',
+                                    tone: 'warning',
+                                    confirmLabel: `Yes, Settle & Approve S${sessNum}`
+                                  });
+                                  if (!ok) return;
+                                  reviewDenomMutation.mutate({
+                                    branchId: selectedBranchId,
+                                    date: selectedDate,
+                                    staffName: info.staffName,
+                                    sessionNumber: sessNum,
+                                    action: 'APPROVE'
+                                  });
+                                }}
+                                className="w-full py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50"
+                              >
+                                {reviewDenomMutation.isPending ? 'Settling...' : `Settle & Approve S${sessNum} (Reimburse ₹${sessReimburseAmt.toLocaleString('en-IN')})`}
+                              </button>
+                            </div>
+                          )}
+                          {sessNum === 2 && Number(info.postCloseNextDayTotal || 0) > 0 && (Boolean(info.s2ClosedAt || denomData?.collectionBreakdown?.vaultClosedAt || isPastDenomDate) || Number(info.postCloseNextDayTotal) > Number(info.session2?.total || 0)) && (
                             <button
                               type="button"
                               onClick={() => {
@@ -2684,8 +2728,304 @@ export const Cashbook: React.FC = () => {
                   </div>
                 </div>
               ))}
+
+              {/* Option A: Read-Only Office Counter & Branch Vault Cash Summary */}
+              {(() => {
+                const os = denomData?.collectionBreakdown?.officeSummary;
+                if (!os) return null;
+                const hasActivity =
+                  Number(os.officeCounterCount || 0) > 0 ||
+                  Number(os.vaultRefundCount || 0) > 0 ||
+                  Number(os.directOfficeCaCount || 0) > 0 ||
+                  Number(os.postCloseOfficeCounterTotal || 0) > 0 ||
+                  Number(os.postCloseVaultRefundTotal || 0) > 0;
+                if (!hasActivity) return null;
+                const netImpact = Number(os.netOfficeCashImpact || 0);
+                return (
+                  <div className="pt-3 border-t border-[#dcebe0] dark:border-[#244733] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-900 text-emerald-100">
+                          Office Vault
+                        </span>
+                        <h4 className="text-xs font-black uppercase tracking-wider text-stone-800 dark:text-stone-100">
+                          Office Counter Closures &amp; Branch Vault Refunds (Non-Staff)
+                        </h4>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 border border-sky-200 dark:border-sky-800">
+                        VAULT CERTIFIED DIRECTLY
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-[#f5faf6] dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-xs space-y-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono text-[11px]">
+                        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#102218] border border-[#dcebe0] dark:border-[#244733]">
+                          <span className="text-stone-600 dark:text-stone-300">Office Counter Receipts ({Number(os.officeCounterCount || 0)}):</span>
+                          <strong className="text-emerald-800 dark:text-emerald-400 font-black">+₹{Number(os.officeCounterCashTotal || 0).toLocaleString('en-IN')}</strong>
+                        </div>
+                        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#102218] border border-[#dcebe0] dark:border-[#244733]">
+                          <span className="text-stone-600 dark:text-stone-300">Vault Savings Refunds ({Number(os.vaultRefundCount || 0)}):</span>
+                          <strong className="text-rose-800 dark:text-rose-400 font-black">−₹{Number(os.vaultRefundTotal || 0).toLocaleString('en-IN')}</strong>
+                        </div>
+                        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
+                          <span className="font-bold text-stone-800 dark:text-stone-100">Net Office Cash Impact:</span>
+                          <strong className={`font-black ${netImpact < 0 ? 'text-rose-800 dark:text-rose-400' : 'text-emerald-800 dark:text-emerald-400'}`}>
+                            {netImpact < 0 ? `−₹${Math.abs(netImpact).toLocaleString('en-IN')}` : `+₹${netImpact.toLocaleString('en-IN')}`}
+                          </strong>
+                        </div>
+                      </div>
+                      {(Number(os.directOfficeCaCount || 0) > 0 || Number(os.postCloseOfficeCounterTotal || 0) > 0 || Number(os.postCloseVaultRefundTotal || 0) > 0) && (
+                        <div className="flex flex-wrap gap-2 pt-0.5 text-[10px] font-mono text-stone-600 dark:text-stone-300">
+                          {Number(os.directOfficeCaCount || 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-bold">
+                              Direct Office CA ({os.directOfficeCaCount}): ₹{Number(os.directOfficeCaTotal || 0).toLocaleString('en-IN')}
+                            </span>
+                          )}
+                          {(Number(os.postCloseOfficeCounterTotal || 0) > 0 || Number(os.postCloseVaultRefundTotal || 0) > 0) && (
+                            <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 font-bold">
+                              After Vault Close: +₹{Number(os.postCloseOfficeCounterTotal || 0).toLocaleString('en-IN')} / −₹{Number(os.postCloseVaultRefundTotal || 0).toLocaleString('en-IN')}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <p className="text-[10px] text-stone-500 dark:text-stone-400 pt-0.5">
+                        Regular route collections entered by Manager for a field officer stay in that officer&apos;s handover card; direct Office Vault closures &amp; payouts are verified directly in Physical Vault Cash above.
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
+
+          {/* Office Vault Cash & Savings Audit (Incoming Counter Receipts + Outgoing Savings Refunds) */}
+          {(() => {
+            const srList: any[] = denomData?.collectionBreakdown?.savingsRefunds || [];
+            const officeVaultIncoming: any[] = (denomData?.collectionBreakdown?.payments || []).filter(
+              (p: any) => p.sessionTag === 'OFFICE_COUNTER' || p.staffKey === 'OFFICE_COUNTER' || Boolean(p.directToOfficeCa)
+            );
+            if (srList.length === 0 && officeVaultIncoming.length === 0) return null;
+            const srSum = denomData?.collectionBreakdown?.savingsRefundSummary || {
+              count: srList.length,
+              totalAmount: srList.reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+              staffDeductedTotal: srList.reduce((s: number, r: any) => s + Number(r.deductedAmount || 0), 0),
+              branchVaultTotal: srList.filter((r: any) => r.savingsReturnSource === 'BRANCH_VAULT').reduce((s: number, r: any) => s + Number(r.amount || 0), 0),
+              bankTotal: srList.filter((r: any) => r.savingsReturnSource === 'BANK_CA').reduce((s: number, r: any) => s + Number(r.amount || 0), 0)
+            };
+            const incomingTotal = officeVaultIncoming.reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+
+            const normalizedRows = [
+              ...officeVaultIncoming.map((p: any) => ({
+                rowId: `in-${p.id}`,
+                direction: 'INCOMING' as const,
+                recordedAt: p.recordedAt || p.paymentDate,
+                afterVaultClose: Boolean(p.afterVaultClose),
+                customerName: p.customerName || 'Customer',
+                customerPhone: p.customerPhone || '',
+                loanNumber: p.loanNumber || '',
+                groupName: p.groupName || 'Group',
+                assignedStaffName: p.assignedStaffName || '—',
+                handledByName: p.collectedByName || p.staffName || 'Branch Manager',
+                mode: p.paymentMethod || 'CASH',
+                accountType: p.directToOfficeCa ? 'BANK' : 'CASH',
+                sourceKind: p.directToOfficeCa ? 'DIRECT_CA' : 'OFFICE_COUNTER',
+                deductedStaffName: '',
+                deductedSessionNumber: null as number | null,
+                amount: Number(p.amount || 0)
+              })),
+              ...srList.map((sr: any) => ({
+                rowId: `out-${sr.id}`,
+                direction: 'OUTGOING' as const,
+                recordedAt: sr.recordedAt,
+                afterVaultClose: Boolean(sr.afterVaultClose),
+                customerName: sr.customerName || 'Customer',
+                customerPhone: sr.customerPhone || '',
+                loanNumber: sr.loanNumber || '',
+                groupName: sr.groupName || 'Group',
+                assignedStaffName: sr.assignedStaffName || '—',
+                handledByName: sr.issuedByName || 'Branch Manager',
+                mode: sr.paymentMethod || sr.accountType || 'CASH',
+                accountType: sr.accountType || 'CASH',
+                sourceKind: sr.savingsReturnSource || 'BRANCH_VAULT',
+                deductedStaffName: sr.deductedStaffName || '',
+                deductedSessionNumber: sr.deductedSessionNumber || 1,
+                amount: Number(sr.amount || 0)
+              }))
+            ].sort((a, b) => new Date(b.recordedAt || 0).getTime() - new Date(a.recordedAt || 0).getTime());
+
+            const visibleRows =
+              officeAuditFlowFilter === 'INCOMING'
+                ? normalizedRows.filter((r) => r.direction === 'INCOMING')
+                : officeAuditFlowFilter === 'OUTGOING'
+                ? normalizedRows.filter((r) => r.direction === 'OUTGOING')
+                : normalizedRows;
+
+            return (
+              <div className="glass-card p-5 rounded-2xl space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div>
+                    <h3 className="text-sm font-black text-stone-900">
+                      Office Vault Cash &amp; Savings Audit ({selectedDate})
+                    </h3>
+                    <p className="text-[11px] text-stone-500">
+                      Incoming direct Office Vault / Counter collections (+₹) and outgoing customer savings refunds (−₹) recorded today.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-black font-mono">
+                    <span className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-300">
+                      Office Vault Incoming ({officeVaultIncoming.length}): +₹{incomingTotal.toLocaleString('en-IN')}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-xl bg-rose-50 text-rose-900 border border-rose-200">
+                      Savings Refund Outgoing ({srSum.count}): −₹{Number(srSum.totalAmount || 0).toLocaleString('en-IN')}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-xl bg-amber-50 text-amber-900 border border-amber-300">
+                      Paid from Branch Vault: ₹{Number(srSum.branchVaultTotal || 0).toLocaleString('en-IN')}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-xl bg-sky-50 text-sky-900 border border-sky-200">
+                      Deducted from Staff: ₹{Number(srSum.staffDeductedTotal || 0).toLocaleString('en-IN')}
+                    </span>
+                    {Number(srSum.bankTotal || 0) > 0 && (
+                      <span className="px-2.5 py-1 rounded-xl bg-blue-50 text-blue-900 border border-blue-200">
+                        Paid via Bank / CA: ₹{Number(srSum.bankTotal || 0).toLocaleString('en-IN')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setOfficeAuditFlowFilter('ALL')}
+                    className={`px-3 py-1 rounded-lg border transition cursor-pointer ${
+                      officeAuditFlowFilter === 'ALL'
+                        ? 'bg-emerald-900 text-white border-emerald-950 shadow-xs'
+                        : 'bg-white text-stone-700 border-[#cde0d3] hover:bg-[#edf5ef]'
+                    }`}
+                  >
+                    All ({normalizedRows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOfficeAuditFlowFilter('INCOMING')}
+                    className={`px-3 py-1 rounded-lg border transition cursor-pointer ${
+                      officeAuditFlowFilter === 'INCOMING'
+                        ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                        : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50'
+                    }`}
+                  >
+                    Incoming ({officeVaultIncoming.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOfficeAuditFlowFilter('OUTGOING')}
+                    className={`px-3 py-1 rounded-lg border transition cursor-pointer ${
+                      officeAuditFlowFilter === 'OUTGOING'
+                        ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                        : 'bg-white text-rose-800 border-rose-300 hover:bg-rose-50'
+                    }`}
+                  >
+                    Outgoing ({srList.length})
+                  </button>
+                </div>
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto rounded-xl border border-[#cde0d3]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="sticky top-0 bg-[#f6f0e4] text-emerald-950 uppercase text-[10px] font-black tracking-wider border-b border-[#cde0d3]">
+                      <tr>
+                        <th className="py-2 px-3">Time (IST)</th>
+                        <th className="py-2 px-3">Type</th>
+                        <th className="py-2 px-3">Customer &amp; Loan</th>
+                        <th className="py-2 px-3">Group</th>
+                        <th className="py-2 px-3">Assigned Staff</th>
+                        <th className="py-2 px-3">Handled By</th>
+                        <th className="py-2 px-3">Mode</th>
+                        <th className="py-2 px-3">Vault / Handover Account</th>
+                        <th className="py-2 px-3 text-right">Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#cde0d3] bg-white">
+                      {visibleRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="py-4 px-3 text-center text-stone-500 text-xs">
+                            No {officeAuditFlowFilter === 'INCOMING' ? 'incoming office vault receipts' : officeAuditFlowFilter === 'OUTGOING' ? 'outgoing savings refunds' : 'entries'} recorded on {selectedDate}.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleRows.map((row) => (
+                          <tr key={row.rowId} className="hover:bg-[#edf5ef] transition">
+                            <td className="py-2 px-3 font-mono text-stone-600 whitespace-nowrap">
+                              <div>
+                                {row.recordedAt ? new Date(row.recordedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' }) : '—'}
+                              </div>
+                              {row.afterVaultClose && (
+                                <span className="inline-block mt-0.5 text-[9px] font-black px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                  After Vault Close
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              {row.direction === 'INCOMING' ? (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                  INCOMING
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
+                                  OUTGOING
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3">
+                              <div className="font-bold text-stone-900">{row.customerName}</div>
+                              <div className="text-[10px] text-stone-500 font-mono">
+                                {row.customerPhone ? `${row.customerPhone} • ` : ''}{formatShortLoanNumber(row.loanNumber || '')}
+                              </div>
+                            </td>
+                            <td className="py-2 px-3 font-semibold text-stone-700">{row.groupName}</td>
+                            <td className="py-2 px-3 text-stone-800 font-semibold">{row.assignedStaffName}</td>
+                            <td className="py-2 px-3 text-stone-700 font-medium">{row.handledByName}</td>
+                            <td className="py-2 px-3">
+                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                row.accountType === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
+                              }`}>
+                                {row.mode}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              {row.direction === 'INCOMING' ? (
+                                row.sourceKind === 'DIRECT_CA' ? (
+                                  <span className="text-[10px] font-black px-2 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200">
+                                    Direct Office CA
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-black px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300">
+                                    Received at Office Vault
+                                  </span>
+                                )
+                              ) : row.sourceKind === 'STAFF_HANDOVER' ? (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
+                                  Deducted: {row.deductedStaffName} (S{row.deductedSessionNumber || 1})
+                                </span>
+                              ) : row.sourceKind === 'BANK_CA' ? (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-blue-100 text-blue-900 border border-blue-200">
+                                  Bank / CA Account
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                  Paid from Branch Vault
+                                </span>
+                              )}
+                            </td>
+                            <td className={`py-2 px-3 text-right font-black font-mono whitespace-nowrap ${
+                              row.direction === 'INCOMING' ? 'text-emerald-800' : 'text-rose-800'
+                            }`}>
+                              {row.direction === 'INCOMING' ? '+' : '−'}₹{Number(row.amount || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Post-Close & Denomination Day Collection Register */}
           {denomData?.collectionBreakdown && (denomData.collectionBreakdown.payments?.length > 0 || (denomData.collectionBreakdown.carriedInPayments?.length || 0) > 0 || denomData.collectionBreakdown.vaultClosedAt) && (() => {
@@ -2913,6 +3253,8 @@ export const Cashbook: React.FC = () => {
                                       ? 'bg-amber-50 text-amber-900 border-amber-300'
                                       : p.sessionTag === 'DIRECT_OFFICE_CA'
                                       ? 'bg-indigo-50 text-indigo-900 border-indigo-300'
+                                      : p.sessionTag === 'OFFICE_COUNTER'
+                                      ? 'bg-teal-100 text-teal-900 border-teal-300'
                                       : p.sessionTag === 'SESSION_2'
                                       ? 'bg-sky-50 text-sky-900 border-sky-200'
                                       : 'bg-stone-100 text-stone-700 border-stone-200'
@@ -2921,6 +3263,8 @@ export const Cashbook: React.FC = () => {
                                       ? `${p.carriedFromDate ? new Date(`${p.carriedFromDate}T12:00:00Z`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' }) : 'Prev Day'} • ${p.carryoverReason === 'UNAPPROVED_HANDOVER' ? 'Unapproved' : 'After Close'}`
                                       : p.sessionTag === 'DIRECT_OFFICE_CA'
                                       ? 'Direct Office CA'
+                                      : p.sessionTag === 'OFFICE_COUNTER'
+                                      ? 'Office Vault'
                                       : p.sessionTag === 'SESSION_2'
                                       ? 'Session #2'
                                       : 'Session #1'}

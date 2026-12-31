@@ -1229,13 +1229,20 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
               loan.savingsReturned = undefined;
               loan.savingsReturnedDate = null;
               loan.savingsReturnMethod = '';
+              (loan as any).savingsReturnCurrentAccountId = null;
+              (loan as any).savingsReturnedBy = null;
+              (loan as any).savingsReturnSource = null;
             }
             await loan.save();
 
             if (!wasClosed && loan.status === 'CLOSED' && (Number(loan.savingsAmount) || 0) > 0) {
+              const mdPayMethod = payment.paymentMethod || 'CASH';
+              const mdSavSource: 'BRANCH_VAULT' | 'STAFF_HANDOVER' | null = mdPayMethod === 'CASH' ? 'BRANCH_VAULT' : null;
               loan.savingsReturned = true;
               loan.savingsReturnedDate = payment.paymentDate || new Date();
-              loan.savingsReturnMethod = payment.paymentMethod || 'CASH';
+              loan.savingsReturnMethod = mdPayMethod;
+              (loan as any).savingsReturnedBy = req.user?.id || null;
+              (loan as any).savingsReturnSource = mdSavSource;
               await loan.save();
               const savAmt = Number(loan.savingsAmount) || 0;
               const grpDoc: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
@@ -1246,9 +1253,10 @@ router.put('/payments/:id', requirePagePermission('master-data', 'EDIT'), async 
                 groupName: grpDoc?.name || loan.groupName || 'GROUP',
                 savingsAmount: savAmt,
                 transactionDate: payment.paymentDate || new Date(),
-                accountType: payment.paymentMethod === 'CASH' ? 'CASH' : 'BANK',
-                paymentMethod: payment.paymentMethod || 'CASH',
-                createdById: req.user?.id
+                accountType: mdPayMethod === 'CASH' ? 'CASH' : 'BANK',
+                paymentMethod: mdPayMethod,
+                createdById: req.user?.id,
+                savingsReturnSource: mdSavSource
               });
             } else if (wasClosed && loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
               const refFilt = { branchId: payment.branchId, relatedEntityType: 'SETTLEMENT' as const, relatedEntityId: loan._id, type: 'DEBIT' as const, category: /^SAVINGS RETURN REFUND/i };
@@ -1929,6 +1937,9 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             loan.savingsReturned = undefined;
             loan.savingsReturnedDate = null;
             loan.savingsReturnMethod = '';
+            (loan as any).savingsReturnCurrentAccountId = null;
+            (loan as any).savingsReturnedBy = null;
+            (loan as any).savingsReturnSource = null;
           }
         }
         await loan.save();
@@ -1937,6 +1948,8 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
           loan.savingsReturned = true;
           loan.savingsReturnedDate = inst.paidDate || inst.dueDate || new Date();
           loan.savingsReturnMethod = 'CASH';
+          (loan as any).savingsReturnedBy = req.user?.id || null;
+          (loan as any).savingsReturnSource = 'BRANCH_VAULT';
           await loan.save();
           const grpObj: any = loan.groupId ? await Group.findById(loan.groupId).select('name').lean() : null;
           await recordSavingsReturnRefundOnClosure({
@@ -1947,7 +1960,8 @@ router.put('/installments/:id', requirePagePermission('master-data', 'EDIT'), as
             savingsAmount: Number(loan.savingsAmount) || 0,
             transactionDate: inst.paidDate || inst.dueDate || new Date(),
             accountType: 'CASH',
-            createdById: req.user?.id
+            createdById: req.user?.id,
+            savingsReturnSource: 'BRANCH_VAULT'
           });
         } else if (wasClosed && loan.status !== 'CLOSED' && loan.status !== 'SETTLED') {
           const refFilter = { branchId: loan.branchId, relatedEntityType: 'SETTLEMENT' as const, relatedEntityId: loan._id, type: 'DEBIT' as const, category: /^SAVINGS RETURN REFUND/i };

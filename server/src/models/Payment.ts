@@ -41,6 +41,7 @@ export interface IPayment extends Document {
   paymentMethod: PaymentMethod;
   currentAccountId?: string;
   directToOfficeCa?: boolean;
+  collectionSource?: 'STAFF_HANDOVER' | 'BRANCH_VAULT' | null;
   referenceNo: string;
   remarks: string;
   allocations: IPaymentAllocation[];
@@ -78,6 +79,7 @@ const PaymentSchema: Schema = new Schema(
     paymentMethod: { type: String, enum: ['CASH', 'UPI', 'BANK_TRANSFER', 'DISCOUNT', 'SETTLEMENT'], default: 'CASH' },
     currentAccountId: { type: String, default: '' },
     directToOfficeCa: { type: Boolean, default: false },
+    collectionSource: { type: String, enum: ['STAFF_HANDOVER', 'BRANCH_VAULT'], default: null },
     referenceNo: { type: String, default: '' },
     remarks: { type: String, default: '' },
     allocations: [

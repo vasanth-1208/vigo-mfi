@@ -458,6 +458,9 @@ export const Collections: React.FC = () => {
     groupItem?: any;
     closingSavings?: number;
     returnSavings?: boolean;
+    savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER';
+    collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER';
+    assignedStaffLabel?: string;
   } | null>(null);
 
   const toggleMemberSort = (
@@ -496,6 +499,8 @@ export const Collections: React.FC = () => {
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'BANK_TRANSFER'>('CASH');
   const [selectedCurrentAccountKey, setSelectedCurrentAccountKey] = useState<string>('');
   const [actionReturnSavings, setActionReturnSavings] = useState<boolean>(true);
+  const [actionSavingsSource, setActionSavingsSource] = useState<'' | 'BRANCH_VAULT' | 'STAFF_HANDOVER'>('');
+  const [actionCollectionSource, setActionCollectionSource] = useState<'' | 'BRANCH_VAULT' | 'STAFF_HANDOVER'>('');
   const [actionTargetInstId, setActionTargetInstId] = useState<string | null>(null);
   const [actionTargetLabel, setActionTargetLabel] = useState<string>('');
   const [remarks, setRemarks] = useState('');
@@ -1154,7 +1159,9 @@ export const Collections: React.FC = () => {
     groupObj: any,
     chosenMethod: 'CASH' | 'BANK_TRANSFER',
     selectedCa?: { _id?: string; label?: string; accountNumber: string },
-    returnSavings = true
+    returnSavings = true,
+    savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER',
+    collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER'
   ) => {
     if (!member.expectedAmount || member.expectedAmount <= 0) return;
     const loanKey = String(member.loanId);
@@ -1222,6 +1229,8 @@ export const Collections: React.FC = () => {
       targetInstallmentOnly: Boolean(member.installmentId),
       collectionDate: entryCollectionDate,
       returnSavings,
+      ...(chosenMethod === 'CASH' && returnSavings && savingsReturnSource ? { savingsReturnSource } : {}),
+      ...(chosenMethod === 'CASH' && collectionSource ? { collectionSource } : {}),
       ...(authAndLoc.collectionLocation ? { collectionLocation: authAndLoc.collectionLocation } : {}),
       _offlineMeta: {
         member,
@@ -1268,7 +1277,8 @@ export const Collections: React.FC = () => {
       member,
       groupObj,
       closingSavings,
-      returnSavings: true
+      returnSavings: true,
+      assignedStaffLabel: member.assignedStaffName || groupObj?.staffName || 'Assigned Staff'
     });
   };
 
@@ -1277,7 +1287,9 @@ export const Collections: React.FC = () => {
     item: any,
     chosenMethod: 'CASH' | 'BANK_TRANSFER',
     selectedCa?: { _id?: string; label?: string; accountNumber: string },
-    returnSavings = true
+    returnSavings = true,
+    savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER',
+    collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER'
   ) => {
     const groupKey = String(item.group?._id || '');
     if (!groupKey || payingGroupId === groupKey || payingGroupIdRef.current === groupKey) return;
@@ -1369,6 +1381,8 @@ export const Collections: React.FC = () => {
         currentAccountId: chosenMethod === 'BANK_TRANSFER' ? selectedCa?._id : undefined,
         collectionDate: entryCollectionDate,
         returnSavings,
+        ...(chosenMethod === 'CASH' && returnSavings && savingsReturnSource ? { savingsReturnSource } : {}),
+        ...(chosenMethod === 'CASH' && collectionSource ? { collectionSource } : {}),
         ...(authAndLoc.collectionLocation ? { collectionLocation: authAndLoc.collectionLocation } : {})
       });
 
@@ -1477,7 +1491,8 @@ export const Collections: React.FC = () => {
       branchId: item.group?.branchId,
       groupItem: item,
       closingSavings,
-      returnSavings: true
+      returnSavings: true,
+      assignedStaffLabel: item.group?.staffName || 'Assigned Staff'
     });
   };
 
@@ -1504,6 +1519,8 @@ export const Collections: React.FC = () => {
     const firstCa = getBranchCurrentAccounts(groupObj?.branchId)[0];
     setSelectedCurrentAccountKey(firstCa ? (firstCa._id || firstCa.accountNumber) : '');
     setActionReturnSavings(true);
+    setActionSavingsSource('');
+    setActionCollectionSource('');
     setActionTargetInstId(null);
     setActionTargetLabel('');
     setRemarks('');
@@ -1588,6 +1605,24 @@ export const Collections: React.FC = () => {
       }
     }
 
+    if (!isCollectionStaff && paymentMethod === 'CASH' && !actionCollectionSource) {
+      uiAlert('Please select whether this cash collection is held with Assigned Staff or at Office Vault (Counter).');
+      return;
+    }
+
+    const isFinalClosingWithCashSav = Boolean(
+      !isCollectionStaff &&
+      paymentMethod === 'CASH' &&
+      actionReturnSavings &&
+      Number(actionMember.savingsAmount || 0) > 0 &&
+      parsedAmt >= Number(actionMember.outstandingTotal || 0) - 0.01 &&
+      Number(actionMember.outstandingTotal || 0) > 0
+    );
+    if (isFinalClosingWithCashSav && !actionSavingsSource) {
+      uiAlert(`Please select whether ₹${Number(actionMember.savingsAmount || 0).toLocaleString('en-IN')} savings cash was paid from Branch Vault or deducted from Staff Handover.`);
+      return;
+    }
+
     isSubmittingActionRef.current = true;
     setIsSubmittingAction(true);
     let authAndLoc: { ok: boolean; collectionLocation?: CapturedLocation } | null = null;
@@ -1641,6 +1676,8 @@ export const Collections: React.FC = () => {
       targetInstallmentOnly: false,
       collectionDate: effectiveCollDate,
       returnSavings: actionReturnSavings,
+      ...(paymentMethod === 'CASH' && actionReturnSavings && !isCollectionStaff && actionSavingsSource ? { savingsReturnSource: actionSavingsSource } : {}),
+      ...(paymentMethod === 'CASH' && !isCollectionStaff && actionCollectionSource ? { collectionSource: actionCollectionSource } : {}),
       ...(authAndLoc.collectionLocation ? { collectionLocation: authAndLoc.collectionLocation } : {}),
       _offlineMeta: {
         member: actionMember,
@@ -4395,6 +4432,43 @@ export const Collections: React.FC = () => {
                       </div>
                     );
                   })()}
+                  {!isCollectionStaff && (isOffline || paymentMethod === 'CASH') && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-[#f4faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] space-y-1.5">
+                      <p className="text-[10px] font-black text-stone-800 dark:text-stone-200 uppercase tracking-wider">
+                        Cash Collected / Held By *
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActionCollectionSource('STAFF_HANDOVER')}
+                          className={`text-left px-2.5 py-2 rounded-lg text-[11px] border transition cursor-pointer ${
+                            actionCollectionSource === 'STAFF_HANDOVER'
+                              ? 'bg-amber-700 text-white border-amber-800 font-black shadow-xs'
+                              : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] font-semibold hover:bg-[#edf5ef]'
+                          }`}
+                        >
+                          <div>With Staff ({actionMember?.assignedStaffName || actionMember?._groupObj?.staffName || 'Staff'})</div>
+                          <div className={`text-[9px] font-medium ${actionCollectionSource === 'STAFF_HANDOVER' ? 'text-amber-100' : 'text-stone-500'}`}>
+                            In staff handover tally
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActionCollectionSource('BRANCH_VAULT')}
+                          className={`text-left px-2.5 py-2 rounded-lg text-[11px] border transition cursor-pointer ${
+                            actionCollectionSource === 'BRANCH_VAULT'
+                              ? 'bg-emerald-700 text-white border-emerald-800 font-black shadow-xs'
+                              : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] font-semibold hover:bg-[#edf5ef]'
+                          }`}
+                        >
+                          <div>Office Vault (Counter)</div>
+                          <div className={`text-[9px] font-medium ${actionCollectionSource === 'BRANCH_VAULT' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                            Direct office safe receipt
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <input
                     type="text"
                     value={remarks}
@@ -4434,6 +4508,37 @@ export const Collections: React.FC = () => {
                         Savings Not Returned
                       </button>
                     </div>
+                    {actionReturnSavings && paymentMethod === 'CASH' && !isCollectionStaff && (
+                      <div className="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 space-y-1">
+                        <p className="text-[10px] font-black text-amber-950 dark:text-amber-200 uppercase tracking-wider">
+                          Where was ₹{Number(actionMember.savingsAmount || 0).toLocaleString('en-IN')} cash paid from? *
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActionSavingsSource('BRANCH_VAULT')}
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              actionSavingsSource === 'BRANCH_VAULT'
+                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                            }`}
+                          >
+                            Branch Vault (Office)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActionSavingsSource('STAFF_HANDOVER')}
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              actionSavingsSource === 'STAFF_HANDOVER'
+                                ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                                : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                            }`}
+                          >
+                            Staff Cash ({actionMember.assignedStaffName || actionMember._groupObj?.staffName || 'Staff'})
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -4815,6 +4920,43 @@ export const Collections: React.FC = () => {
                       </div>
                     );
                   })()}
+                  {!isCollectionStaff && (isOffline || paymentMethod === 'CASH') && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-[#f4faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] space-y-1.5">
+                      <p className="text-[10px] font-black text-stone-800 dark:text-stone-200 uppercase tracking-wider">
+                        Cash Collected / Held By *
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setActionCollectionSource('STAFF_HANDOVER')}
+                          className={`text-left px-2.5 py-2 rounded-lg text-[11px] border transition cursor-pointer ${
+                            actionCollectionSource === 'STAFF_HANDOVER'
+                              ? 'bg-amber-700 text-white border-amber-800 font-black shadow-xs'
+                              : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] font-semibold hover:bg-[#edf5ef]'
+                          }`}
+                        >
+                          <div>With Staff ({actionMember?.assignedStaffName || actionMember?._groupObj?.staffName || 'Staff'})</div>
+                          <div className={`text-[9px] font-medium ${actionCollectionSource === 'STAFF_HANDOVER' ? 'text-amber-100' : 'text-stone-500'}`}>
+                            In staff handover tally
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActionCollectionSource('BRANCH_VAULT')}
+                          className={`text-left px-2.5 py-2 rounded-lg text-[11px] border transition cursor-pointer ${
+                            actionCollectionSource === 'BRANCH_VAULT'
+                              ? 'bg-emerald-700 text-white border-emerald-800 font-black shadow-xs'
+                              : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3] dark:border-[#244733] font-semibold hover:bg-[#edf5ef]'
+                          }`}
+                        >
+                          <div>Office Vault (Counter)</div>
+                          <div className={`text-[9px] font-medium ${actionCollectionSource === 'BRANCH_VAULT' ? 'text-emerald-100' : 'text-stone-500'}`}>
+                            Direct office safe receipt
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Optional Notes */}
@@ -4859,6 +5001,37 @@ export const Collections: React.FC = () => {
                         Savings Not Returned
                       </button>
                     </div>
+                    {actionReturnSavings && paymentMethod === 'CASH' && !isCollectionStaff && (
+                      <div className="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 space-y-1">
+                        <p className="text-[10px] font-black text-amber-950 dark:text-amber-200 uppercase tracking-wider">
+                          Where was ₹{Number(actionMember.savingsAmount || 0).toLocaleString('en-IN')} cash paid from? *
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActionSavingsSource('BRANCH_VAULT')}
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              actionSavingsSource === 'BRANCH_VAULT'
+                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                            }`}
+                          >
+                            Branch Vault (Office)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setActionSavingsSource('STAFF_HANDOVER')}
+                            className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              actionSavingsSource === 'STAFF_HANDOVER'
+                                ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                                : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                            }`}
+                          >
+                            Staff Cash ({actionMember.assignedStaffName || actionMember._groupObj?.staffName || 'Staff'})
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -5046,6 +5219,69 @@ export const Collections: React.FC = () => {
                     Savings Not Returned
                   </button>
                 </div>
+                {payModePrompt.returnSavings !== false && !isCollectionStaff && (
+                  <div className="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 space-y-1">
+                    <p className="text-[10px] font-black text-amber-950 dark:text-amber-200 uppercase tracking-wider">
+                      If paying by CASH, where is ₹{Number(payModePrompt.closingSavings || 0).toLocaleString('en-IN')} deducted? *
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPayModePrompt(p => p ? { ...p, savingsReturnSource: 'BRANCH_VAULT' } : p)}
+                        className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                          payModePrompt.savingsReturnSource === 'BRANCH_VAULT'
+                            ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                        }`}
+                      >
+                        Branch Vault (Office)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayModePrompt(p => p ? { ...p, savingsReturnSource: 'STAFF_HANDOVER' } : p)}
+                        className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                          payModePrompt.savingsReturnSource === 'STAFF_HANDOVER'
+                            ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                        }`}
+                      >
+                        Staff Cash ({payModePrompt.assignedStaffLabel || 'Staff'})
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!isCollectionStaff && (
+              <div className="p-3 rounded-xl bg-[#f4faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] space-y-1.5">
+                <p className="text-[10px] font-black text-stone-800 dark:text-stone-200 uppercase tracking-wider">
+                  Cash Collected / Held By (If CASH) *
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPayModePrompt(p => p ? { ...p, collectionSource: 'STAFF_HANDOVER' } : p)}
+                    className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                      payModePrompt.collectionSource === 'STAFF_HANDOVER'
+                        ? 'bg-amber-700 text-white border-amber-800 shadow-xs'
+                        : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                    }`}
+                  >
+                    With Staff ({payModePrompt.assignedStaffLabel || 'Staff'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPayModePrompt(p => p ? { ...p, collectionSource: 'BRANCH_VAULT' } : p)}
+                    className={`px-2 py-1.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                      payModePrompt.collectionSource === 'BRANCH_VAULT'
+                        ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                        : 'bg-white dark:bg-[#0a160f] text-stone-700 dark:text-stone-300 border-[#cde0d3]'
+                    }`}
+                  >
+                    Office Vault (Counter)
+                  </button>
+                </div>
               </div>
             )}
 
@@ -5062,12 +5298,20 @@ export const Collections: React.FC = () => {
                       type="button"
                       disabled={recordMutation.isPending || Boolean(payingGroupId)}
                       onClick={() => {
+                        if (!isCollectionStaff && !payModePrompt.collectionSource) {
+                          uiAlert('Please select whether this CASH collection is held with Assigned Staff or at Office Vault before clicking CASH.');
+                          return;
+                        }
+                        if ((payModePrompt.closingSavings || 0) > 0 && retSav && !isCollectionStaff && !payModePrompt.savingsReturnSource) {
+                          uiAlert(`Please select whether the ₹${Number(payModePrompt.closingSavings || 0).toLocaleString('en-IN')} savings cash return is from Branch Vault or Staff Handover before clicking CASH.`);
+                          return;
+                        }
                         const promptData = payModePrompt;
                         setPayModePrompt(null);
                         if (promptData.type === 'MEMBER' && promptData.member) {
-                          executeQuickMarkPaid(promptData.member, promptData.groupObj, 'CASH', undefined, retSav);
+                          executeQuickMarkPaid(promptData.member, promptData.groupObj, 'CASH', undefined, retSav, promptData.savingsReturnSource, promptData.collectionSource);
                         } else if (promptData.type === 'GROUP' && promptData.groupItem) {
-                          void executeMarkWholeGroupPaid(promptData.groupItem, 'CASH', undefined, retSav);
+                          void executeMarkWholeGroupPaid(promptData.groupItem, 'CASH', undefined, retSav, promptData.savingsReturnSource, promptData.collectionSource);
                         }
                       }}
                       className="px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
@@ -5237,10 +5481,14 @@ export const Collections: React.FC = () => {
                       const expectedInfo = lookupStaffExpectedInfo(sKey);
                       const expectedSess = sessNum === 2 ? expectedInfo?.session2 : expectedInfo?.session1;
                       const expectedAmt = Number(expectedSess?.total ?? (sessNum === 1 ? expectedInfo?.total : 0) ?? 0);
+                      const expectedCashAmt = Number(expectedSess?.cashTotal ?? expectedAmt);
+                      const expectedDigitalAmt = Number(expectedSess?.digitalTotal || 0);
+                      const expectedReimburseAmt = Math.max(0, -expectedCashAmt);
+                      const expectedSubmittableAmt = expectedCashAmt < 0 ? expectedDigitalAmt : expectedAmt;
                       const expectedGrossAmt = Number(expectedSess?.grossTotal ?? expectedAmt);
                       const expectedSavingsRefund = Number(expectedSess?.savingsRefundDeduction || 0);
                       const expectedCaAmt = Number(expectedSess?.caTotal || 0);
-                      const diffAmt = staffTotal - expectedAmt;
+                      const diffAmt = staffTotal - expectedSubmittableAmt;
 
                       const findSaved = (snTarget: 1 | 2) => {
                         const candidates = savedList.filter((sd: any) => (Number(sd.sessionNumber || 1) === 2 ? 2 : 1) === snTarget);
@@ -5308,7 +5556,7 @@ export const Collections: React.FC = () => {
 
                             <div className="flex items-center justify-between text-[11px] font-mono">
                               <span className="text-stone-300">
-                                Expected S{sessNum}: <strong className="text-white">₹{expectedAmt.toLocaleString('en-IN')}</strong>
+                                Expected S{sessNum}: <strong className={expectedAmt < 0 ? 'text-rose-300 font-black' : 'text-white'}>{expectedAmt < 0 ? `-₹${Math.abs(expectedAmt).toLocaleString('en-IN')}` : `₹${expectedAmt.toLocaleString('en-IN')}`}</strong>
                                 {expectedCaAmt > 0 && (
                                   <span className="ml-1.5 text-[10px] text-sky-300">(incl. CA ₹{expectedCaAmt.toLocaleString('en-IN')})</span>
                                 )}
@@ -5322,7 +5570,7 @@ export const Collections: React.FC = () => {
                                   }`}
                                 >
                                   {diffAmt === 0
-                                    ? 'Matched ✓'
+                                    ? (expectedReimburseAmt > 0 ? `Matched ✓ (Reimburse ₹${expectedReimburseAmt.toLocaleString('en-IN')})` : 'Matched ✓')
                                     : diffAmt > 0
                                     ? `Excess +₹${diffAmt.toLocaleString('en-IN')}`
                                     : `Short -₹${Math.abs(diffAmt).toLocaleString('en-IN')}`}
@@ -5330,9 +5578,15 @@ export const Collections: React.FC = () => {
                               )}
                             </div>
 
+                            {expectedReimburseAmt > 0 && (
+                              <div className="px-2 py-1 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 font-mono text-[10px] font-bold">
+                                Excess Refund Paid by Staff: ₹{expectedReimburseAmt.toLocaleString('en-IN')} — Submit {expectedDigitalAmt > 0 ? `₹${expectedDigitalAmt.toLocaleString('en-IN')} Digital / ` : ''}₹0 Cash (Office Reimburses)
+                              </div>
+                            )}
+
                             {expectedSavingsRefund > 0 && (
                               <div className="px-2 py-1 rounded bg-rose-500/20 border border-rose-400/35 text-rose-200 font-mono text-[10px] font-semibold">
-                                Gross ₹{expectedGrossAmt.toLocaleString('en-IN')} − Savings Refund ₹{expectedSavingsRefund.toLocaleString('en-IN')} = Net ₹{expectedAmt.toLocaleString('en-IN')}
+                                Gross ₹{expectedGrossAmt.toLocaleString('en-IN')} − Savings Refund ₹{expectedSavingsRefund.toLocaleString('en-IN')} = Net {expectedAmt < 0 ? `-₹${Math.abs(expectedAmt).toLocaleString('en-IN')}` : `₹${expectedAmt.toLocaleString('en-IN')}`}
                               </div>
                             )}
 
@@ -5344,7 +5598,7 @@ export const Collections: React.FC = () => {
                               </div>
                             )}
 
-                            {sessNum === 2 && Number(expectedInfo?.postCloseNextDayTotal || 0) > 0 && (
+                            {sessNum === 2 && Number(expectedInfo?.postCloseNextDayTotal || 0) > 0 && (Boolean(expectedInfo?.s2ClosedAt || denomData?.collectionBreakdown?.vaultClosedAt) || Number(expectedInfo.postCloseNextDayTotal) > Number(expectedInfo?.session2?.total || 0)) && (
                               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono pt-0.5">
                                 <button
                                   type="button"
@@ -5581,9 +5835,39 @@ export const Collections: React.FC = () => {
                                       onClick={() => handleSaveStaffSession(sessNum, sKey)}
                                       className="px-2.5 py-1 bg-[#1f6337] hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black cursor-pointer disabled:opacity-50"
                                     >
-                                      {saveDenomMutation.isPending ? 'Saving...' : `Save ${staffObj.name} (S${sessNum})`}
+                                      {saveDenomMutation.isPending ? 'Saving...' : expectedReimburseAmt > 0 ? `Settle S${sessNum} (₹${expectedSubmittableAmt.toLocaleString('en-IN')})` : `Save ${staffObj.name} (S${sessNum})`}
                                     </button>
                                   </div>
+                                </div>
+                              )}
+
+                              {canReviewStaffDenom && !isPastDenomDate && !savedEntry && expectedReimburseAmt > 0 && expectedDigitalAmt === 0 && !isSessionLockedByS1 && (
+                                <div className="mt-2 pt-2 border-t border-[#dcebe0] dark:border-[#244733]">
+                                  <button
+                                    type="button"
+                                    disabled={reviewDenomMutation.isPending}
+                                    onClick={async () => {
+                                      const ok = await uiConfirm({
+                                        title: `Settle & Approve ${staffObj.name} (Session #${sessNum})?`,
+                                        subtitle: `${denomDate}`,
+                                        message: `Approve ₹0 handover & reimburse ₹${expectedReimburseAmt.toLocaleString('en-IN')} excess savings refund paid by ${staffObj.name}?`,
+                                        details: 'Directly settles Session #' + sessNum + ' without waiting for staff submission.',
+                                        tone: 'warning',
+                                        confirmLabel: `Yes, Approve S${sessNum}`
+                                      });
+                                      if (!ok) return;
+                                      reviewDenomMutation.mutate({
+                                        branchId: selectedBranchId,
+                                        date: denomDate,
+                                        staffName: staffObj.name,
+                                        sessionNumber: sessNum,
+                                        action: 'APPROVE'
+                                      });
+                                    }}
+                                    className="w-full py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-black transition cursor-pointer disabled:opacity-50"
+                                  >
+                                    {reviewDenomMutation.isPending ? 'Approving...' : `Approve Directly (₹0 Handover • Reimburse ₹${expectedReimburseAmt.toLocaleString('en-IN')})`}
+                                  </button>
                                 </div>
                               )}
 
