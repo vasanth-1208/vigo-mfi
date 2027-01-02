@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { MessageCircle, MessageSquareText } from 'lucide-react';
-import { useAuth } from '../context/appContexts';
+import { useAuth, useBranch } from '../context/appContexts';
 import {
   CustomerMessagePayload,
   CustomerMsgKind,
@@ -13,6 +13,7 @@ import {
 
 interface CustomerContactActionsProps {
   phone?: string | null;
+  branchId?: string | null;
   kind: CustomerMsgKind;
   payload: CustomerMessagePayload;
   compact?: boolean;
@@ -22,6 +23,7 @@ interface CustomerContactActionsProps {
 
 export const CustomerContactActions: React.FC<CustomerContactActionsProps> = ({
   phone,
+  branchId,
   kind,
   payload,
   compact = false,
@@ -29,6 +31,7 @@ export const CustomerContactActions: React.FC<CustomerContactActionsProps> = ({
   showLangToggle = true
 }) => {
   const { user } = useAuth();
+  const { branches, selectedBranch, selectedBranchId } = useBranch();
   const resolvedDefaultLang: CustomerMsgLang =
     defaultLang ?? (user?.messageLanguage === 'TA' ? 'TA' : 'EN');
   const [lang, setLang] = useState<CustomerMsgLang>(resolvedDefaultLang);
@@ -38,7 +41,25 @@ export const CustomerContactActions: React.FC<CustomerContactActionsProps> = ({
   const validPhone = normalizeIndianPhone(phone);
   if (!validPhone) return null;
 
-  const msg = formatCustomerMessage(kind, lang, payload);
+  const cleanTargetBranchId = branchId ? String(branchId) : '';
+  const targetBranch =
+    (cleanTargetBranchId && branches.find((b) => String(b._id) === cleanTargetBranchId)) ||
+    (selectedBranchId && selectedBranchId !== 'ALL' && selectedBranch) ||
+    branches.find((b) => b.active !== false) ||
+    branches[0] ||
+    null;
+
+  const enrichedPayload: CustomerMessagePayload = {
+    ...payload,
+    branchName: payload.branchName || targetBranch?.name || '',
+    branchPhone:
+      payload.branchPhone ||
+      (targetBranch?.cardConfig?.phone ? String(targetBranch.cardConfig.phone) : '') ||
+      targetBranch?.phone ||
+      ''
+  };
+
+  const msg = formatCustomerMessage(kind, lang, enrichedPayload, targetBranch?.messageTemplates);
   const smsHref = buildSmsUrl(validPhone, msg);
   const waHref = buildWhatsAppUrl(validPhone, msg);
 

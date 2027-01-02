@@ -27,11 +27,14 @@ import { uiConfirm, uiAlert } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 import { DbBackupModal, DbBackupTarget } from '../components/DbBackupModal';
 import { DbBackupStatusPill } from '../components/DbBackupStatusPill';
+import { BranchMessageTemplateEditor } from '../components/BranchMessageTemplateEditor';
+import { BranchMessageTemplates } from '../types';
+import { createEmptyBranchMessageTemplates, mergeBranchMessageTemplates } from '../utils/customerMessaging';
 
 export const Branches: React.FC = () => {
   const { user } = useAuth();
   const isMainAdmin = user?.role === 'MAIN_ADMIN';
-  const { refreshBranches } = useBranch();
+  const { branches: allBranches, refreshBranches } = useBranch();
   const { canCreate, canEdit, canDelete } = usePagePermission('branches');
   const queryClient = useQueryClient();
   const [backupTarget, setBackupTarget] = useState<DbBackupTarget | null>(null);
@@ -64,6 +67,7 @@ export const Branches: React.FC = () => {
     dbMode: 'PRIMARY' | 'DEDICATED';
     mongoUri: string;
     cardConfig: BranchCardConfig;
+    messageTemplates: BranchMessageTemplates;
   }>({
     code: '',
     name: '',
@@ -75,8 +79,10 @@ export const Branches: React.FC = () => {
     active: true,
     dbMode: 'PRIMARY',
     mongoUri: '',
-    cardConfig: { ...EMPTY_COLLECTION_CARD_CONFIG }
+    cardConfig: { ...EMPTY_COLLECTION_CARD_CONFIG },
+    messageTemplates: createEmptyBranchMessageTemplates()
   });
+  const [applyTemplatesToAllBranches, setApplyTemplatesToAllBranches] = useState(false);
   const [editBranchError, setEditBranchError] = useState('');
 
   const { data, isLoading, isError, error } = useQuery({
@@ -194,8 +200,10 @@ export const Branches: React.FC = () => {
       active: b.active !== false,
       dbMode: b.dbMode === 'DEDICATED' ? 'DEDICATED' : 'PRIMARY',
       mongoUri: '',
-      cardConfig: mergeCardConfig(b.cardConfig, b)
+      cardConfig: mergeCardConfig(b.cardConfig, b),
+      messageTemplates: mergeBranchMessageTemplates(b.messageTemplates)
     });
+    setApplyTemplatesToAllBranches(false);
     setEditBranchError('');
   };
 
@@ -276,6 +284,7 @@ export const Branches: React.FC = () => {
       data: {
         ...restEditForm,
         ...dbPayload,
+        ...(isMainAdmin ? { applyMessageTemplatesToAllBranches: applyTemplatesToAllBranches } : {}),
         code: cleanCode,
         name: cleanName,
         address: editBranchForm.address.trim(),
@@ -831,7 +840,7 @@ export const Branches: React.FC = () => {
       {/* Edit Branch Modal (Admin Only - All Fields) */}
       {editingBranch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 dark:bg-black/75 p-4">
-          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
+          <div className="bg-[#ffffff] dark:bg-[#112419] rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-[#cde0d3] dark:border-[#244733] max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-[#cde0d3] dark:border-[#244733] pb-3">
               <div>
                 <h3 className="text-base font-black text-stone-900 dark:text-stone-100 flex items-center gap-2">
@@ -1190,6 +1199,20 @@ export const Branches: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {isMainAdmin && (
+                <BranchMessageTemplateEditor
+                  value={editBranchForm.messageTemplates}
+                  onChange={(nextTemplates) =>
+                    setEditBranchForm({ ...editBranchForm, messageTemplates: nextTemplates })
+                  }
+                  applyToAllBranches={applyTemplatesToAllBranches}
+                  onToggleApplyToAllBranches={setApplyTemplatesToAllBranches}
+                  branchName={editBranchForm.name || editingBranch?.name}
+                  branchPhone={editBranchForm.cardConfig?.phone || editBranchForm.phone || editingBranch?.phone}
+                  branchCount={Math.max(1, allBranches.filter((b: any) => b.active !== false).length)}
+                />
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cde0d3] dark:border-[#244733]">
                 <button

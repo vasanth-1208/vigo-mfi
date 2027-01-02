@@ -4142,18 +4142,6 @@ export const Collections: React.FC = () => {
                                             <span>Action</span>
                                           </button>
 
-                                          <CustomerContactActions
-                                            phone={m.customer?.phone}
-                                            kind="REMINDER"
-                                            compact
-                                            payload={{
-                                              customerName: m.customer?.name || 'Customer',
-                                              loanNumber: m.loanNumber,
-                                              amount: m.expectedAmount || m.installmentExpected || 0,
-                                              statusLabel: m.installmentStatus === 'CLOSED_OD' ? 'Overdue' : 'Pending Due'
-                                            }}
-                                          />
-
                                           {m.reversalPending && (
                                             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
                                               <Clock className="w-3 h-3" />
@@ -4203,20 +4191,6 @@ export const Collections: React.FC = () => {
                                           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
                                           <span>Action</span>
                                         </button>
-
-                                        <CustomerContactActions
-                                          phone={m.customer?.phone}
-                                          kind="RECEIPT"
-                                          compact
-                                          payload={{
-                                            customerName: m.customer?.name || 'Customer',
-                                            loanNumber: m.loanNumber,
-                                            receiptNumber: m.lastReceiptNumber,
-                                            amount: displayTodayPaid || m.lastPaymentAmount || m.installmentPaid || m.installmentExpected || 0,
-                                            balanceRemaining: m.outstandingTotal || 0,
-                                            dateText: m.paidDate ? new Date(m.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : undefined
-                                          }}
-                                        />
                                       </div>
                                     )}
                                   </td>
@@ -4332,37 +4306,65 @@ export const Collections: React.FC = () => {
                   </div>
                 </>
               )}
-              {actionMember.customer?.phone && actionMember.customer.phone !== '-' && (
-                <div className="flex items-center justify-between gap-2 border-t border-[#cde0d3] dark:border-[#244733] pt-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">
-                    Notify Customer (WhatsApp / SMS):
-                  </span>
-                  <CustomerContactActions
-                    phone={actionMember.customer.phone}
-                    kind={actionMember._isFromCollectedRow || actionMember.isCurrentPeriodPaid || actionMember.isPaidToday ? 'RECEIPT' : 'REMINDER'}
-                    compact
-                    payload={
-                      actionMember._isFromCollectedRow || actionMember.isCurrentPeriodPaid || actionMember.isPaidToday
-                        ? {
-                            customerName: actionMember.customer?.name || 'Customer',
-                            loanNumber: actionMember.loanNumber,
-                            amount: actionMember.todayPaid || actionMember.lastPaymentAmount || 0,
-                            receiptNumber: actionMember.lastReceiptNumber,
-                            balanceRemaining: actionMember.outstandingTotal,
-                            dateText: formatChoiceDueDate(actionMember.lastPaymentDate || actionMember.paidDate)
-                          }
-                        : {
-                            customerName: actionMember.customer?.name || 'Customer',
-                            loanNumber: actionMember.loanNumber,
-                            amount: actionMember.balanceDueUpToToday ?? actionMember.totalOverdueDue ?? actionMember.expectedAmount ?? actionMember.installmentExpected ?? 0,
-                            balanceRemaining: actionMember.outstandingTotal,
-                            dateText: formatChoiceDueDate(actionMember.dueDate),
-                            statusLabel: actionMember.installmentStatus === 'CLOSED_OD' ? 'Overdue' : 'Pending Due'
-                          }
-                    }
-                  />
-                </div>
-              )}
+              {actionMember.customer?.phone && actionMember.customer.phone !== '-' && (() => {
+                const isClosed = (actionMember.outstandingTotal || 0) <= 0 || actionMember.loanStatus === 'CLOSED' || actionMember.loanStatus === 'SETTLED';
+                const isPaidCtx = Boolean(actionMember._isFromCollectedRow || actionMember.isCurrentPeriodPaid || actionMember.isPaidToday);
+                const partialPaidVal = Number(actionMember.installmentPaid ?? actionMember.todayPaid ?? 0);
+                const partialExpVal = Number(actionMember.installmentExpected ?? actionMember.expectedAmount ?? 0);
+                const isPartialReceipt = isPaidCtx && actionMember.installmentStatus === 'PARTIAL' && partialExpVal > partialPaidVal;
+                const actionKind = isClosed
+                  ? 'LOAN_CLOSED'
+                  : isPartialReceipt
+                  ? 'PARTIAL_RECEIPT'
+                  : isPaidCtx
+                  ? 'RECEIPT'
+                  : actionMember.installmentStatus === 'BAD_DEBT' || actionMember.loanStatus === 'BAD_DEBT'
+                  ? 'BAD_DEBT'
+                  : actionMember.installmentStatus === 'CLOSED_OD' || actionMember.loanStatus === 'CLOSED_OD'
+                  ? 'OVERDUE'
+                  : (actionMember.overdueWeeks || 0) > 0 || actionMember.installmentStatus === 'LIVE_OD'
+                  ? 'PENDING'
+                  : 'REMINDER';
+                return (
+                  <div className="flex items-center justify-between gap-2 border-t border-[#cde0d3] dark:border-[#244733] pt-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">
+                      Notify Customer (WhatsApp / SMS):
+                    </span>
+                    <CustomerContactActions
+                      phone={actionMember.customer.phone}
+                      branchId={actionMember.branchId || actionMember._groupObj?.branchId}
+                      kind={actionKind}
+                      compact
+                      payload={{
+                        customerName: actionMember.customer?.name || 'Customer',
+                        loanNumber: actionMember.loanNumber,
+                        groupName: actionMember._groupObj?.name || actionMember.groupName,
+                        amount: isPaidCtx
+                          ? (actionMember.todayPaid || actionMember.lastPaymentAmount || partialPaidVal || 0)
+                          : (actionMember.balanceDueUpToToday ?? actionMember.totalOverdueDue ?? actionMember.expectedAmount ?? actionMember.installmentExpected ?? 0),
+                        paidTotal: actionMember.totalPaid,
+                        balanceRemaining: actionMember.outstandingTotal,
+                        partialPaid: partialPaidVal,
+                        partialBalance: Math.max(0, partialExpVal - partialPaidVal),
+                        savingsAmount: actionMember.savingsAmount || 0,
+                        receiptNumber: actionMember.lastReceiptNumber,
+                        dateText: isPaidCtx
+                          ? formatChoiceDueDate(actionMember.lastPaymentDate || actionMember.paidDate)
+                          : formatChoiceDueDate(actionMember.dueDate),
+                        lastPaidDate: formatChoiceDueDate(actionMember.lastPaymentDate || actionMember.paidDate) || undefined,
+                        overdueWeeks: actionMember.overdueWeeks,
+                        statusLabel: actionMember.installmentStatus === 'BAD_DEBT'
+                          ? 'Bad Debt'
+                          : actionMember.installmentStatus === 'CLOSED_OD'
+                          ? 'Overdue'
+                          : (actionMember.overdueWeeks || 0) > 0
+                          ? 'Pending Due'
+                          : 'Upcoming Due'
+                      }}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Segmented Mode Tabs */}

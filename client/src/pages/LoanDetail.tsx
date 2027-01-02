@@ -917,13 +917,36 @@ export const LoanDetail: React.FC = () => {
         </div>
         <CustomerContactActions
           phone={customerObj?.phone}
-          kind={outstandingTotal > 0 ? 'BALANCE' : 'RECEIPT'}
+          branchId={String(loan.branchId?._id || loan.branchId || '')}
+          kind={
+            loan.status === 'CLOSED' || loan.status === 'SETTLED' || outstandingTotal <= 0
+              ? 'LOAN_CLOSED'
+              : loan.status === 'BAD_DEBT'
+              ? 'BAD_DEBT'
+              : loan.status === 'CLOSED_OD'
+              ? 'OVERDUE'
+              : loan.status === 'LIVE_OD'
+              ? 'PENDING'
+              : 'BALANCE'
+          }
           payload={{
             customerName: customerObj?.name || loan.customerName || 'Customer',
             loanNumber: loan.loanNumber,
+            groupName: loan.groupId?.name || loan.groupName,
             paidTotal: totalPaid,
-            amount: totalPaid,
-            balanceRemaining: outstandingTotal
+            amount: outstandingTotal > 0 ? outstandingTotal : totalPaid,
+            balanceRemaining: outstandingTotal,
+            savingsAmount: loan.savingsAmount || 0,
+            lastPaidDate: loan.lastPaidDate
+              ? new Date(loan.lastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+              : undefined,
+            dateText: loan.closedDate
+              ? new Date(loan.closedDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+              : loan.lastPaidDate
+              ? new Date(loan.lastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+              : undefined,
+            onTimePercent: formatOnTimeDisplay(loan.onTimeStats),
+            statusLabel: formatLoanStatusLabel(loan.status)
           }}
         />
       </div>

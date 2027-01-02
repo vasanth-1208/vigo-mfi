@@ -545,12 +545,36 @@ export const CustomerDetail: React.FC = () => {
         {currentLoan && (
           <CustomerContactActions
             phone={customer.phone}
-            kind="BALANCE"
+            branchId={String(currentLoan.branchId?._id || currentLoan.branchId || customer.branchId?._id || customer.branchId || '')}
+            kind={
+              currentLoan.status === 'CLOSED' || currentLoan.status === 'SETTLED' || (currentLoan.outstandingTotal || 0) <= 0
+                ? 'LOAN_CLOSED'
+                : currentLoan.status === 'BAD_DEBT'
+                ? 'BAD_DEBT'
+                : currentLoan.status === 'CLOSED_OD'
+                ? 'OVERDUE'
+                : currentLoan.status === 'LIVE_OD'
+                ? 'PENDING'
+                : 'BALANCE'
+            }
             payload={{
               customerName: customer.name,
               loanNumber: currentLoan.loanNumber,
+              groupName: currentLoan.groupId?.name || customer.activeGroupId?.name,
+              amount: (currentLoan.outstandingTotal || 0) > 0 ? (currentLoan.outstandingTotal || 0) : (currentLoan.totalPaid || 0),
               paidTotal: currentLoan.totalPaid || 0,
-              balanceRemaining: currentLoan.outstandingTotal || 0
+              balanceRemaining: currentLoan.outstandingTotal || 0,
+              savingsAmount: currentLoan.savingsAmount || 0,
+              lastPaidDate: data?.customerLastPaidDate
+                ? new Date(data.customerLastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+                : undefined,
+              dateText: currentLoan.closedDate
+                ? new Date(currentLoan.closedDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+                : data?.customerLastPaidDate
+                ? new Date(data.customerLastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })
+                : undefined,
+              onTimePercent: formatOnTimeDisplay(data?.customerOnTimeStats),
+              statusLabel: formatLoanStatusLabel(currentLoan.status)
             }}
           />
         )}

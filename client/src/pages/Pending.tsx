@@ -963,14 +963,20 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                     </div>
                     <CustomerContactActions
                       phone={selectedFollowUp.customerPhone}
-                      kind="REMINDER"
+                      branchId={selectedFollowUp.branchId}
+                      kind={mode === 'BAD_DEBT' ? 'BAD_DEBT' : mode === 'CLOSED_OD' ? 'OVERDUE' : 'PENDING'}
                       compact
                       payload={{
                         customerName: selectedFollowUp.customerName,
                         loanNumber: selectedFollowUp.loanNumber,
+                        groupName: selectedFollowUp.groupName,
                         amount: selectedFollowUp.actualPending || 0,
+                        balanceRemaining: selectedFollowUp.loanBalance ?? selectedFollowUp.balancePending ?? selectedFollowUp.actualPending ?? 0,
+                        savingsAmount: selectedFollowUp.totalSavings || 0,
+                        lastPaidDate: lp ? lp.formatted : undefined,
                         statusLabel: meta.title,
-                        nextActionText: nextActDisplay || undefined
+                        nextActionText: nextActDisplay || undefined,
+                        overdueWeeks: selectedFollowUp.overdueWeeks
                       }}
                     />
                   </div>

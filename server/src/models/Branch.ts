@@ -48,6 +48,37 @@ export const EMPTY_COLLECTION_CARD_CONFIG: IBranchCardConfig = {
   rulesItems: []
 };
 
+export const MESSAGE_TEMPLATE_KEYS = [
+  'RECEIPT',
+  'PARTIAL_RECEIPT',
+  'LOAN_CLOSED',
+  'REMINDER',
+  'PENDING',
+  'OVERDUE',
+  'BAD_DEBT',
+  'BALANCE'
+] as const;
+
+export type BranchMessageTemplateKey = (typeof MESSAGE_TEMPLATE_KEYS)[number];
+
+export interface IBranchMessageTemplatePair {
+  EN: string;
+  TA: string;
+}
+
+export type IBranchMessageTemplates = Record<BranchMessageTemplateKey, IBranchMessageTemplatePair>;
+
+export const EMPTY_BRANCH_MESSAGE_TEMPLATES: IBranchMessageTemplates = {
+  RECEIPT: { EN: '', TA: '' },
+  PARTIAL_RECEIPT: { EN: '', TA: '' },
+  LOAN_CLOSED: { EN: '', TA: '' },
+  REMINDER: { EN: '', TA: '' },
+  PENDING: { EN: '', TA: '' },
+  OVERDUE: { EN: '', TA: '' },
+  BAD_DEBT: { EN: '', TA: '' },
+  BALANCE: { EN: '', TA: '' }
+};
+
 export interface IBranch extends Document {
   code: string;
   name: string;
@@ -60,6 +91,7 @@ export interface IBranch extends Document {
   caUpdatedAt?: Date | null;
   manualCaUpdatedAt?: Date | null;
   cardConfig?: IBranchCardConfig;
+  messageTemplates?: IBranchMessageTemplates;
   dbMode?: 'PRIMARY' | 'DEDICATED';
   mongoUriEncrypted?: string;
   dbHostMasked?: string;
@@ -100,6 +132,28 @@ const BranchCardConfigSchema = new Schema<IBranchCardConfig>(
   { _id: false }
 );
 
+const MessageTemplatePairSchema = new Schema<IBranchMessageTemplatePair>(
+  {
+    EN: { type: String, default: '' },
+    TA: { type: String, default: '' }
+  },
+  { _id: false }
+);
+
+const BranchMessageTemplatesSchema = new Schema<IBranchMessageTemplates>(
+  {
+    RECEIPT: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    PARTIAL_RECEIPT: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    LOAN_CLOSED: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    REMINDER: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    PENDING: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    OVERDUE: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    BAD_DEBT: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) },
+    BALANCE: { type: MessageTemplatePairSchema, default: () => ({ EN: '', TA: '' }) }
+  },
+  { _id: false }
+);
+
 const BranchSchema: Schema = new Schema(
   {
     code: { type: String, required: true, unique: true, uppercase: true, trim: true },
@@ -113,6 +167,7 @@ const BranchSchema: Schema = new Schema(
     caUpdatedAt: { type: Date, default: null },
     manualCaUpdatedAt: { type: Date, default: null },
     cardConfig: { type: BranchCardConfigSchema, default: () => ({ ...EMPTY_COLLECTION_CARD_CONFIG, pledgeItems: [], rulesItems: [] }) },
+    messageTemplates: { type: BranchMessageTemplatesSchema, default: () => ({ ...EMPTY_BRANCH_MESSAGE_TEMPLATES }) },
     dbMode: { type: String, enum: ['PRIMARY', 'DEDICATED'], default: 'PRIMARY' },
     mongoUriEncrypted: { type: String, default: '', select: false },
     dbHostMasked: { type: String, default: '' },

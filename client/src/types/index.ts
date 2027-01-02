@@ -37,6 +37,23 @@ export interface BranchCurrentAccount {
   balance: number;
 }
 
+export type BranchMessageTemplateKey =
+  | 'RECEIPT'
+  | 'PARTIAL_RECEIPT'
+  | 'LOAN_CLOSED'
+  | 'REMINDER'
+  | 'PENDING'
+  | 'OVERDUE'
+  | 'BAD_DEBT'
+  | 'BALANCE';
+
+export interface BranchMessageTemplatePair {
+  EN: string;
+  TA: string;
+}
+
+export type BranchMessageTemplates = Record<BranchMessageTemplateKey, BranchMessageTemplatePair>;
+
 export interface Branch {
   _id: string;
   code: string;
@@ -47,6 +64,8 @@ export interface Branch {
   currentAccounts?: BranchCurrentAccount[];
   cashBalance: number;
   bankBalance: number;
+  cardConfig?: Record<string, any>;
+  messageTemplates?: Partial<BranchMessageTemplates>;
   dbMode?: 'PRIMARY' | 'DEDICATED';
   hasDedicatedDb?: boolean;
   dbConnected?: boolean;

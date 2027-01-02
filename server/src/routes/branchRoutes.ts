@@ -2,7 +2,14 @@ import { Router, Request, Response } from 'express';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { Branch, EMPTY_COLLECTION_CARD_CONFIG, IBranchCardConfig } from '../models/Branch';
+import {
+  Branch,
+  EMPTY_BRANCH_MESSAGE_TEMPLATES,
+  EMPTY_COLLECTION_CARD_CONFIG,
+  IBranchCardConfig,
+  IBranchMessageTemplates,
+  MESSAGE_TEMPLATE_KEYS
+} from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { User } from '../models/User';
 import { Loan } from '../models/Loan';
@@ -522,9 +529,40 @@ const normalizeCardConfigInput = (
   };
 };
 
+const MAX_MESSAGE_TEMPLATE_LEN = 1200;
+
+const normalizeMessageTemplatesInput = (
+  raw: any,
+  existing?: Partial<IBranchMessageTemplates> | null
+): IBranchMessageTemplates => {
+  const result: IBranchMessageTemplates = {
+    RECEIPT: { EN: '', TA: '' },
+    PARTIAL_RECEIPT: { EN: '', TA: '' },
+    LOAN_CLOSED: { EN: '', TA: '' },
+    REMINDER: { EN: '', TA: '' },
+    PENDING: { EN: '', TA: '' },
+    OVERDUE: { EN: '', TA: '' },
+    BAD_DEBT: { EN: '', TA: '' },
+    BALANCE: { EN: '', TA: '' }
+  };
+  for (const key of MESSAGE_TEMPLATE_KEYS) {
+    const srcPair = raw && typeof raw === 'object' ? raw[key] : undefined;
+    const prevPair = existing && typeof existing === 'object' ? existing[key] : undefined;
+    const clean = (val: unknown, fallback: string): string => {
+      if (typeof val !== 'string') return fallback;
+      return val.replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_TEMPLATE_LEN);
+    };
+    result[key] = {
+      EN: clean(srcPair?.EN, typeof prevPair?.EN === 'string' ? prevPair.EN : ''),
+      TA: clean(srcPair?.TA, typeof prevPair?.TA === 'string' ? prevPair.TA : '')
+    };
+  }
+  return result;
+};
+
 router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { code, name, address, phone, currentAccountNumber, currentAccounts, cardConfig, dbMode, mongoUri } = req.body;
+    const { code, name, address, phone, currentAccountNumber, currentAccounts, cardConfig, messageTemplates, dbMode, mongoUri } = req.body;
     const cleanCode = String(code || '').trim().toUpperCase();
     const cleanName = String(name || '').trim();
     if (!cleanCode || !cleanName) {
@@ -609,7 +647,10 @@ router.post('/', requirePagePermission('branches', 'EDIT'), async (req: Request,
         undefined,
         { address: String(address || '').trim(), phone: branchPhoneCheck.value },
         dbTemplate
-      )
+      ),
+      messageTemplates: messageTemplates !== undefined
+        ? normalizeMessageTemplatesInput(messageTemplates)
+        : { ...EMPTY_BRANCH_MESSAGE_TEMPLATES }
     });
     if (requestedDedicated && validatedPlainUri) {
       await connectBranchDedicatedDb({
@@ -644,6 +685,8 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
       bankBalance,
       active,
       cardConfig,
+      messageTemplates,
+      applyMessageTemplatesToAllBranches,
       dbMode,
       mongoUri
     } = req.body;
@@ -827,8 +870,25 @@ router.put('/:id', requirePagePermission('branches', 'EDIT'), async (req: Reques
         dbTemplate
       ) as any;
     }
+    let appliedTemplatesAll = false;
+    if (messageTemplates !== undefined) {
+      const normalizedTemplates = normalizeMessageTemplatesInput(messageTemplates, branch.messageTemplates);
+      branch.messageTemplates = normalizedTemplates as any;
+      branch.markModified('messageTemplates');
+      if (applyMessageTemplatesToAllBranches && req.user?.role === 'MAIN_ADMIN') {
+        await Branch.updateMany(
+          { _id: { $ne: branch._id }, active: { $ne: false } },
+          { $set: { messageTemplates: normalizedTemplates } }
+        );
+        appliedTemplatesAll = true;
+      }
+    }
 
     await branch.save();
+    if (appliedTemplatesAll) {
+      invalidateDashboardCache();
+      invalidateBranchScopeCache();
+    }
     if (shouldCloseDedicatedPool || branch.active === false) {
       await closeBranchDedicatedDb(String(branch._id));
     } else if (nextPlainUriToConnect) {
