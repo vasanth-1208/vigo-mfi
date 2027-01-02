@@ -135,3 +135,57 @@ self.addEventListener('sync', (event) => {
     );
   }
 });
+
+// Web Push Notification handler for logged-in PWA devices
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'Vigo MFI',
+    body: 'You have a new system notification.',
+    url: '/notifications',
+    tag: 'vigo-alert'
+  };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    }
+  } catch {
+    try {
+      const txt = event.data ? event.data.text() : '';
+      if (txt) payload.body = txt;
+    } catch {
+      // ignore
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || 'Vigo MFI', {
+      body: payload.body || '',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag: payload.tag || 'vigo-alert',
+      data: { url: payload.url || '/notifications' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetPath = (event.notification && event.notification.data && event.notification.data.url) || '/notifications';
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          client.focus();
+          if ('navigate' in client && client.url !== targetUrl) {
+            return client.navigate(targetUrl).catch(() => client);
+          }
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
+  );
+});

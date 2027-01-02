@@ -5,6 +5,7 @@ import { api, API_BASE, ApiError, isOfflineOrNetworkError } from '../services/ap
 import { authStorage, isMobilePwa } from '../utils/authStorage';
 import { clearQueryCacheStore, isJwtLocallyValid, refreshOfflineAuthSnapshot } from '../utils/offlineDb';
 import { ensureStaffGpsWatcher, getFreshLiveGps, refreshGpsStatus, stopStaffGpsWatcher } from '../utils/location';
+import { disableWebPushAlerts, syncPushSubscriptionIfGranted } from '../utils/pushNotifications';
 import { AuthContext } from './appContexts';
 
 const OFFLINE_SESSION_FLAG = 'vigo_offline_session';
@@ -166,6 +167,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     clearLocalSession();
+    void disableWebPushAlerts();
   }, [clearLocalSession]);
 
   // Track browser online / offline events reactively
@@ -529,6 +531,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
     authStorage.saveAuth(newToken, cleanUser, isPwaClient);
+    if (!offlineUnlock) {
+      void syncPushSubscriptionIfGranted();
+    }
   };
 
   const isAdmin = user?.role === 'MAIN_ADMIN';

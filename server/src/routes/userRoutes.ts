@@ -129,7 +129,7 @@ router.get('/:id', requirePagePermission('staff', 'VIEW'), async (req: Request, 
 
 router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode, autoLogoutMinutes, forcePasswordChange } = req.body;
+    const { username, password, name, role, branchId, phone, branchPermissions, collectionsViewMode, messageLanguage, autoLogoutMinutes, forcePasswordChange } = req.body;
     const cleanUsername = String(username || '').trim().toLowerCase();
     const cleanName = String(name || '').trim();
     const cleanPassword = String(password || '');
@@ -219,6 +219,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
     const passwordHash = await bcrypt.hash(password, salt);
 
     const resolvedViewMode = collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN';
+    const resolvedMsgLang = messageLanguage === 'TA' ? 'TA' : 'EN';
     const parsedAutoLogout = Math.min(480, Math.max(0, Math.round(Number(autoLogoutMinutes || 0)) || 0));
 
     const user = await withPrimary(() =>
@@ -230,6 +231,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         branchId: effectiveBranchId,
         phone: phoneCheck.value,
         collectionsViewMode: resolvedViewMode,
+        messageLanguage: resolvedMsgLang,
         autoLogoutMinutes: parsedAutoLogout,
         forcePasswordChange: Boolean(forcePasswordChange),
         ...(sanitizedBp ? { branchPermissions: sanitizedBp, allowedPages: syncedAllowedPages } : {})
@@ -259,6 +261,7 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
         allowedPages: user.allowedPages || [],
         branchPermissions: user.branchPermissions || {},
         collectionsViewMode: user.collectionsViewMode || 'MODERN',
+        messageLanguage: user.messageLanguage === 'TA' ? 'TA' : 'EN',
         autoLogoutMinutes: user.autoLogoutMinutes || 0,
         forcePasswordChange: Boolean(user.forcePasswordChange)
       }
@@ -271,9 +274,10 @@ router.post('/', requirePagePermission('staff', 'EDIT'), async (req: Request, re
 // Update permissions for all users with a specific role (supports per-branch matrix & legacy allowedPages)
 router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (req: Request, res: Response) => {
   try {
-    const { role, allowedPages, branchPermissions, targetPermissionBranchId, branchId, collectionsViewMode } = req.body;
+    const { role, allowedPages, branchPermissions, targetPermissionBranchId, branchId, collectionsViewMode, messageLanguage } = req.body;
     const validViewMode = collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN' ? collectionsViewMode : undefined;
-    if (!role || (!Array.isArray(allowedPages) && (!branchPermissions || typeof branchPermissions !== 'object') && !validViewMode)) {
+    const validMsgLang = messageLanguage === 'TA' || messageLanguage === 'EN' ? messageLanguage : undefined;
+    if (!role || (!Array.isArray(allowedPages) && (!branchPermissions || typeof branchPermissions !== 'object') && !validViewMode && !validMsgLang)) {
       res.status(400).json({ success: false, message: 'Role and permissions payload are required' });
       return;
     }
@@ -345,6 +349,9 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
           if (validViewMode) {
             u.collectionsViewMode = validViewMode;
           }
+          if (validMsgLang) {
+            u.messageLanguage = validMsgLang;
+          }
           u.markModified('branchPermissions');
           await u.save();
           modifiedCount++;
@@ -377,11 +384,14 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
           if (validViewMode) {
             u.collectionsViewMode = validViewMode;
           }
+          if (validMsgLang) {
+            u.messageLanguage = validMsgLang;
+          }
           await u.save();
           modifiedCount++;
         }
       });
-    } else if (validViewMode) {
+    } else if (validViewMode || validMsgLang) {
       await withPrimary(async () => {
         for (const u of matchingUsers) {
           if (req.user?.role !== 'MAIN_ADMIN') {
@@ -392,7 +402,8 @@ router.put('/role-permissions', requirePagePermission('staff', 'EDIT'), async (r
               continue;
             }
           }
-          u.collectionsViewMode = validViewMode;
+          if (validViewMode) u.collectionsViewMode = validViewMode;
+          if (validMsgLang) u.messageLanguage = validMsgLang;
           await u.save();
           modifiedCount++;
         }
@@ -442,7 +453,7 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
       }
     }
 
-    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions, collectionsViewMode, autoLogoutMinutes, forcePasswordChange } = req.body;
+    const { username, name, role, branchId, phone, active, password, allowedPages, branchPermissions, collectionsViewMode, messageLanguage, autoLogoutMinutes, forcePasswordChange } = req.body;
     const updates: any = {};
 
     if (username !== undefined) {
@@ -510,6 +521,9 @@ router.put('/:id', requirePagePermission('staff', 'EDIT'), async (req: Request, 
     if (active !== undefined && !isSelf) updates.active = active;
     if (collectionsViewMode === 'CLASSIC' || collectionsViewMode === 'MODERN') {
       updates.collectionsViewMode = collectionsViewMode;
+    }
+    if (messageLanguage === 'TA' || messageLanguage === 'EN') {
+      updates.messageLanguage = messageLanguage;
     }
     if (autoLogoutMinutes !== undefined && (req.user?.role === 'MAIN_ADMIN' || !isSelf)) {
       updates.autoLogoutMinutes = Math.min(480, Math.max(0, Math.round(Number(autoLogoutMinutes || 0)) || 0));

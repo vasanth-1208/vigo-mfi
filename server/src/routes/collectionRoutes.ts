@@ -409,9 +409,11 @@ async function fetchRouteEntities(opts: {
     for (const inst of instList) {
       if ((inst.paidAmount > 0 || inst.status === 'PAID') && inst.dueDate) {
         const dTime = new Date(inst.dueDate).getTime();
-        if (dTime >= rangeStart.getTime() && dTime <= rangeEnd.getTime()) {
+        const isInRange = dTime >= rangeStart.getTime() && dTime <= rangeEnd.getTime();
+        const isActivePartial = inst.status === 'PARTIAL' || (Number(inst.paidAmount || 0) > 0 && Number(inst.balanceAmount || 0) > 0);
+        if (isInRange || isActivePartial) {
           scheduledPaidInstIds.push(inst._id);
-          if (!routePaidLoanIdSet.has(lId) && inst.status === 'PAID') {
+          if (isInRange && !routePaidLoanIdSet.has(lId) && inst.status === 'PAID') {
             offDateInstIdSet.add(String(inst._id));
           }
         }
@@ -917,6 +919,39 @@ function buildRouteMemberRows(
       resolvedLastPayment = latestPaymentByLoanId.get(String(l._id)) || null;
     }
 
+    const toIstKeyLocal = (dtVal: any): string => {
+      if (!dtVal) return '';
+      const dt = new Date(dtVal);
+      if (isNaN(dt.getTime())) return '';
+      return new Date(dt.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+    };
+    const todayKeyLocal = toIstKeyLocal(todayMidnight);
+    const oldestDueDateForAge =
+      (!isLoanClosedOrSettled && !isPaidToday && expAmt > 0)
+        ? (pastDueInstsAll[0]?.dueDate || nextUnpaidInst?.dueDate || instToDisplay?.dueDate || null)
+        : null;
+    const oldestDueKeyLocal = toIstKeyLocal(oldestDueDateForAge);
+    const daysNotPaid =
+      oldestDueKeyLocal && todayKeyLocal && oldestDueKeyLocal < todayKeyLocal
+        ? Math.max(
+            1,
+            Math.round(
+              (new Date(`${todayKeyLocal}T00:00:00Z`).getTime() -
+                new Date(`${oldestDueKeyLocal}T00:00:00Z`).getTime()) /
+                86400000
+            )
+          )
+        : 0;
+    const isInstPartiallyPaid = Boolean(
+      instToDisplay && (instToDisplay.status === 'PARTIAL' || (Number(instToDisplay.paidAmount || 0) > 0 && Number(instToDisplay.balanceAmount || 0) > 0))
+    );
+    const instLastPaidDate = isInstPartiallyPaid
+      ? (paymentAllocsByInstId?.get(String(instToDisplay._id))?.[0]?.paymentDate ||
+        instToDisplay?.paidDate ||
+        resolvedLastPayment?.paymentDate ||
+        null)
+      : null;
+
     memberRows.push({
       loanId: l._id,
       loanNumber: l.loanNumber,
@@ -926,6 +961,8 @@ function buildRouteMemberRows(
       installmentId: instToDisplay?._id || null,
       dueDate: instToDisplay?.dueDate || null,
       paidDate: instToDisplay?.paidDate || null,
+      instLastPaidDate,
+      daysNotPaid,
       paidCreatedAt: lastPayment?.createdAt || resolvedLastPayment?.createdAt || null,
       installmentStatus: instStatus,
       overdueType: (overdueWeeks > 0 || isOverdueLoanStatus(l.status)) ? (isLastInstCrossed ? 'CLOSED_OD' : 'LIVE_OD') : null,
@@ -972,7 +1009,9 @@ function buildRouteMemberRows(
         installmentNumber: i.installmentNumber,
         dueDate: i.dueDate,
         expectedAmount: i.expectedAmount,
+        paidAmount: Number(i.paidAmount) || 0,
         balanceAmount: i.balanceAmount,
+        status: i.status || 'PENDING',
         allocatedPrincipal: i.allocatedPrincipal || 0,
         allocatedInterest: i.allocatedInterest || 0,
         allocatedSavings: i.allocatedSavings || 0

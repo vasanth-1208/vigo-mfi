@@ -1,6 +1,7 @@
 import { Loan } from '../models/Loan';
 import { Installment } from '../models/Installment';
 import { FollowUp } from '../models/FollowUp';
+import { Payment } from '../models/Payment';
 import { tenantContext } from '../config/tenantContext';
 import {
   OVERDUE_STATUSES,
@@ -148,7 +149,7 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
     batchInstQuery.dueDate = { $gte: sDate, $lte: eDate };
   }
 
-  const [batchFollowUps, batchInsts, instLoanSummaryAgg] = await Promise.all([
+  const [batchFollowUps, batchInsts, instLoanSummaryAgg, paymentLastAgg] = await Promise.all([
     candidateLoanIds.length > 0
       ? FollowUp.find({ loanId: { $in: candidateLoanIds } }).lean()
       : [],
@@ -162,7 +163,22 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
             $group: {
               _id: '$loanId',
               lastDueDate: { $max: '$dueDate' },
+              lastInstPaidDate: { $max: '$paidDate' },
               totalAllocSavings: { $sum: { $ifNull: ['$allocatedSavings', 0] } }
+            }
+          }
+        ])
+      : [],
+    candidateLoanIds.length > 0
+      ? Payment.aggregate([
+          { $match: { loanId: { $in: candidateLoanIds }, isReversed: false } },
+          { $sort: { paymentDate: -1, createdAt: -1 } },
+          {
+            $group: {
+              _id: '$loanId',
+              lastPaymentDate: { $first: '$paymentDate' },
+              lastPaymentCreatedAt: { $first: '$createdAt' },
+              lastPaymentAmount: { $first: '$amount' }
             }
           }
         ])
@@ -171,10 +187,23 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
 
   const allocSavingsByLoan = new Map<string, number>();
   const lastDueByLoanId = new Map<string, Date | null>();
+  const lastPaidByLoanId = new Map<string, { date: Date; amount: number | null }>();
   for (const r of instLoanSummaryAgg as any[]) {
     const lid = String(r._id);
     lastDueByLoanId.set(lid, r.lastDueDate || null);
     allocSavingsByLoan.set(lid, Number(r.totalAllocSavings) || 0);
+    if (r.lastInstPaidDate) {
+      lastPaidByLoanId.set(lid, { date: new Date(r.lastInstPaidDate), amount: null });
+    }
+  }
+  for (const pr of paymentLastAgg as any[]) {
+    const lid = String(pr._id);
+    const pDt = pr.lastPaymentDate ? new Date(pr.lastPaymentDate) : (pr.lastPaymentCreatedAt ? new Date(pr.lastPaymentCreatedAt) : null);
+    if (!pDt || isNaN(pDt.getTime())) continue;
+    const prev = lastPaidByLoanId.get(lid);
+    if (!prev || pDt.getTime() >= prev.date.getTime()) {
+      lastPaidByLoanId.set(lid, { date: pDt, amount: Number(pr.lastPaymentAmount || 0) || null });
+    }
   }
 
   const followUpByLoanId = new Map<string, any>();
@@ -283,6 +312,9 @@ export async function getPendingOverdueRegister(params: PendingOverdueFilter): P
       staffName: ol.assignedStaffName || g?.staffName || f?.staffName || 'Staff',
       remarks: effectiveRemarks,
       nextFollowUpDate: f?.nextFollowUpDate || null,
+      nextFollowUpHasTime: Boolean(f?.nextFollowUpHasTime),
+      lastPaidDate: lastPaidByLoanId.get(String(ol._id))?.date || null,
+      lastPaidAmount: lastPaidByLoanId.get(String(ol._id))?.amount ?? null,
       status: effectiveStatus,
       history: f?.history || [],
       createdAt: f?.createdAt || ol.createdAt,

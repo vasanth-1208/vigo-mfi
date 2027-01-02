@@ -5,6 +5,7 @@ import { User } from '../models/User';
 import { Branch } from '../models/Branch';
 import { Settings } from '../models/Settings';
 import { Notification } from '../models/Notification';
+import { PushSubscription } from '../models/PushSubscription';
 import { ENV } from '../config/env';
 import {
   authenticate,
@@ -361,6 +362,7 @@ router.post('/login', async (req: Request, res: Response) => {
         allowedPages: user.allowedPages || [],
         branchPermissions: user.branchPermissions || {},
         collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN',
+        messageLanguage: user.messageLanguage === 'TA' ? 'TA' : 'EN',
         autoLogoutMinutes: typeof user.autoLogoutMinutes === 'number' ? user.autoLogoutMinutes : 0,
         forcePasswordChange: Boolean(user.forcePasswordChange),
         pendingPasswordChange: formatSafePendingPwd(user)
@@ -396,6 +398,7 @@ router.get('/me', authenticate, async (req: Request, res: Response) => {
         allowedPages: user.allowedPages || [],
         branchPermissions: user.branchPermissions || {},
         collectionsViewMode: user.collectionsViewMode === 'CLASSIC' ? 'CLASSIC' : 'MODERN',
+        messageLanguage: user.messageLanguage === 'TA' ? 'TA' : 'EN',
         autoLogoutMinutes: typeof user.autoLogoutMinutes === 'number' ? user.autoLogoutMinutes : 0,
         forcePasswordChange: Boolean(user.forcePasswordChange),
         pendingPasswordChange: formatSafePendingPwd(user)
@@ -570,7 +573,12 @@ router.post('/logout', authenticate, async (req: Request, res: Response) => {
     if (uid) {
       await markUserOffline(uid, loc);
       // Revoke the signed token so a copied JWT stops working after logout
-      await withPrimary(() => User.updateOne({ _id: uid }, { $inc: { tokenVersion: 1 } }));
+      await withPrimary(() =>
+        Promise.all([
+          User.updateOne({ _id: uid }, { $inc: { tokenVersion: 1 } }),
+          PushSubscription.deleteMany({ userId: uid })
+        ])
+      );
       invalidateUserAuthCache(uid);
       void recordSecurityEvent({
         eventType: isAutoLogout ? 'AUTO_LOGOUT' : 'LOGOUT',
@@ -630,6 +638,7 @@ router.post('/logout-all', authenticate, async (req: Request, res: Response) => 
     const result = await withPrimary(() =>
       User.updateMany({}, { $inc: { tokenVersion: 1 }, $set: { isExplicitlyOffline: true } })
     );
+    await withPrimary(() => PushSubscription.deleteMany({})).catch(() => {});
     await markUserOffline();
     invalidateUserAuthCache();
     void recordSecurityEvent({

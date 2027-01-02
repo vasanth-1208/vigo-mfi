@@ -20,6 +20,7 @@ export interface User {
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
   collectionsViewMode?: 'MODERN' | 'CLASSIC';
+  messageLanguage?: 'EN' | 'TA';
   autoLogoutMinutes?: number;
   forcePasswordChange?: boolean;
   pendingPasswordChange?: {

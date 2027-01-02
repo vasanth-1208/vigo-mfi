@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
   Bell,
+  BellOff,
+  BellRing,
   CalendarClock,
   CheckCheck,
   CheckCircle2,
@@ -16,6 +18,12 @@ import {
 import { api, withForceRefresh } from '../services/api';
 import { useAuth } from '../context/appContexts';
 import { uiConfirm, uiAlert } from '../utils/uiConfirm';
+import {
+  disableWebPushAlerts,
+  enableWebPushAlerts,
+  getActivePushEndpoint,
+  isWebPushSupported
+} from '../utils/pushNotifications';
 
 type NotifFilter = 'ALL' | 'UNREAD' | 'FOLLOW_UPS' | 'TRANSFERS' | 'REVERSALS';
 
@@ -25,6 +33,42 @@ export const Notifications: React.FC = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<NotifFilter>('ALL');
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    if (isWebPushSupported()) {
+      void getActivePushEndpoint().then((ep) => {
+        if (mounted) setPushSubscribed(Boolean(ep) && Notification.permission === 'granted');
+      });
+    }
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleTogglePush = async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      if (pushSubscribed) {
+        await disableWebPushAlerts();
+        setPushSubscribed(false);
+        uiAlert('PWA Push Alerts disabled for this device.');
+      } else {
+        const res = await enableWebPushAlerts();
+        if (res.ok) {
+          setPushSubscribed(true);
+          uiAlert('PWA Push Alerts enabled! You will receive live alerts while logged in.');
+        } else {
+          uiAlert(res.reason || 'Could not enable push notifications.');
+        }
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['notifications', 'page', 120],
@@ -129,6 +173,22 @@ export const Notifications: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {isWebPushSupported() && (
+            <button
+              type="button"
+              disabled={pushBusy}
+              onClick={handleTogglePush}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-50 ${
+                pushSubscribed
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                  : 'bg-[#edf5ef] hover:bg-[#dcebe0] text-stone-800 border-[#cde0d3] dark:bg-[#163322] dark:text-emerald-200 dark:border-[#244733]'
+              }`}
+              title={pushSubscribed ? 'Push notifications active on this device (click to disable)' : 'Enable free PWA push alerts on this device'}
+            >
+              {pushSubscribed ? <BellRing className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+              <span>{pushBusy ? 'Updating...' : pushSubscribed ? 'Push Alerts On' : 'Enable Push Alerts'}</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={isFetching}

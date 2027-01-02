@@ -340,12 +340,19 @@ export const Dashboard: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
           {isInitialLoading ? (
             <GlassStatCardSkeleton count={4} />
-          ) : (
+          ) : (() => {
+            const pPct = totalOutstanding > 0 ? (totalOverdueLive / totalOutstanding) * 100 : 0;
+            const oPct = totalOutstanding > 0 ? (totalOverdueClosed / totalOutstanding) * 100 : 0;
+            const bPct = totalOutstanding > 0 ? (totalOverdueBadDebt / totalOutstanding) * 100 : 0;
+            const pobTotalPct = totalOutstanding > 0
+              ? ((totalOverdueLive + totalOverdueClosed + totalOverdueBadDebt) / totalOutstanding) * 100
+              : 0;
+            return (
             <>
               <StatCard
                 title="Total Outstanding (O/S)"
                 value={`₹${totalOutstanding.toLocaleString('en-IN')}`}
-                subtitle={`Vault Cash ₹${totalCashBalance.toLocaleString('en-IN')} + Balance Collection`}
+                subtitle={`P/O/B : ${pPct.toFixed(2)}% / ${oPct.toFixed(2)}% / ${bPct.toFixed(2)}% • ${pobTotalPct.toFixed(2)}%`}
                 icon={<Wallet className="w-5 h-5" />}
                 color="brand"
               />
@@ -371,7 +378,8 @@ export const Dashboard: React.FC = () => {
                 color="blue"
               />
             </>
-          )}
+            );
+          })()}
         </div>
       </div>
 

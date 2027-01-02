@@ -267,8 +267,14 @@ export const App: React.FC = () => {
           ? ['kmLogs', 'expenses', 'dailyLedger', 'denominations', 'dashboardMetrics', 'branchesList', 'reportDaily', 'reportProfitLoss', 'deletedRecords7d']
           : ['kmLogs', 'deletedRecords7d'];
       }
-      if (ep.startsWith('/take-to-cover')) {
+      if (ep.startsWith('/take-to-cover') || ep.startsWith('/cashbook/take-to-cover')) {
         return ['takeToCover', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/cashbook/cash-bank-notes')) {
+        return ['cashBankNotes', 'deletedRecords7d'];
+      }
+      if (ep.startsWith('/cashbook/denominations/previous-day-requests')) {
+        return ['previousDayDenomRequests', 'denominations', 'dailyLedger', 'dashboardMetrics', 'branchesList', 'notifications', 'deletedRecords7d'];
       }
       if (ep.startsWith('/customers')) {
         const roots = ['customers', 'customersList', 'customer', 'loans', 'loansList', 'dailySheet', 'weeklySheet', 'reloans', 'pendingFollowUps', 'deletedRecords7d'];
@@ -302,9 +308,9 @@ export const App: React.FC = () => {
         return [
           'dailySheet', 'weeklySheet', 'staffCollections', 'loans', 'loansList', 'loan', 'loanDetails',
           'customers', 'customersList', 'customer', 'groups', 'groupsList', 'group',
-          'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'denominations', 'takeToCover',
+          'pending', 'pendingFollowUps', 'reloans', 'dailyLedger', 'denominations', 'previousDayDenomRequests', 'takeToCover', 'cashBankNotes',
           'expenses', 'expenseCategories', 'transfers', 'partners', 'partnerOptions', 'dashboardMetrics', 'branchesList',
-          'auditLogs', 'collectionReversalRequests', 'deletedRecords7d', 'reportDaily', 'reportWeekly',
+          'auditLogs', 'collectionReversalRequests', 'notifications', 'deletedRecords7d', 'reportDaily', 'reportWeekly',
           'reportMonthly', 'reportPendingEmi', 'reportProfitLoss'
         ];
       }

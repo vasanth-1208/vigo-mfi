@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDebounce } from '../hooks/useDebounce';
-import { TrendingDown, Plus, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpRight, ArrowDownLeft, Wallet, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { TrendingDown, Plus, Edit3, Trash2, X, ArrowUp, ArrowDown, ArrowUpDown, ArrowUpRight, ArrowDownLeft, Wallet, Percent, Calendar, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { api } from '../services/api';
 import { useBranch, useAuth } from '../context/appContexts';
 import { usePagePermission } from '../hooks/usePagePermission';
@@ -22,9 +22,22 @@ const GlassExpenseTableSkeleton: React.FC<{ columnsCount: number; hasActionColum
 
 export const Expenses: React.FC = () => {
   const { selectedBranchId } = useBranch();
-  const { user } = useAuth();
+  const { user, isAdmin, isBranchAdmin } = useAuth();
   const { canCreate, canEdit } = usePagePermission('expenses');
   const canAct = canEdit;
+  const getIstDayStr = (dt: any): string => {
+    if (!dt) return '';
+    const d = new Date(dt);
+    if (isNaN(d.getTime())) return '';
+    return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+  };
+  const todayLocalKey = getLocalDateString();
+  const isBackdatedExpenseRow = (exp: any): boolean => {
+    if (exp?.isBackdatedRequest) return true;
+    const expDay = getIstDayStr(exp?.expenseDate);
+    const actDay = getIstDayStr(exp?.createdAt);
+    return Boolean(expDay && actDay && expDay < actDay);
+  };
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDate = searchParams.get('date');
@@ -148,6 +161,13 @@ export const Expenses: React.FC = () => {
     return !uBranchId || uBranchId === String(selectedBranchId);
   });
 
+  const { data: dashboardOsData } = useQuery({
+    queryKey: ['dashboardMetrics', 'expenses-os', selectedBranchId],
+    queryFn: () => api.getDashboardMetrics({ branchId: selectedBranchId && selectedBranchId !== 'ALL' ? selectedBranchId : undefined }),
+    staleTime: 60 * 1000
+  });
+  const totalOutstanding = Number(dashboardOsData?.metrics?.totalOutstanding || 0);
+
   const isAllPageSize = pageSize === 'ALL';
   const { data, isLoading } = useQuery({
     queryKey: [
@@ -210,6 +230,19 @@ export const Expenses: React.FC = () => {
     mutationFn: (id: string) => api.approveExpense(id),
     onSuccess: () => {
       invalidateExpenseCaches();
+    },
+    onError: (err: any) => {
+      uiAlert(err.message || 'Failed to approve expense');
+    }
+  });
+
+  const rejectMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason?: string }) => api.rejectExpense(id, reason),
+    onSuccess: () => {
+      invalidateExpenseCaches();
+    },
+    onError: (err: any) => {
+      uiAlert(err.message || 'Failed to reject expense');
     }
   });
 
@@ -399,8 +432,9 @@ export const Expenses: React.FC = () => {
         const crTotal = serverSummary ? Number(serverSummary.crTotal || 0) : expenses.reduce((s: number, e: any) => s + (Number(e?.amount || 0) < 0 ? Math.abs(Number(e.amount || 0)) : 0), 0);
         const crCount = serverSummary ? Number(serverSummary.crCount || 0) : expenses.filter((e: any) => Number(e?.amount || 0) < 0).length;
         const netTotal = serverSummary ? Number(serverSummary.netTotal || 0) : (totalAmount || (drTotal - crTotal));
+        const expPctOfOs = totalOutstanding > 0 ? (netTotal / totalOutstanding) * 100 : 0;
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
               <div>
                 <p className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
@@ -447,6 +481,23 @@ export const Expenses: React.FC = () => {
               </div>
               <div className="p-2 rounded-xl bg-[#1f6337]/10 text-[#1f6337] dark:text-[#ecc26a]">
                 <Wallet className="w-4 h-4" />
+              </div>
+            </div>
+
+            <div className="glass-card px-4 py-3 rounded-2xl flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold text-stone-500 dark:text-stone-400 uppercase tracking-wider">
+                  Expenses % of Total O/S
+                </p>
+                <p className="text-lg font-black text-[#164b29] dark:text-[#ecc26a] font-mono mt-0.5">
+                  {expPctOfOs.toFixed(2)}%
+                </p>
+                <p className="text-[10px] text-stone-400 font-medium">
+                  Net ₹{Math.abs(netTotal).toLocaleString('en-IN')} / O/S ₹{totalOutstanding.toLocaleString('en-IN')}
+                </p>
+              </div>
+              <div className="p-2 rounded-xl bg-[#1f6337]/10 text-[#1f6337] dark:text-[#ecc26a]">
+                <Percent className="w-4 h-4" />
               </div>
             </div>
           </div>
@@ -659,10 +710,22 @@ export const Expenses: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${e.status === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          e.status === 'APPROVED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : e.status === 'REJECTED'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
                         }`}>
-                        {e.status}
-                      </span>
+                          {e.status}
+                        </span>
+                        {isBackdatedExpenseRow(e) && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[9px] font-bold uppercase">
+                            Previous Day
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-medium min-w-[200px]">
                       <span className="bg-[#f5faf6] dark:bg-[#173122] text-stone-700 dark:!text-stone-300 px-2 py-1 rounded border border-[#cde0d3] dark:border-[#244733] text-[10px] leading-tight block whitespace-normal break-words">
@@ -671,30 +734,49 @@ export const Expenses: React.FC = () => {
                     </td>
                     {canAct && (() => {
                       const rowCaps = getPageCapabilities(user, 'expenses', extractBranchId(e.branchId) || selectedBranchId);
+                      const isBackdated = isBackdatedExpenseRow(e);
+                      const canApproveThis = e.status === 'PENDING' && (isBackdated ? isAdmin : rowCaps.canEdit);
                       return (
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
-                            {rowCaps.canEdit && e.status === 'PENDING' && (
-                              <button
-                                onClick={async () => {
-                                  const rawAmt = Number(e.amount || 0);
-                                  const isCr = rawAmt < 0;
-                                  const ok = await uiConfirm({
-                                    title: 'Approve Expense Voucher?',
-                                    subtitle: `${e.voucherNumber || e.category || 'Expense'} • ${e.paymentMethod || 'CASH'}`,
-                                    message: `Are you sure you want to approve this ${isCr ? 'Credit Recovery (CR)' : 'Expense (DR)'} of ₹${Math.abs(rawAmt).toLocaleString('en-IN')} (${e.category || 'Expense'})?`,
-                                    details: 'Approving immediately posts the entry to the Branch Cashbook Ledger.',
-                                    tone: 'warning',
-                                    confirmLabel: 'Yes, Approve'
-                                  });
-                                  if (ok) approveMutation.mutate(e._id);
-                                }}
-                                disabled={approveMutation.isPending}
-                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold transition cursor-pointer"
-                              >
-                                {approveMutation.isPending ? 'Approving...' : 'Approve'}
-                              </button>
-                            )}
+                            {canApproveThis ? (
+                              <>
+                                <button
+                                  onClick={async () => {
+                                    const rawAmt = Number(e.amount || 0);
+                                    const isCr = rawAmt < 0;
+                                    const ok = await uiConfirm({
+                                      title: isBackdated ? 'Approve Previous-Day Expense?' : 'Approve Expense Voucher?',
+                                      subtitle: `${e.voucherNumber || e.category || 'Expense'} • ${e.paymentMethod || 'CASH'}`,
+                                      message: `Are you sure you want to approve this ${isCr ? 'Credit Recovery (CR)' : 'Expense (DR)'} of ₹${Math.abs(rawAmt).toLocaleString('en-IN')} (${e.category || 'Expense'})?`,
+                                      details: isBackdated
+                                        ? 'Approving posts this entry directly onto its expense date in Cashbook & rolls closing balances forward.'
+                                        : 'Approving immediately posts the entry to the Branch Cashbook Ledger.',
+                                      tone: 'warning',
+                                      confirmLabel: 'Yes, Approve'
+                                    });
+                                    if (ok) approveMutation.mutate(e._id);
+                                  }}
+                                  disabled={approveMutation.isPending}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                                >
+                                  {approveMutation.isPending ? 'Approving...' : 'Approve'}
+                                </button>
+                                {isBackdated && isAdmin && (
+                                  <button
+                                    onClick={() => rejectMutation.mutate({ id: e._id, reason: 'Rejected by Main Admin' })}
+                                    disabled={rejectMutation.isPending}
+                                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded text-[11px] font-semibold transition cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                )}
+                              </>
+                            ) : e.status === 'PENDING' && isBackdated ? (
+                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                Awaiting Main Admin
+                              </span>
+                            ) : null}
 
                             {rowCaps.canEdit && (
                               <button
@@ -961,6 +1043,22 @@ export const Expenses: React.FC = () => {
                 </div>
               </div>
 
+              {Boolean(formData.expenseDate && formData.expenseDate < todayLocalKey) && (
+                <div className={`p-2.5 rounded-xl border text-[11px] font-bold ${
+                  !isAdmin && !isBranchAdmin
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : isBranchAdmin
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-sky-50 border-sky-300 text-sky-900'
+                }`}>
+                  {!isAdmin && !isBranchAdmin
+                    ? `Previous-day expenses (${formData.expenseDate}) can only be raised by Branch Admin (for Main Admin approval) or Main Admin.`
+                    : isBranchAdmin
+                      ? `Previous-day expense (${formData.expenseDate}) requires Main Admin approval before deducting Cashbook on ${formData.expenseDate}.`
+                      : `Previous-day expense (${formData.expenseDate}) will deduct directly on ${formData.expenseDate} as Main Admin.`}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
@@ -971,10 +1069,17 @@ export const Expenses: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={createExpenseMutation.isPending}
+                  disabled={
+                    createExpenseMutation.isPending ||
+                    (Boolean(formData.expenseDate && formData.expenseDate < todayLocalKey) && !isAdmin && !isBranchAdmin)
+                  }
                   className="px-4 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl font-bold shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                 >
-                  {createExpenseMutation.isPending ? 'Saving...' : 'Create Expenses'}
+                  {createExpenseMutation.isPending
+                    ? 'Saving...'
+                    : Boolean(formData.expenseDate && formData.expenseDate < todayLocalKey) && isBranchAdmin
+                      ? 'Submit for Main Admin Approval'
+                      : 'Create Expenses'}
                 </button>
               </div>
             </form>

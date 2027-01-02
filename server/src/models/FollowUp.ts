@@ -22,6 +22,7 @@ export interface IFollowUp extends Document {
   staffId: mongoose.Types.ObjectId | null;
   remarks: string;
   nextFollowUpDate: Date | null;
+  nextFollowUpHasTime?: boolean;
   status: FollowUpStatus;
   history: Array<{
     date: Date;
@@ -53,6 +54,7 @@ const FollowUpSchema: Schema = new Schema(
     staffId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     remarks: { type: String, default: '' },
     nextFollowUpDate: { type: Date, default: null },
+    nextFollowUpHasTime: { type: Boolean, default: false },
     status: { 
       type: String, 
       enum: ['PENDING', 'IN_PROGRESS', 'RESOLVED', 'ESCALATED', 'PARTIAL', 'LIVE_OD', 'CLOSED_OD', 'BAD_DEBT'], 

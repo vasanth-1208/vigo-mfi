@@ -32,6 +32,7 @@ import { invalidateDashboardCache, onDashboardCacheInvalidate } from './dashboar
 import { mergeLedgerReceipts } from '../utils/ledgerReceipts';
 import { ACTIVE_PORTFOLIO_STATUSES, syncTenantOverdueLoanStatuses } from '../utils/loanStatus';
 import { executeCustomerMerge } from '../services/customerMergeService';
+import { computeLoanOnTimeStats, consolidateOnTimeStats } from '../utils/onTimeStats';
 import ExcelJS from 'exceljs';
 import {
   buildCustomerIdSearchRegex,
@@ -980,7 +981,7 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
     if (!assertBranchActionPermission(req, res, 'customers', 'VIEW', rawBranchId)) return;
 
     const custBranchCode = located.tenant;
-    const [branchObj, { loans, activeLoan, installments, payments, followUps }] = await Promise.all([
+    const [branchObj, { loans, activeLoan, installments, payments, followUps, customerOnTimeStats, customerLastPaidDate, customerLastPaidAmount }] = await Promise.all([
       rawBranchId
         ? withPrimary(() => Branch.findById(rawBranchId).select('_id name code').lean()).catch(() => null)
         : Promise.resolve(null),
@@ -993,7 +994,84 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
           FollowUp.find({ customerId: customer!._id }).sort({ createdAt: -1 }).lean()
         ]);
 
-        const aLoan = lList.find(l => isLoanActiveStatus(l.status)) || lList[lList.length - 1];
+        const allLoanIds = lList.map((l: any) => l._id);
+        const [allInstsForOnTime, latestPaysPerLoan] = await Promise.all([
+          allLoanIds.length > 0
+            ? Installment.find({ loanId: { $in: allLoanIds } })
+                .select('loanId status dueDate paidDate paidAmount balanceAmount')
+                .lean()
+            : Promise.resolve([]),
+          allLoanIds.length > 0
+            ? Payment.aggregate([
+                { $match: { loanId: { $in: allLoanIds }, isReversed: false } },
+                { $sort: { paymentDate: -1, createdAt: -1 } },
+                {
+                  $group: {
+                    _id: '$loanId',
+                    lastDate: { $first: '$paymentDate' },
+                    lastCreatedAt: { $first: '$createdAt' },
+                    lastAmount: { $first: '$amount' }
+                  }
+                }
+              ])
+            : Promise.resolve([])
+        ]);
+
+        const instsByLoanMap = new Map<string, any[]>();
+        const lastInstPaidByLoan = new Map<string, Date>();
+        for (const inst of allInstsForOnTime as any[]) {
+          const lid = String(inst.loanId);
+          if (!instsByLoanMap.has(lid)) instsByLoanMap.set(lid, []);
+          instsByLoanMap.get(lid)!.push(inst);
+          if (inst.paidDate) {
+            const pDt = new Date(inst.paidDate);
+            const prev = lastInstPaidByLoan.get(lid);
+            if (!isNaN(pDt.getTime()) && (!prev || pDt.getTime() > prev.getTime())) {
+              lastInstPaidByLoan.set(lid, pDt);
+            }
+          }
+        }
+        const payLastByLoan = new Map<string, { date: Date; amount: number | null }>();
+        for (const pr of latestPaysPerLoan as any[]) {
+          const lid = String(pr._id);
+          const dt = pr.lastDate ? new Date(pr.lastDate) : (pr.lastCreatedAt ? new Date(pr.lastCreatedAt) : null);
+          if (dt && !isNaN(dt.getTime())) {
+            payLastByLoan.set(lid, { date: dt, amount: Number(pr.lastAmount || 0) || null });
+          }
+        }
+
+        const perLoanStatsForConsolidation: any[] = [];
+        let custLastPaidDt: Date | null = null;
+        let custLastPaidAmt: number | null = null;
+
+        const enrichedLoans = (lList as any[]).map((l) => {
+          const lid = String(l._id);
+          const loanInsts = instsByLoanMap.get(lid) || [];
+          const stats = computeLoanOnTimeStats(loanInsts);
+          const st = String(l.status || '').toUpperCase();
+          if (st !== 'REJECTED' && st !== 'CANCELLED') {
+            perLoanStatsForConsolidation.push(stats);
+          }
+          const pEntry = payLastByLoan.get(lid);
+          const instDt = lastInstPaidByLoan.get(lid);
+          let loanLastDt: Date | null = pEntry?.date || null;
+          let loanLastAmt: number | null = pEntry?.amount ?? null;
+          if (instDt && (!loanLastDt || instDt.getTime() > loanLastDt.getTime())) {
+            loanLastDt = instDt;
+          }
+          if (loanLastDt && (!custLastPaidDt || loanLastDt.getTime() > custLastPaidDt.getTime())) {
+            custLastPaidDt = loanLastDt;
+            custLastPaidAmt = loanLastAmt;
+          }
+          return {
+            ...l,
+            onTimeStats: stats,
+            lastPaidDate: loanLastDt,
+            lastPaidAmount: loanLastAmt
+          };
+        });
+
+        const aLoan = enrichedLoans.find(l => isLoanActiveStatus(l.status)) || enrichedLoans[enrichedLoans.length - 1];
         let insts: any[] = [];
         let pymts: any[] = [];
 
@@ -1024,7 +1102,16 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
           }));
         }
 
-        return { loans: lList, activeLoan: aLoan, installments: insts, payments: pymts, followUps: fUps };
+        return {
+          loans: enrichedLoans,
+          activeLoan: aLoan,
+          installments: insts,
+          payments: pymts,
+          followUps: fUps,
+          customerOnTimeStats: consolidateOnTimeStats(perLoanStatsForConsolidation),
+          customerLastPaidDate: custLastPaidDt,
+          customerLastPaidAmount: custLastPaidAmt
+        };
       })
     ]);
 
@@ -1038,7 +1125,10 @@ router.get('/:id', requirePagePermission('customers', 'VIEW'), async (req: Reque
       activeLoan,
       installments,
       payments,
-      followUps
+      followUps,
+      customerOnTimeStats,
+      customerLastPaidDate,
+      customerLastPaidAmount
     });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

@@ -1404,13 +1404,14 @@ export async function generateTakeToCoverExcel(data: {
     { width: 14 },
     { width: 26 },
     { width: 26 },
+    { width: 22 },
     { width: 14 },
     { width: 16 },
     { width: 44 },
     { width: 20 }
   ];
 
-  ws.mergeCells('A1:H1');
+  ws.mergeCells('A1:I1');
   const titleCell = ws.getCell('A1');
   titleCell.value = `VIGO MFI — TAKE TO COVER REGISTER (${data.branchLabel})`;
   titleCell.font = { ...fontBase, size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -1418,7 +1419,7 @@ export async function generateTakeToCoverExcel(data: {
   titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   ws.getRow(1).height = 28;
 
-  ws.mergeCells('A2:H2');
+  ws.mergeCells('A2:I2');
   const subCell = ws.getCell('A2');
   subCell.value = `Exported: ${formatIstDateTime(new Date())} IST • Entries: ${data.entries.length}${data.search ? ` • Filter: "${data.search}"` : ''}`;
   subCell.font = { ...fontBase, size: 9, color: { argb: 'FF57534E' } };
@@ -1431,6 +1432,7 @@ export async function generateTakeToCoverExcel(data: {
     -data.totalDebit,
     'NET TOTAL:',
     data.totalAmount,
+    '',
     '',
     ''
   ];
@@ -1447,13 +1449,13 @@ export async function generateTakeToCoverExcel(data: {
   };
 
   const hdr = ws.getRow(6);
-  hdr.values = ['S.No', 'Date', 'Customer Name', 'Group', 'Type', 'Amount (₹)', 'Remarks', 'Recorded By'];
+  hdr.values = ['S.No', 'Date', 'Customer Name', 'Group', 'Staff', 'Type', 'Amount (₹)', 'Remarks', 'Recorded By'];
   hdr.height = 22;
   hdr.font = { ...fontBase, bold: true, color: { argb: 'FF064E3B' } };
-  for (let c = 1; c <= 8; c++) {
+  for (let c = 1; c <= 9; c++) {
     hdr.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF5EF' } };
     hdr.getCell(c).border = borderThin;
-    hdr.getCell(c).alignment = { vertical: 'middle', horizontal: c === 6 ? 'right' : c === 1 || c === 5 ? 'center' : 'left' };
+    hdr.getCell(c).alignment = { vertical: 'middle', horizontal: c === 7 ? 'right' : c === 1 || c === 6 ? 'center' : 'left' };
   }
 
   let rIdx = 7;
@@ -1469,6 +1471,7 @@ export async function generateTakeToCoverExcel(data: {
       dispDate,
       e.customerName || '-',
       e.groupName || '-',
+      e.staffName || '-',
       isDebit ? 'DEBIT (OUT)' : 'CREDIT (IN)',
       amt,
       e.remarks || '-',
@@ -1479,32 +1482,141 @@ export async function generateTakeToCoverExcel(data: {
     r.getCell(2).alignment = { horizontal: 'left', vertical: 'top' };
     r.getCell(3).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
     r.getCell(4).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
-    r.getCell(5).alignment = { horizontal: 'center', vertical: 'top' };
-    r.getCell(5).font = { ...fontBase, bold: true, color: { argb: isDebit ? 'FFBE123C' : 'FF047857' } };
-    r.getCell(6).numFmt = '+₹#,##0;-₹#,##0;₹0';
-    r.getCell(6).alignment = { horizontal: 'right', vertical: 'top' };
+    r.getCell(5).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
+    r.getCell(6).alignment = { horizontal: 'center', vertical: 'top' };
     r.getCell(6).font = { ...fontBase, bold: true, color: { argb: isDebit ? 'FFBE123C' : 'FF047857' } };
-    r.getCell(7).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
-    r.getCell(8).alignment = { horizontal: 'left', vertical: 'top' };
-    for (let c = 1; c <= 8; c++) r.getCell(c).border = borderThin;
+    r.getCell(7).numFmt = '+₹#,##0;-₹#,##0;₹0';
+    r.getCell(7).alignment = { horizontal: 'right', vertical: 'top' };
+    r.getCell(7).font = { ...fontBase, bold: true, color: { argb: isDebit ? 'FFBE123C' : 'FF047857' } };
+    r.getCell(8).alignment = { horizontal: 'left', vertical: 'top', wrapText: true };
+    r.getCell(9).alignment = { horizontal: 'left', vertical: 'top' };
+    for (let c = 1; c <= 9; c++) r.getCell(c).border = borderThin;
     rIdx++;
   });
 
   const totRow = ws.getRow(rIdx);
-  totRow.values = ['TOTAL', '', `${data.entries.length} Entries`, '', 'NET', data.totalAmount, `In: ₹${data.totalCredit.toLocaleString('en-IN')} | Out: -₹${data.totalDebit.toLocaleString('en-IN')}`, ''];
+  totRow.values = ['TOTAL', '', `${data.entries.length} Entries`, '', '', 'NET', data.totalAmount, `In: ₹${data.totalCredit.toLocaleString('en-IN')} | Out: -₹${data.totalDebit.toLocaleString('en-IN')}`, ''];
   totRow.font = { ...fontBase, bold: true };
-  totRow.getCell(6).numFmt = '+₹#,##0;-₹#,##0;₹0';
-  totRow.getCell(6).alignment = { horizontal: 'right', vertical: 'middle' };
-  totRow.getCell(6).font = {
+  totRow.getCell(7).numFmt = '+₹#,##0;-₹#,##0;₹0';
+  totRow.getCell(7).alignment = { horizontal: 'right', vertical: 'middle' };
+  totRow.getCell(7).font = {
     ...fontBase,
     size: 11,
     bold: true,
     color: { argb: data.totalAmount < 0 ? 'FFBE123C' : 'FF047857' }
   };
-  for (let c = 1; c <= 8; c++) {
+  for (let c = 1; c <= 9; c++) {
     totRow.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
     totRow.getCell(c).border = borderThin;
   }
+
+  const buffer = await wb.xlsx.writeBuffer();
+  return Buffer.from(buffer);
+}
+
+export async function generateCashBankNotesExcel(data: {
+  branchLabel: string;
+  entries: any[];
+  cashToBankTotal: number;
+  bankToCashTotal: number;
+  search?: string;
+}): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Vigo MFI Core Banking';
+  wb.created = new Date();
+
+  const ws = wb.addWorksheet('Cash-Bank Notes', {
+    views: [{ state: 'frozen', ySplit: 6 }]
+  });
+
+  const fontBase = { name: 'Segoe UI', size: 10 };
+  const borderThin: Partial<ExcelJS.Borders> = {
+    top: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    left: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    bottom: { style: 'thin', color: { argb: 'FFD6D3D1' } },
+    right: { style: 'thin', color: { argb: 'FFD6D3D1' } }
+  };
+
+  ws.columns = [
+    { width: 8 },
+    { width: 14 },
+    { width: 18 },
+    { width: 16 },
+    { width: 24 },
+    { width: 22 },
+    { width: 18 },
+    { width: 18 },
+    { width: 42 },
+    { width: 20 }
+  ];
+
+  ws.mergeCells('A1:J1');
+  const titleCell = ws.getCell('A1');
+  titleCell.value = `VIGO MFI — CASH <-> BANK NOTES LOG (${data.branchLabel})`;
+  titleCell.font = { ...fontBase, size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14532D' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells('A2:J2');
+  const subCell = ws.getCell('A2');
+  subCell.value = `Exported: ${formatIstDateTime(new Date())} IST • Unlinked Memo Register • Entries: ${data.entries.length}${data.search ? ` • Filter: "${data.search}"` : ''}`;
+  subCell.font = { ...fontBase, size: 9, color: { argb: 'FF57534E' } };
+  subCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  ws.getRow(4).values = [
+    'CASH -> BANK:',
+    data.cashToBankTotal,
+    'BANK -> CASH:',
+    data.bankToCashTotal,
+    'NET DIFF:',
+    data.bankToCashTotal - data.cashToBankTotal
+  ];
+  ws.getRow(4).font = { ...fontBase, bold: true };
+  ['B4', 'D4', 'F4'].forEach((c) => {
+    ws.getCell(c).numFmt = '₹#,##0';
+  });
+
+  const hdr = ws.getRow(6);
+  hdr.values = ['S.No', 'Date', 'Direction', 'Amount (₹)', 'Bank / CA Account', 'Staff', 'Live Cash Bal (Entry)', 'Live Bank Bal (Entry)', 'Remarks', 'Recorded By'];
+  hdr.height = 22;
+  hdr.font = { ...fontBase, bold: true, color: { argb: 'FF064E3B' } };
+  for (let c = 1; c <= 10; c++) {
+    hdr.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDF5EF' } };
+    hdr.getCell(c).border = borderThin;
+    hdr.getCell(c).alignment = { vertical: 'middle', horizontal: [4, 7, 8].includes(c) ? 'right' : c === 1 || c === 3 ? 'center' : 'left' };
+  }
+
+  let rIdx = 7;
+  data.entries.forEach((e: any, idx: number) => {
+    const dk = String(e.dateKey || '').split('T')[0];
+    const [yy, mm, dd] = dk.split('-');
+    const dispDate = yy && mm && dd ? `${dd}/${mm}/${yy}` : dk || '-';
+    const isC2B = e.direction === 'CASH_TO_BANK';
+    const r = ws.getRow(rIdx);
+    r.values = [
+      idx + 1,
+      dispDate,
+      isC2B ? 'CASH -> BANK' : 'BANK -> CASH',
+      Number(e.amount || 0),
+      e.bankAccountLabel || 'Branch Bank / CA',
+      e.staffName || '-',
+      Number(e.liveCashBalanceAtEntry || 0),
+      Number(e.liveBankBalanceAtEntry || 0),
+      e.remarks || '-',
+      e.createdByName || '-'
+    ];
+    r.font = fontBase;
+    r.getCell(1).alignment = { horizontal: 'center', vertical: 'top' };
+    r.getCell(3).alignment = { horizontal: 'center', vertical: 'top' };
+    r.getCell(3).font = { ...fontBase, bold: true, color: { argb: isC2B ? 'FF1D4ED8' : 'FF047857' } };
+    [4, 7, 8].forEach((col) => {
+      r.getCell(col).numFmt = '₹#,##0';
+      r.getCell(col).alignment = { horizontal: 'right', vertical: 'top' };
+    });
+    for (let c = 1; c <= 10; c++) r.getCell(c).border = borderThin;
+    rIdx++;
+  });
 
   const buffer = await wb.xlsx.writeBuffer();
   return Buffer.from(buffer);

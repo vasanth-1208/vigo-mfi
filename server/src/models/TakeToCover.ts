@@ -9,6 +9,8 @@ export interface ITakeToCover extends Document {
   groupName: string;
   customerId?: mongoose.Types.ObjectId | null;
   customerName: string;
+  staffId?: mongoose.Types.ObjectId | null;
+  staffName?: string;
   amount: number;
   remarks: string;
   createdById?: mongoose.Types.ObjectId;
@@ -28,6 +30,8 @@ const TakeToCoverSchema: Schema = new Schema(
     groupName: { type: String, required: true, trim: true },
     customerId: { type: Schema.Types.ObjectId, ref: 'Customer', required: false, default: null },
     customerName: { type: String, required: true, trim: true },
+    staffId: { type: Schema.Types.ObjectId, ref: 'User', required: false, default: null },
+    staffName: { type: String, default: '', trim: true },
     amount: {
       type: Number,
       required: true,

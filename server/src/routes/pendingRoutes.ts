@@ -247,8 +247,8 @@ router.get('/export', async (req: Request, res: Response) => {
       'Nominee Name',
       'Nominee Phone',
       'Status',
-      'Loan Given Date (IST)',
-      'Period Overdue',
+      'Loan Date (IST)',
+      'Overdue Period',
       'Principal (₹)',
       'Loan Balance (₹)',
       'Actual Pending (₹)',
@@ -287,7 +287,9 @@ router.get('/export', async (req: Request, res: Response) => {
         : 'PENDING';
       const rn = String(f.nomineeName || f.customerId?.nomineeName || '').trim();
       const nomName = rn && rn !== '-' ? rn : '';
-      const nextFollow = f.nextFollowUpDate ? formatIstDmy(f.nextFollowUpDate) : '';
+      const nextFollow = f.nextFollowUpDate
+        ? (f.nextFollowUpHasTime ? formatIstDateTime(f.nextFollowUpDate) : formatIstDmy(f.nextFollowUpDate))
+        : '';
       const lastDueStr = f.lastDueDate ? formatIstDmy(f.lastDueDate) : '';
       const disbursedStr = f.disbursedDate ? formatIstDmy(f.disbursedDate) : '';
       const latestHistDate = Array.isArray(f.history) && f.history.length > 0 ? f.history[f.history.length - 1]?.date : null;
@@ -336,7 +338,7 @@ router.get('/export', async (req: Request, res: Response) => {
         if (hText.includes('(₹)')) {
           cell.numFmt = '₹#,##0';
           cell.alignment = { horizontal: 'right', vertical: 'middle' };
-        } else if (colNum === 1 || hText === 'Status' || hText === 'Period Overdue') {
+        } else if (colNum === 1 || hText === 'Status' || hText === 'Overdue Period') {
           cell.alignment = { horizontal: 'center', vertical: 'middle' };
         } else {
           cell.alignment = { vertical: 'middle' };
@@ -414,6 +416,8 @@ router.post('/follow-up', async (req: Request, res: Response) => {
       branchId: bodyBranchId,
       remarks,
       nextFollowUpDate,
+      nextFollowUpTime = '',
+      nextFollowUpHasTime = false,
       status = 'LIVE_OD',
       actionTaken,
       amountPaidNow = 0,
@@ -745,14 +749,39 @@ router.post('/follow-up', async (req: Request, res: Response) => {
 
     followUp.remarks = cleanRemarks;
     let rawNextDate = nextFollowUpDate ? String(nextFollowUpDate).trim() : '';
-    if (!rawNextDate) {
-      const remarkNextMatch = cleanRemarks.match(/Next Action Date:\s*(\d{2})-(\d{2})-(\d{4})/i);
-      if (remarkNextMatch) {
-        rawNextDate = `${remarkNextMatch[3]}-${remarkNextMatch[2]}-${remarkNextMatch[1]}`;
+    let cleanNextTime = String(nextFollowUpTime || '').trim();
+    const remarkDateTimeMatch = cleanRemarks.match(/Next Action Date:\s*(\d{2})-(\d{2})-(\d{4})(?:[\s,]+(\d{1,2}):(\d{2})\s*(AM|PM)?)?/i);
+    if (!rawNextDate && remarkDateTimeMatch) {
+      rawNextDate = `${remarkDateTimeMatch[3]}-${remarkDateTimeMatch[2]}-${remarkDateTimeMatch[1]}`;
+    }
+    if (!cleanNextTime) {
+      const isoTimeMatch = rawNextDate.match(/T(\d{2}):(\d{2})/);
+      if (isoTimeMatch && (Boolean(nextFollowUpHasTime) || isoTimeMatch[1] !== '00' || isoTimeMatch[2] !== '00')) {
+        cleanNextTime = `${isoTimeMatch[1]}:${isoTimeMatch[2]}`;
+      } else if (remarkDateTimeMatch && remarkDateTimeMatch[4] && remarkDateTimeMatch[5]) {
+        let hh = parseInt(remarkDateTimeMatch[4], 10);
+        const mm = parseInt(remarkDateTimeMatch[5], 10);
+        const ampm = String(remarkDateTimeMatch[6] || '').toUpperCase();
+        if (ampm === 'PM' && hh < 12) hh += 12;
+        if (ampm === 'AM' && hh === 12) hh = 0;
+        if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+          cleanNextTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        }
       }
     }
+    const hasTimeSelected = /^\d{2}:\d{2}$/.test(cleanNextTime);
     if (rawNextDate) {
-      followUp.nextFollowUpDate = new Date(rawNextDate);
+      const dateOnlyMatch = rawNextDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (dateOnlyMatch && hasTimeSelected) {
+        followUp.nextFollowUpDate = new Date(`${dateOnlyMatch[1]}-${dateOnlyMatch[2]}-${dateOnlyMatch[3]}T${cleanNextTime}:00+05:30`);
+        (followUp as any).nextFollowUpHasTime = true;
+      } else if (dateOnlyMatch) {
+        followUp.nextFollowUpDate = new Date(`${dateOnlyMatch[1]}-${dateOnlyMatch[2]}-${dateOnlyMatch[3]}T00:00:00+05:30`);
+        (followUp as any).nextFollowUpHasTime = false;
+      } else {
+        followUp.nextFollowUpDate = new Date(rawNextDate);
+        (followUp as any).nextFollowUpHasTime = hasTimeSelected;
+      }
     }
     
     // Set status
@@ -804,20 +833,29 @@ router.post('/follow-up', async (req: Request, res: Response) => {
     }
 
     if (rawNextDate) {
+      const format12hTime = (hhmm: string): string => {
+        const [hStr, mStr] = hhmm.split(':');
+        const h = parseInt(hStr, 10);
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        const h12 = h % 12 || 12;
+        return `${String(h12).padStart(2, '0')}:${mStr} ${ampm}`;
+      };
       let actionDateDisplay = rawNextDate;
       let scheduledFor: Date | null = null;
       const isoMatch = rawNextDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
       if (isoMatch) {
-        actionDateDisplay = `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
-        scheduledFor = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T00:00:00+05:30`);
+        const timeSuffix = hasTimeSelected ? ` ${format12hTime(cleanNextTime)}` : '';
+        actionDateDisplay = `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}${timeSuffix}`;
+        scheduledFor = new Date(`${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}T${hasTimeSelected ? cleanNextTime : '00:00'}:00+05:30`);
       } else {
         const parsedDate = new Date(rawNextDate);
         if (!isNaN(parsedDate.getTime())) {
           const dd = String(parsedDate.getUTCDate()).padStart(2, '0');
           const mm = String(parsedDate.getUTCMonth() + 1).padStart(2, '0');
           const yyyy = parsedDate.getUTCFullYear();
-          actionDateDisplay = `${dd}-${mm}-${yyyy}`;
-          scheduledFor = new Date(`${yyyy}-${mm}-${dd}T00:00:00+05:30`);
+          const timeSuffix = hasTimeSelected ? ` ${format12hTime(cleanNextTime)}` : '';
+          actionDateDisplay = `${dd}-${mm}-${yyyy}${timeSuffix}`;
+          scheduledFor = new Date(`${yyyy}-${mm}-${dd}T${hasTimeSelected ? cleanNextTime : '00:00'}:00+05:30`);
         }
       }
 
@@ -875,7 +913,7 @@ router.post('/follow-up', async (req: Request, res: Response) => {
 
       const notifRemark =
         cleanRemarks
-          .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}\s*(?:[-–—:]\s*)?/i, '')
+          .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}(?:[\s,]+\d{1,2}:\d{2}\s*(?:AM|PM)?)?\s*(?:[-–—:]\s*)?/i, '')
           .trim() || cleanRemarks;
       const notifTitle = `Next Action (${actionDateDisplay}) • ${pageLabel}: ${followUp.customerName}`;
       const notifMessage = `Customer: ${followUp.customerName} | Group: ${followUp.groupName || '-'} | Staff: ${assignedStaffName} | Amount: ${amountText} | Next Action Date: ${actionDateDisplay} | Remarks: ${notifRemark}`;

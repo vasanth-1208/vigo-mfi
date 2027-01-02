@@ -25,6 +25,7 @@ export interface INotification extends Document {
   readBy: mongoose.Types.ObjectId[];
   dismissedBy: mongoose.Types.ObjectId[];
   scheduledFor?: Date | null;
+  pushDispatchedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -57,7 +58,8 @@ const NotificationSchema = new Schema(
     actorBranchName: { type: String, default: '' },
     readBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     dismissedBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
-    scheduledFor: { type: Date, default: null, index: true }
+    scheduledFor: { type: Date, default: null, index: true },
+    pushDispatchedAt: { type: Date, default: null, index: true }
   },
   { timestamps: true }
 );

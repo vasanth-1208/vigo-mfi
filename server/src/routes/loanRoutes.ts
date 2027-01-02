@@ -22,6 +22,7 @@ onDashboardCacheInvalidate(() => {
   loanHeaderCountsCache.clear();
 });
 import { getNextReceiptNumber } from '../services/receiptService';
+import { computeLoanOnTimeStats } from '../utils/onTimeStats';
 import { getNextVoucherNumber } from '../services/expenseService';
 import { getNextCustomerId } from '../services/customerService';
 import {
@@ -731,6 +732,21 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
       paidCreatedAt: instPaidCreatedAt.get(String(inst._id)) || null
     }));
     const loanObj = loan.toObject ? loan.toObject() : loan;
+    const onTimeStats = computeLoanOnTimeStats(installments);
+    let lastPaidDate: Date | null = null;
+    let lastPaidAmount: number | null = null;
+    if (rawPayments.length > 0) {
+      lastPaidDate = rawPayments[0]?.paymentDate || rawPayments[0]?.createdAt || null;
+      lastPaidAmount = Number(rawPayments[0]?.amount || 0) || null;
+    }
+    for (const inst of installments as any[]) {
+      if (inst?.paidDate) {
+        const dt = new Date(inst.paidDate);
+        if (!isNaN(dt.getTime()) && (!lastPaidDate || dt.getTime() > new Date(lastPaidDate).getTime())) {
+          lastPaidDate = dt;
+        }
+      }
+    }
 
     res.json({
       success: true,
@@ -739,7 +755,10 @@ router.get('/:id', requirePagePermission('loans', 'VIEW'), async (req: Request, 
         branchId: branchDoc || loanObj.branchId,
         groupMemberCount,
         totalPaid,
-        outstandingTotal
+        outstandingTotal,
+        lastPaidDate,
+        lastPaidAmount,
+        onTimeStats
       },
       installments: enrichedInstallments,
       payments

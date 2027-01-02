@@ -415,11 +415,18 @@ export const api = {
   getDenominations: (params?: any) => apiRequest(`/cashbook/denominations${cleanQuery(params)}`),
   saveDenominations: (data: any) => apiRequest('/cashbook/denominations', { method: 'POST', body: JSON.stringify(data) }),
   reviewStaffDenomination: (data: any) => apiRequest('/cashbook/denominations/review', { method: 'POST', body: JSON.stringify(data) }),
+  getPreviousDayDenomRequests: (params?: any) => apiRequest(`/cashbook/denominations/previous-day-requests${cleanQuery(params)}`),
+  reviewPreviousDayDenomRequest: (id: string, data: { action: 'APPROVE' | 'REJECT'; reviewNotes?: string }) =>
+    apiRequest(`/cashbook/denominations/previous-day-requests/${id}/review`, { method: 'PUT', body: JSON.stringify(data) }),
   createCashbookEntry: (data: any) => apiRequest('/cashbook/entry', { method: 'POST', body: JSON.stringify(data) }),
   getTakeToCover: (params?: any) => apiRequest(`/cashbook/take-to-cover${cleanQuery(params)}`),
   createTakeToCover: (data: any) => apiRequest('/cashbook/take-to-cover', { method: 'POST', body: JSON.stringify(data) }),
   updateTakeToCover: (id: string, data: any) => apiRequest(`/cashbook/take-to-cover/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteTakeToCover: (id: string, params?: any) => apiRequest(`/cashbook/take-to-cover/${id}${cleanQuery(params)}`, { method: 'DELETE' }),
+  getCashBankNotes: (params?: any) => apiRequest(`/cashbook/cash-bank-notes${cleanQuery(params)}`),
+  createCashBankNote: (data: any) => apiRequest('/cashbook/cash-bank-notes', { method: 'POST', body: JSON.stringify(data) }),
+  updateCashBankNote: (id: string, data: any) => apiRequest(`/cashbook/cash-bank-notes/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCashBankNote: (id: string, params?: any) => apiRequest(`/cashbook/cash-bank-notes/${id}${cleanQuery(params)}`, { method: 'DELETE' }),
 
   // Expenses
   getExpenses: (params?: any) => apiRequest(`/expenses${cleanQuery(params)}`),
@@ -430,6 +437,7 @@ export const api = {
   updateExpense: (id: string, data: any) => apiRequest(`/expenses/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteExpense: (id: string) => apiRequest(`/expenses/${id}`, { method: 'DELETE' }),
   approveExpense: (id: string) => apiRequest(`/expenses/${id}/approve`, { method: 'PUT' }),
+  rejectExpense: (id: string, reason?: string) => apiRequest(`/expenses/${id}/reject`, { method: 'PUT', body: JSON.stringify({ reason }) }),
 
   // Transfers
   getTransfers: (params?: any) => apiRequest(`/transfers${cleanQuery(params)}`),
@@ -504,6 +512,9 @@ export const api = {
   deleteNotification: (id: string) => apiRequest(`/notifications/${id}`, { method: 'DELETE' }),
   deleteNotificationForAll: (id: string) => apiRequest(`/notifications/${id}/all`, { method: 'DELETE' }),
   deleteAllNotificationsForAll: () => apiRequest('/notifications/all', { method: 'DELETE' }),
+  getPushVapidKey: () => apiRequest('/notifications/push/vapid-key'),
+  subscribePush: (data: any) => apiRequest('/notifications/push/subscribe', { method: 'POST', body: JSON.stringify(data) }),
+  unsubscribePush: (data?: any) => apiRequest('/notifications/push/unsubscribe', { method: 'POST', body: JSON.stringify(data || {}) }),
 
   // Reloan Pipeline
   getReloans: (params?: any) => apiRequest(`/reloans${cleanQuery(params)}`),

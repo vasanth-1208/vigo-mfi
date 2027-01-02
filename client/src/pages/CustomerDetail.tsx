@@ -30,6 +30,8 @@ import { getInstallmentUnits, getLoanMonthlyScheduleLabel, isMonthlyLoan, format
 import { formatInstallmentStatusLabel, formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortCustomerId, formatShortLoanNumber, formatProductTierName, validateShortOrCanonicalCustomerId } from '../utils/loanNumber';
 import { CustomerLocationModal, LocationInputField } from '../components/CustomerLocationModal';
+import { CustomerContactActions } from '../components/CustomerContactActions';
+import { formatOnTimeDisplay } from '../utils/onTimeStats';
 import { buildGoogleMapsUrl, formatLocationText, parseLocationInput } from '../utils/location';
 import { DetailPrevNextNav } from '../components/DetailPrevNextNav';
 import { toCustomerNavItems } from '../utils/loanNavQueue';
@@ -517,6 +519,43 @@ export const CustomerDetail: React.FC = () => {
         </div>
       </div>
 
+      {/* Consolidated Customer On-Time Payment %, Last Paid Date & 1-Tap Contact */}
+      <div className="bg-[#f4faf6] px-5 py-3.5 rounded-2xl border border-[#cde0d3] shadow-xs flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-6">
+          <div>
+            <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block">
+              Consolidated On-Time Payment % ({loans.length} Loan{loans.length === 1 ? '' : 's'})
+            </span>
+            <span className="font-mono font-black text-emerald-800 text-base">
+              {formatOnTimeDisplay(data?.customerOnTimeStats)}
+            </span>
+          </div>
+          <div className="h-8 w-px bg-[#cde0d3] hidden sm:block" />
+          <div>
+            <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block">
+              Last Paid Date (Latest Across Loans)
+            </span>
+            <span className="font-mono font-bold text-stone-900 text-sm">
+              {data?.customerLastPaidDate
+                ? `${new Date(data.customerLastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })}${data?.customerLastPaidAmount ? ` • ₹${Number(data.customerLastPaidAmount).toLocaleString('en-IN')}` : ''}`
+                : 'No payment recorded'}
+            </span>
+          </div>
+        </div>
+        {currentLoan && (
+          <CustomerContactActions
+            phone={customer.phone}
+            kind="BALANCE"
+            payload={{
+              customerName: customer.name,
+              loanNumber: currentLoan.loanNumber,
+              paidTotal: currentLoan.totalPaid || 0,
+              balanceRemaining: currentLoan.outstandingTotal || 0
+            }}
+          />
+        )}
+      </div>
+
       {/* Customer KYC & Government Identity Verification Card */}
       <div className="bg-[#ffffff] rounded-2xl border border-[#cde0d3] p-5 shadow-xs space-y-4">
         <div className="flex items-center justify-between border-b border-[#dcebe0] pb-3">
@@ -731,6 +770,16 @@ export const CustomerDetail: React.FC = () => {
                   <div>
                     <p className="text-[10px] text-slate-400">Balance</p>
                     <p className="font-bold text-rose-600">₹{l.outstandingTotal?.toLocaleString('en-IN')}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">On-Time %</p>
+                    <p className="font-mono font-bold text-emerald-700">{formatOnTimeDisplay(l.onTimeStats)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-slate-400">Last Paid</p>
+                    <p className="font-mono font-bold text-slate-700">
+                      {l.lastPaidDate ? new Date(l.lastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—'}
+                    </p>
                   </div>
                 </div>
                 <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">

@@ -20,8 +20,26 @@ import { attachBranchRef, findTenantForId, mapAcrossUserBranches, resolveScopedB
 import { getIstTodayNoonUtc } from '../utils/dateUtils';
 import { archiveDeletedRecord, formatAuditFieldValue } from '../utils/auditLogger';
 import { resolveStaffAssignment } from '../utils/entitySyncHelpers';
+import { createNotification } from '../services/notificationService';
 
 const router = Router();
+
+const getExpenseIstDayKey = (dt: any): string => {
+  if (!dt) return '';
+  const d = new Date(dt);
+  if (isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+};
+
+const parseExpenseDateInput = (raw: any): Date => {
+  if (!raw) return getIstTodayNoonUtc();
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(`${s}T12:00:00.000Z`);
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? getIstTodayNoonUtc() : d;
+};
 
 const sortCategories = (cats: any[]): string[] =>
   Array.from(
@@ -240,7 +258,7 @@ router.get('/', async (req: Request, res: Response) => {
         .flat()
         .sort((a: any, b: any) => new Date(b.expenseDate || 0).getTime() - new Date(a.expenseDate || 0).getTime());
 
-      const totalAmount = expenses.reduce((sum: number, e: any) => sum + (e.amount || 0), 0);
+      const totalAmount = expenses.reduce((sum: number, e: any) => sum + (e.status === 'REJECTED' ? 0 : (e.amount || 0)), 0);
       res.json({ success: true, expenses, totalAmount });
       return;
     }
@@ -267,22 +285,46 @@ router.get('/', async (req: Request, res: Response) => {
             $group: {
               _id: null,
               totalCount: { $sum: 1 },
-              totalAmount: { $sum: { $ifNull: ['$amount', 0] } },
+              totalAmount: {
+                $sum: {
+                  $cond: [{ $eq: ['$status', 'REJECTED'] }, 0, { $ifNull: ['$amount', 0] }]
+                }
+              },
               drTotal: {
                 $sum: {
-                  $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 0, { $ifNull: ['$amount', 0] }]
+                  $cond: [
+                    { $or: [{ $eq: ['$status', 'REJECTED'] }, { $lt: [{ $ifNull: ['$amount', 0] }, 0] }] },
+                    0,
+                    { $ifNull: ['$amount', 0] }
+                  ]
                 }
               },
               drCount: {
-                $sum: { $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 0, 1] }
+                $sum: {
+                  $cond: [
+                    { $or: [{ $eq: ['$status', 'REJECTED'] }, { $lt: [{ $ifNull: ['$amount', 0] }, 0] }] },
+                    0,
+                    1
+                  ]
+                }
               },
               crTotal: {
                 $sum: {
-                  $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, { $abs: '$amount' }, 0]
+                  $cond: [
+                    { $and: [{ $ne: ['$status', 'REJECTED'] }, { $lt: [{ $ifNull: ['$amount', 0] }, 0] }] },
+                    { $abs: '$amount' },
+                    0
+                  ]
                 }
               },
               crCount: {
-                $sum: { $cond: [{ $lt: [{ $ifNull: ['$amount', 0] }, 0] }, 1, 0] }
+                $sum: {
+                  $cond: [
+                    { $and: [{ $ne: ['$status', 'REJECTED'] }, { $lt: [{ $ifNull: ['$amount', 0] }, 0] }] },
+                    1,
+                    0
+                  ]
+                }
               }
             }
           }
@@ -396,7 +438,22 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
     }
 
     const vchType: 'DR' | 'CR' = finalAmount < 0 ? 'CR' : 'DR';
-    const resolvedExpenseDate = expenseDate ? new Date(expenseDate) : getIstTodayNoonUtc();
+    const resolvedExpenseDate = parseExpenseDateInput(expenseDate);
+    const expDayKey = getExpenseIstDayKey(resolvedExpenseDate);
+    const todayDayKey = getExpenseIstDayKey(getIstTodayNoonUtc());
+    const isBackdated = Boolean(expDayKey && todayDayKey && expDayKey < todayDayKey);
+    const actorRole = req.user?.role || '';
+
+    if (isBackdated && actorRole !== 'MAIN_ADMIN' && actorRole !== 'BRANCH_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: `Forbidden: Previous-day expenses (${expDayKey}) can only be raised by Branch Admin (for Main Admin approval) or Main Admin directly.`
+      });
+      return;
+    }
+
+    const initialStatus: 'PENDING' | 'APPROVED' =
+      isBackdated && actorRole === 'BRANCH_ADMIN' ? 'PENDING' : 'APPROVED';
 
     // Determine staff assignment
     let assignedStaffId: any = req.user?.id || null;
@@ -439,7 +496,7 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
     }
 
     const branch = await withPrimary(() => Branch.findById(branchId).lean());
-    if (vchType === 'DR') {
+    if (vchType === 'DR' && initialStatus === 'APPROVED') {
       const availableBal = paymentMethod === 'CASH'
         ? Number((branch as any)?.cashBalance || 0)
         : Number((branch as any)?.bankBalance || 0);
@@ -469,8 +526,11 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
         staffId: assignedStaffId,
         staffName: assignedStaffName,
         paymentMethod,
-        status: 'APPROVED',
-        approvedById: req.user?.id || null
+        status: initialStatus,
+        approvedById: initialStatus === 'APPROVED' ? (req.user?.id || null) : null,
+        isBackdatedRequest: isBackdated,
+        requestedById: req.user?.id || null,
+        requestedByName: req.user?.name || req.user?.username || ''
       });
 
       // If auto-approved, record cashbook entry (Credit for negative/inflow, Debit for positive/outflow)
@@ -502,7 +562,25 @@ router.post('/', requirePagePermission('expenses', 'EDIT'), async (req: Request,
       return created;
     });
 
-    res.status(201).json({ success: true, expense });
+    if (isBackdated && expense.status === 'PENDING') {
+      await createNotification({
+        recipientRoles: ['MAIN_ADMIN'],
+        recipientBranchId: branchId,
+        type: 'SYSTEM',
+        title: `Previous-Day Expense Approval (${expDayKey})`,
+        message: `${req.user?.name || 'Branch Admin'} raised a previous-day ${vchType} expense (${expDayKey}) of ₹${Math.abs(finalAmount).toLocaleString('en-IN')} (${expense.category}) for ${branch?.name || bCode}.`,
+        link: '/expenses'
+      }).catch(() => {});
+    }
+
+    res.status(201).json({
+      success: true,
+      expense,
+      pendingApproval: expense.status === 'PENDING',
+      message: expense.status === 'PENDING'
+        ? `Previous-day expense (${expDayKey}) submitted for Main Admin approval.`
+        : undefined
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -522,6 +600,19 @@ router.put('/:id/approve', requirePagePermission('expenses', 'EDIT'), async (req
 
     if (expense.status === 'APPROVED') {
       res.status(400).json({ success: false, message: 'Expense already approved' });
+      return;
+    }
+
+    const expDayKey = getExpenseIstDayKey(expense.expenseDate);
+    const todayDayKey = getExpenseIstDayKey(getIstTodayNoonUtc());
+    const isBackdatedExpense = Boolean(
+      expense.isBackdatedRequest || (expDayKey && todayDayKey && expDayKey < todayDayKey)
+    );
+    if (isBackdatedExpense && req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only Main Admin can approve previous-day expense requests.'
+      });
       return;
     }
 
@@ -568,7 +659,72 @@ router.put('/:id/approve', requirePagePermission('expenses', 'EDIT'), async (req
       );
     });
 
+    if (expense.requestedById) {
+      await createNotification({
+        recipientUserId: expense.requestedById,
+        recipientBranchId: expense.branchId,
+        type: 'SYSTEM',
+        title: `Previous-Day Expense Approved (${expDayKey})`,
+        message: `${req.user?.name || 'Main Admin'} approved your ${expDayKey} expense of ₹${Math.abs(expense.amount).toLocaleString('en-IN')} (${expense.category}).`,
+        link: '/expenses'
+      }).catch(() => {});
+    }
+
     res.json({ success: true, expense, message: 'Expense approved and cashbook updated' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Reject pending expense / previous-day expense request
+router.put('/:id/reject', requirePagePermission('expenses', 'EDIT'), async (req: Request, res: Response) => {
+  try {
+    const located = await findTenantForId<any>(() => Expense.findById(req.params.id));
+    if (!located || !located.doc) {
+      res.status(404).json({ success: false, message: 'Expense not found' });
+      return;
+    }
+    const expense: any = located.doc;
+    if (!assertBranchActionPermission(req, res, 'expenses', 'EDIT', expense.branchId)) return;
+
+    const expDayKey = getExpenseIstDayKey(expense.expenseDate);
+    const todayDayKey = getExpenseIstDayKey(getIstTodayNoonUtc());
+    const isBackdatedExpense = Boolean(
+      expense.isBackdatedRequest || (expDayKey && todayDayKey && expDayKey < todayDayKey)
+    );
+    if (isBackdatedExpense && req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only Main Admin can reject previous-day expense requests.'
+      });
+      return;
+    }
+    if (expense.status !== 'PENDING') {
+      res.status(400).json({ success: false, message: `Expense is already ${expense.status}` });
+      return;
+    }
+
+    const reason = String(req.body?.reason || '').trim();
+    await withTenant(located.tenant, async () => {
+      expense.status = 'REJECTED';
+      expense.rejectedById = req.user?.id as any;
+      expense.rejectedAt = new Date();
+      expense.rejectionReason = reason;
+      await expense.save();
+    });
+
+    if (expense.requestedById) {
+      await createNotification({
+        recipientUserId: expense.requestedById,
+        recipientBranchId: expense.branchId,
+        type: 'SYSTEM',
+        title: `Previous-Day Expense Rejected (${expDayKey})`,
+        message: `${req.user?.name || 'Main Admin'} rejected your ${expDayKey} expense of ₹${Math.abs(expense.amount).toLocaleString('en-IN')} (${expense.category}).${reason ? ` Reason: ${reason}` : ''}`,
+        link: '/expenses'
+      }).catch(() => {});
+    }
+
+    res.json({ success: true, expense, message: 'Expense request rejected' });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -619,11 +775,33 @@ router.put('/:id', requirePagePermission('expenses', 'EDIT'), async (req: Reques
       expense.amount = Math.abs(expense.amount);
     }
     if (expenseDate) {
-      expense.expenseDate = new Date(expenseDate);
+      const parsedNewDate = parseExpenseDateInput(expenseDate);
+      const nextDayKey = getExpenseIstDayKey(parsedNewDate);
+      const todayKey = getExpenseIstDayKey(getIstTodayNoonUtc());
+      if (nextDayKey && todayKey && nextDayKey < todayKey && req.user?.role !== 'MAIN_ADMIN' && req.user?.role !== 'BRANCH_ADMIN') {
+        res.status(403).json({
+          success: false,
+          message: 'Forbidden: Only Branch Admin (with approval) or Main Admin can set a previous-day expense date.'
+        });
+        return;
+      }
+      expense.expenseDate = parsedNewDate;
     }
 
+    const effectiveDayKey = getExpenseIstDayKey(expense.expenseDate);
+    const curTodayKey = getExpenseIstDayKey(getIstTodayNoonUtc());
+    const effectiveIsBackdated = Boolean(
+      expense.isBackdatedRequest || (effectiveDayKey && curTodayKey && effectiveDayKey < curTodayKey)
+    );
     const nextMethod = paymentMethod || expense.paymentMethod;
     const nextStatus = status || expense.status;
+    if (nextStatus === 'APPROVED' && expense.status !== 'APPROVED' && effectiveIsBackdated && req.user?.role !== 'MAIN_ADMIN') {
+      res.status(403).json({
+        success: false,
+        message: 'Forbidden: Only Main Admin can approve previous-day expenses.'
+      });
+      return;
+    }
     if (nextStatus === 'APPROVED' && expense.amount > 0) {
       const brDoc = await withPrimary(() => Branch.findById(expense.branchId).lean());
       let availableBal = nextMethod === 'CASH'

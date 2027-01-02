@@ -3,8 +3,11 @@ import mongoose from 'mongoose';
 import { authenticate } from '../middleware/auth';
 import { getAllTenantTargets, withTenant, withPrimary } from '../config/tenantContext';
 import { Notification } from '../models/Notification';
+import { PushSubscription } from '../models/PushSubscription';
 import { BranchTransfer } from '../models/BranchTransfer';
 import { Branch } from '../models/Branch';
+import { User } from '../models/User';
+import { getVapidPublicKey, isWebPushConfigured } from '../services/notificationService';
 import { extractBranchIdString, getUserPagePermission, hasMinPermission } from '../utils/permissions';
 
 const router = Router();
@@ -296,6 +299,84 @@ router.delete('/:id', async (req: Request, res: Response) => {
     await withPrimary(() =>
       Notification.findByIdAndUpdate(id, { $addToSet: { dismissedBy: userId, readBy: userId } })
     );
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Web Push VAPID public key
+router.get('/push/vapid-key', async (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    enabled: isWebPushConfigured(),
+    publicKey: getVapidPublicKey()
+  });
+});
+
+// Register / refresh Web Push subscription for current logged-in user
+router.post('/push/subscribe', async (req: Request, res: Response) => {
+  try {
+    const uid = String(req.user?.id || req.user?._id || '');
+    const { endpoint, keys, clientType } = req.body || {};
+    if (!uid || !endpoint || !keys?.p256dh || !keys?.auth) {
+      res.status(400).json({ success: false, message: 'Valid push subscription endpoint and keys are required' });
+      return;
+    }
+    const userDoc: any = await withPrimary(() =>
+      User.findById(uid).select('role branchId tokenVersion active').lean()
+    );
+    if (!userDoc || userDoc.active === false) {
+      res.status(401).json({ success: false, message: 'User account inactive' });
+      return;
+    }
+    const rawBranchId = extractBranchIdString(userDoc.branchId);
+    const branchObjId = rawBranchId && mongoose.Types.ObjectId.isValid(rawBranchId)
+      ? new mongoose.Types.ObjectId(rawBranchId)
+      : null;
+
+    await withPrimary(() =>
+      PushSubscription.findOneAndUpdate(
+        { endpoint: String(endpoint).trim() },
+        {
+          $set: {
+            userId: new mongoose.Types.ObjectId(uid),
+            role: userDoc.role,
+            branchId: branchObjId,
+            endpoint: String(endpoint).trim(),
+            keys: {
+              p256dh: String(keys.p256dh),
+              auth: String(keys.auth)
+            },
+            tokenVersion: typeof userDoc.tokenVersion === 'number' ? userDoc.tokenVersion : 0,
+            clientType: String(clientType || '').toUpperCase() === 'BROWSER' ? 'BROWSER' : 'PWA',
+            userAgent: String(req.headers['user-agent'] || '').slice(0, 250),
+            lastUsedAt: new Date()
+          }
+        },
+        { upsert: true, new: true }
+      )
+    );
+    res.json({ success: true, message: 'Push subscription registered' });
+  } catch (error: any) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// Remove Web Push subscription on logout or user opt-out
+router.post('/push/unsubscribe', async (req: Request, res: Response) => {
+  try {
+    const uid = String(req.user?.id || req.user?._id || '');
+    const cleanEndpoint = req.body?.endpoint ? String(req.body.endpoint).trim() : '';
+    if (cleanEndpoint) {
+      await withPrimary(() =>
+        PushSubscription.deleteMany({ endpoint: cleanEndpoint, ...(uid ? { userId: new mongoose.Types.ObjectId(uid) } : {}) })
+      );
+    } else if (uid) {
+      await withPrimary(() =>
+        PushSubscription.deleteMany({ userId: new mongoose.Types.ObjectId(uid) })
+      );
+    }
     res.json({ success: true });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });

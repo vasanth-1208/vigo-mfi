@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { invalidateLedgerAndDashboardQueries } from '../utils/queryInvalidation';
 import {
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowUpRight,
   Search,
   Calendar,
@@ -32,6 +33,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { TakeToCoverPanel } from '../components/TakeToCoverPanel';
+import { CashBankNotesPanel } from '../components/CashBankNotesPanel';
 import { SortableTh } from '../components/SortableTh';
 import { ShowFilterBar } from '../components/ShowFilterBar';
 import { sortRowsByKey, SortDirection, SortState } from '../utils/tableSort';
@@ -68,7 +70,7 @@ const isAutoVarianceNote = (text?: string): boolean => {
   );
 };
 
-type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER';
+type CashbookTab = 'DAILY_LEDGER' | 'DENOMINATIONS' | 'TAKE_TO_COVER' | 'CASH_BANK_NOTES';
 
 const pathToTab: Record<string, CashbookTab> = {
   'ledger': 'DAILY_LEDGER',
@@ -77,13 +79,16 @@ const pathToTab: Record<string, CashbookTab> = {
   'denominations': 'DENOMINATIONS',
   'take-to-cover': 'TAKE_TO_COVER',
   'km-ledger': 'TAKE_TO_COVER',
-  'km': 'TAKE_TO_COVER'
+  'km': 'TAKE_TO_COVER',
+  'cash-bank-notes': 'CASH_BANK_NOTES',
+  'cash-bank': 'CASH_BANK_NOTES'
 };
 
 const tabToPath: Record<CashbookTab, string> = {
   'DAILY_LEDGER': '/cashbook/ledger',
   'DENOMINATIONS': '/cashbook/tally',
-  'TAKE_TO_COVER': '/cashbook/take-to-cover'
+  'TAKE_TO_COVER': '/cashbook/take-to-cover',
+  'CASH_BANK_NOTES': '/cashbook/cash-bank-notes'
 };
 
 const formatCollectedTimestamp = (dt?: any): string => {
@@ -101,6 +106,7 @@ const formatCollectedTimestamp = (dt?: any): string => {
 
 export const Cashbook: React.FC = () => {
   const { subtab } = useParams<{ subtab?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { selectedBranchId, selectedBranch, isReadOnlyBranch } = useBranch();
   const { isAdmin, isBranchAdmin, isManager } = useAuth();
@@ -134,7 +140,17 @@ export const Cashbook: React.FC = () => {
   const handleTabChange = (tab: CashbookTab) => {
     navigate(tabToPath[tab]);
   };
-  const [selectedDate, setSelectedDate] = useState<string>(getIstDateString());
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    const qDate = searchParams.get('date');
+    return qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) ? qDate : getIstDateString();
+  });
+
+  useEffect(() => {
+    const qDate = searchParams.get('date');
+    if (qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate)) {
+      setSelectedDate(qDate);
+    }
+  }, [searchParams]);
   const [detailTab, setDetailTab] = useState<'ALL' | 'COLLECTIONS' | 'DISBURSEMENTS' | 'EXPENSES' | 'TRANSFERS' | 'PARTNER'>('ALL');
   const [detailSearch, setDetailSearch] = useState('');
   const [ledgerStaffFilter, setLedgerStaffFilter] = useState('ALL');
@@ -163,6 +179,8 @@ export const Cashbook: React.FC = () => {
   const [isExporting, setIsExporting] = useState(false);
   const [takeToCoverAddSignal, setTakeToCoverAddSignal] = useState(0);
   const [takeToCoverSearch, setTakeToCoverSearch] = useState('');
+  const [cashBankAddSignal, setCashBankAddSignal] = useState(0);
+  const [cashBankSearch, setCashBankSearch] = useState('');
   const [partnerFormData, setPartnerFormData] = useState({
     type: 'CREDIT' as 'CREDIT' | 'DEBIT',
     partnerId: '',
@@ -313,15 +331,41 @@ export const Cashbook: React.FC = () => {
   // Denomination Save Mutation
   const saveDenomMutation = useMutation({
     mutationFn: (payload: any) => api.saveDenominations(payload),
-    onSuccess: () => {
+    onSuccess: (res: any) => {
       setEditedDenomState(null);
       setManualNotesTouched(null);
       queryClient.invalidateQueries({ queryKey: ['denominations'] });
       queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
-      uiAlert('Denomination tally successfully saved.');
+      queryClient.invalidateQueries({ queryKey: ['previousDayDenomRequests'] });
+      if (res?.pendingApproval) {
+        uiAlert(res.message || 'Previous-day denomination request submitted for Main Admin approval.');
+      } else {
+        uiAlert('Denomination tally successfully saved.');
+      }
     },
     onError: (err: any) => {
       uiAlert(err.message || 'Failed to save denominations');
+    }
+  });
+
+  const { data: prevDayReqData } = useQuery({
+    queryKey: ['previousDayDenomRequests', selectedBranchId],
+    queryFn: () => api.getPreviousDayDenomRequests({ branchId: selectedBranchId, status: 'PENDING' }),
+    enabled: activeTab === 'DENOMINATIONS' && (isAdmin || isBranchAdmin || isManager)
+  });
+
+  const reviewPrevDayMutation = useMutation({
+    mutationFn: (payload: { id: string; action: 'APPROVE' | 'REJECT'; reviewNotes?: string }) =>
+      api.reviewPreviousDayDenomRequest(payload.id, { action: payload.action, reviewNotes: payload.reviewNotes }),
+    onSuccess: (_res, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['previousDayDenomRequests'] });
+      queryClient.invalidateQueries({ queryKey: ['denominations'] });
+      queryClient.invalidateQueries({ queryKey: ['dailyLedger'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboardMetrics'] });
+      uiAlert(vars.action === 'APPROVE' ? 'Previous-day denomination request approved and applied.' : 'Previous-day denomination request rejected.');
+    },
+    onError: (err: any) => {
+      uiAlert(err.message || 'Failed to review previous-day request');
     }
   });
 
@@ -361,7 +405,9 @@ export const Cashbook: React.FC = () => {
   const isTallied = Math.abs(variance) < 1;
 
   const isPastDenomDate = Boolean(selectedDate && selectedDate < getIstDateString());
-  const canEditDenom = canEdit && !isPastDenomDate;
+  const canRequestPastDenom = isPastDenomDate && isBranchAdmin && canEdit;
+  const canEditPastDenomDirectly = isPastDenomDate && isAdmin && canEdit;
+  const canEditDenom = canEdit && (!isPastDenomDate || isAdmin || isBranchAdmin);
   const isVaultClosed = Boolean(denomData?.collectionBreakdown?.vaultClosedAt);
   const isTalliedForReclose = isVaultClosed && Math.abs(totalVaultCounted - unfrozenClosingBalance) < 1;
 
@@ -445,8 +491,8 @@ export const Cashbook: React.FC = () => {
 
   const handleSaveDenominations = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (isPastDenomDate) {
-      uiAlert('Denominations for yesterday and previous days cannot be altered.');
+    if (isPastDenomDate && !isAdmin && !isBranchAdmin) {
+      uiAlert('Locked: Only Branch Admin (with Main Admin approval) or Main Admin can submit/resubmit previous-day denominations.');
       return;
     }
     if (isConsolidated || !selectedBranchId || isDenomLoading || isLedgerLoading) return;
@@ -669,6 +715,47 @@ export const Cashbook: React.FC = () => {
     }
   };
 
+  const handleExportCashBankNotes = async () => {
+    try {
+      setIsExporting(true);
+      const token = authStorage.getToken();
+      const searchParams = new URLSearchParams();
+      if (selectedBranchId) searchParams.append('branchId', selectedBranchId);
+      if (cashBankSearch.trim()) searchParams.append('search', cashBankSearch.trim());
+
+      const res = await fetch(`${API_BASE}/cashbook/cash-bank-notes/export?${searchParams.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+
+      if (!res.ok) {
+        const errorJson = await res.json().catch(() => ({}));
+        throw new Error(errorJson.message || `Download failed with status ${res.status}`);
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('content-disposition');
+      const branchCode = selectedBranch?.code || (selectedBranchId ? 'PP' : 'ALL');
+      let filename = `Vigo_CashBankNotes_${branchCode}_${getIstDateString()}.xlsx`;
+      if (disposition && disposition.includes('filename=')) {
+        const match = disposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) filename = match[1];
+      }
+
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      uiAlert(`Cash <-> Bank Notes Export Failed: ${err.message || 'Please check your connection and try again.'}`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -679,18 +766,22 @@ export const Cashbook: React.FC = () => {
               ? 'Denomination Counter & Tally'
               : activeTab === 'TAKE_TO_COVER'
                 ? 'Take to Cover Amount'
-                : 'Cashbook & General Ledger'}
+                : activeTab === 'CASH_BANK_NOTES'
+                  ? 'Cash <-> Bank Notes'
+                  : 'Cashbook & General Ledger'}
           </h2>
           <p className="text-xs text-stone-500 font-medium mt-0.5">
             {activeTab === 'DENOMINATIONS'
               ? 'Physical vault cash counting, staff handover approvals, and daily branch tally verification'
               : activeTab === 'TAKE_TO_COVER'
                 ? 'Standalone branch memo register for incoming credits and taken debits — kept separate from Cashbook Balance, Vault Tally, Loans, and Reports'
-                : 'Double-entry financial journal tracking physical vault cash, collections, loan disbursements, and bank transactions'}
+                : activeTab === 'CASH_BANK_NOTES'
+                  ? 'Unlinked Cash <-> Bank handover memo log capturing live Cash Vault and Bank/CA balances at entry time'
+                  : 'Double-entry financial journal tracking physical vault cash, collections, loan disbursements, and bank transactions'}
           </p>
         </div>
 
-        {/* Global Action / Date / New Journal Entry (changes cleanly for Take to Cover tab) */}
+        {/* Global Action / Date / New Journal Entry (changes cleanly for Take to Cover & Cash-Bank Notes tabs) */}
         <div className="flex flex-wrap items-center gap-2.5">
           {activeTab === 'TAKE_TO_COVER' ? (
             <>
@@ -717,6 +808,33 @@ export const Cashbook: React.FC = () => {
                   <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
                 )}
                 <span>{isExporting ? 'Exporting...' : 'Export Take to Cover'}</span>
+              </button>
+            </>
+          ) : activeTab === 'CASH_BANK_NOTES' ? (
+            <>
+              {canCreate && !isConsolidated && (
+                <button
+                  onClick={() => setCashBankAddSignal((n) => n + 1)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 hover:from-emerald-600 hover:to-[#1f6337] transition cursor-pointer"
+                  title="Log a new Cash <-> Bank note"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Log Cash ↔ Bank Note</span>
+                </button>
+              )}
+
+              <button
+                onClick={handleExportCashBankNotes}
+                disabled={isExporting}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-emerald-800 to-stone-900 text-emerald-200 hover:text-white border border-emerald-700/60 rounded-xl text-xs font-bold shadow-md shadow-stone-900/20 hover:from-emerald-700 hover:to-stone-800 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Export Cash <-> Bank Notes log to Excel"
+              >
+                {isExporting ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                ) : (
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                )}
+                <span>{isExporting ? 'Exporting...' : 'Export Cash-Bank Notes'}</span>
               </button>
             </>
           ) : (
@@ -747,18 +865,6 @@ export const Cashbook: React.FC = () => {
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
-
-              {/* Partner Cash Flow / Capital Adjustment Button (Requires DELETE permission - single branch only) */}
-              {canCreate && !isConsolidated && (
-                <button
-                  onClick={() => setIsEntryModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-950/20 hover:from-emerald-600 hover:to-[#1f6337] transition cursor-pointer"
-                  title="Directly add or withdraw partner funds from branch cash balance"
-                >
-                  <HandCoins className="w-4 h-4" />
-                  <span>Partner Cash (Add / Withdraw)</span>
-                </button>
-              )}
             </>
           )}
         </div>
@@ -799,10 +905,21 @@ export const Cashbook: React.FC = () => {
             <ClipboardList className="w-4 h-4 text-amber-500" />
             <span>Take to Cover Amount</span>
           </button>
+
+          <button
+            onClick={() => handleTabChange('CASH_BANK_NOTES')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${activeTab === 'CASH_BANK_NOTES'
+                ? 'bg-[#1f6337] text-white border border-emerald-800/60 shadow-xs'
+                : 'bg-white border border-[#cde0d3] text-stone-600 hover:bg-[#edf5ef]'
+              }`}
+          >
+            <ArrowLeftRight className="w-4 h-4 text-amber-500" />
+            <span>Cash ↔ Bank Notes</span>
+          </button>
         </div>
 
-        {/* Right Corner: Export Cashbook Button (other two tabs only) */}
-        {activeTab !== 'TAKE_TO_COVER' && (
+        {/* Right Corner: Export Cashbook Button (Ledger & Denom tabs only) */}
+        {activeTab !== 'TAKE_TO_COVER' && activeTab !== 'CASH_BANK_NOTES' && (
           <button
             onClick={handleExportCashbook}
             disabled={isExporting}
@@ -1922,6 +2039,75 @@ export const Cashbook: React.FC = () => {
       {/* ======================================================== */}
       {activeTab === 'DENOMINATIONS' && (
         <div className="space-y-6">
+          {(prevDayReqData?.requests || []).length > 0 && (
+            <div className="glass-card p-4 rounded-2xl border border-emerald-300 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-black text-emerald-950 dark:text-emerald-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-emerald-600" />
+                  <span>Pending Previous-Day Denomination Requests ({prevDayReqData.requests.length})</span>
+                </h4>
+              </div>
+              <div className="space-y-2">
+                {prevDayReqData.requests.map((reqItem: any) => (
+                  <div
+                    key={reqItem._id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-black text-stone-900 dark:text-white">
+                        Date: {reqItem.dateKey} • {reqItem.branchRef?.name || 'Branch'} • By {reqItem.requestedByName}
+                      </p>
+                      <p className="text-[11px] text-stone-600 dark:text-stone-300 font-semibold">
+                        Counted: ₹{Number(reqItem.totalCounted || 0).toLocaleString('en-IN')} • System: ₹{Number(reqItem.systemBalance || 0).toLocaleString('en-IN')} • Variance: {Number(reqItem.variance || 0) >= 0 ? '+' : ''}₹{Number(reqItem.variance || 0).toLocaleString('en-IN')}
+                        {reqItem.notes ? ` • Note: "${reqItem.notes}"` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDate(reqItem.dateKey)}
+                        className="px-2.5 py-1 rounded-lg border border-[#cde0d3] text-[11px] font-bold text-stone-700 dark:text-stone-200 hover:bg-[#edf5ef] cursor-pointer"
+                      >
+                        View {reqItem.dateKey}
+                      </button>
+                      {isAdmin ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={reviewPrevDayMutation.isPending}
+                            onClick={async () => {
+                              const ok = await uiConfirm({
+                                title: `Approve ${reqItem.dateKey} Denomination?`,
+                                message: `Apply previous-day denomination requested by ${reqItem.requestedByName} (Counted: ₹${Number(reqItem.totalCounted || 0).toLocaleString('en-IN')})?`,
+                                tone: 'warning',
+                                confirmLabel: 'Approve & Apply'
+                              });
+                              if (ok) reviewPrevDayMutation.mutate({ id: reqItem._id, action: 'APPROVE' });
+                            }}
+                            className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                          >
+                            Approve & Apply
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewPrevDayMutation.isPending}
+                            onClick={() => reviewPrevDayMutation.mutate({ id: reqItem._id, action: 'REJECT', reviewNotes: 'Rejected by Main Admin' })}
+                            className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black cursor-pointer disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase">
+                          Pending Main Admin Approval
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left 2 Cols: Interactive Denomination Entry Table */}
             <div className="lg:col-span-2 glass-card rounded-2xl overflow-hidden">
@@ -1954,7 +2140,13 @@ export const Cashbook: React.FC = () => {
                     <div className="p-1.5 rounded-lg bg-amber-200/70 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 shrink-0">
                       <Lock className="w-3.5 h-3.5" />
                     </div>
-                    <span>Locked Past Date ({selectedDate}): Denominations of yesterday and previous days cannot be altered. Only today or upcoming dates can be updated.</span>
+                    <span>
+                      {canEditPastDenomDirectly
+                        ? `Previous-Day Admin Edit (${selectedDate}): Main Admin can directly update and certify this past-day denomination.`
+                        : canRequestPastDenom
+                          ? `Previous-Day Approval Required (${selectedDate}): Submitting changes here sends an approval request to Main Admin.`
+                          : `Locked Past Date (${selectedDate}): Only Branch Admin (via Main Admin approval) or Main Admin can submit/resubmit previous-day denominations.`}
+                    </span>
                   </div>
                 )}
                 <div className="overflow-x-auto">
@@ -2448,10 +2640,10 @@ export const Cashbook: React.FC = () => {
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
                     🔒 Read-Only Mode: Denomination certification requires EDIT permission.
                   </div>
-                ) : isPastDenomDate ? (
+                ) : isPastDenomDate && !isAdmin && !isBranchAdmin ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 font-bold flex items-center justify-center gap-2">
                     <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
-                    <span>Past-date denominations ({selectedDate}) are locked and cannot be altered.</span>
+                    <span>Past-date denominations ({selectedDate}) require Branch Admin request + Main Admin approval.</span>
                   </div>
                 ) : !selectedBranchId ? (
                   <div className="w-full py-2.5 px-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-emerald-800/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-bold text-center">
@@ -2464,7 +2656,13 @@ export const Cashbook: React.FC = () => {
                     disabled={saveDenomMutation.isPending || isDenomLoading || isLedgerLoading || isLedgerPlaceholder}
                     className="w-full py-2.5 bg-gradient-to-r from-[#1f6337] via-emerald-600 to-[#2d7d46] hover:from-emerald-600 hover:to-[#1f6337] text-white rounded-xl text-xs font-black shadow-md shadow-emerald-950/20 transition cursor-pointer disabled:opacity-50"
                   >
-                    {saveDenomMutation.isPending ? 'Saving...' : 'Save & Certify Daily Denomination'}
+                    {saveDenomMutation.isPending
+                      ? 'Submitting...'
+                      : canRequestPastDenom
+                        ? 'Request Previous-Day Approval'
+                        : canEditPastDenomDirectly
+                          ? 'Update & Certify Previous-Day Denomination'
+                          : 'Save & Certify Daily Denomination'}
                   </button>
                 )}
               </div>
@@ -3315,6 +3513,14 @@ export const Cashbook: React.FC = () => {
           openCreateSignal={takeToCoverAddSignal}
           searchText={takeToCoverSearch}
           onSearchTextChange={setTakeToCoverSearch}
+        />
+      )}
+
+      {activeTab === 'CASH_BANK_NOTES' && (
+        <CashBankNotesPanel
+          openCreateSignal={cashBankAddSignal}
+          searchText={cashBankSearch}
+          onSearchTextChange={setCashBankSearch}
         />
       )}
 

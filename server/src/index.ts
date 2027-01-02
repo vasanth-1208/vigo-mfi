@@ -25,6 +25,7 @@ import loanTierRoutes from './routes/loanTierRoutes';
 import masterDataRoutes from './routes/masterDataRoutes';
 import logRoutes from './routes/logRoutes';
 import notificationRoutes from './routes/notificationRoutes';
+import { startScheduledNotificationDispatcher } from './services/notificationService';
 import kmRoutes from './routes/kmRoutes';
 import reloanRoutes from './routes/reloanRoutes';
 import partnerRoutes from './routes/partnerRoutes';
@@ -128,6 +129,7 @@ if (process.env.NODE_ENV !== 'test') {
     app.listen(ENV.PORT, () => {
       console.log(`VIGO MFI API Server running on port ${ENV.PORT}`);
       startDashboardSnapshotScheduler();
+      startScheduledNotificationDispatcher();
     });
   });
 }

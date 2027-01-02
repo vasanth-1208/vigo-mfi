@@ -30,6 +30,7 @@ import { getIstDateString } from '../utils/dateUtils';
 import { formatLoanStatusLabel } from '../utils/loanStatusLabel';
 import { formatShortLoanNumber } from '../utils/loanNumber';
 import { uiAlert } from '../utils/uiConfirm';
+import { CustomerContactActions } from '../components/CustomerContactActions';
 
 const DAYS = ['ALL', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'MONTHLY'];
 
@@ -95,6 +96,7 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
   const [selectedFollowUp, setSelectedFollowUp] = useScopedState<any | null>(null, mode);
   const [remarks, setRemarks] = useState('');
   const [nextDate, setNextDate] = useState('');
+  const [nextTime, setNextTime] = useState('');
   const [actionStatus, setActionStatus] = useScopedState<'LIVE_OD' | 'CLOSED_OD' | 'BAD_DEBT' | 'OVERDUE'>(mode, mode);
   const [followUpError, setFollowUpError] = useScopedState<string | null>(null, mode);
   const [sortCol, setSortCol] = useState<string>('customerName');
@@ -150,11 +152,49 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       setSelectedFollowUp(null);
       setRemarks('');
       setNextDate('');
+      setNextTime('');
     },
     onError: (err: any) => {
       setFollowUpError(err?.message || 'Failed to save follow-up remarks. Please try again.');
     }
   });
+
+  const format24To12Ist = (hhmm: string) => {
+    const m = hhmm.match(/^(\d{2}):(\d{2})$/);
+    if (!m) return '';
+    const h = parseInt(m[1], 10);
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 || 12;
+    return `${String(h12).padStart(2, '0')}:${m[2]} ${ampm}`;
+  };
+
+  const formatLastPaidInfo = (dtVal: any) => {
+    if (!dtVal) return null;
+    const d = new Date(dtVal);
+    if (isNaN(d.getTime())) return null;
+    const istMs = d.getTime() + 5.5 * 3600 * 1000;
+    const todayIstMs = Date.now() + 5.5 * 3600 * 1000;
+    const istKey = new Date(istMs).toISOString().split('T')[0];
+    const todayKey = new Date(todayIstMs).toISOString().split('T')[0];
+    const diffDays = Math.max(0, Math.round((new Date(`${todayKey}T00:00:00Z`).getTime() - new Date(`${istKey}T00:00:00Z`).getTime()) / 86400000));
+    const formatted = d.toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' });
+    return { formatted, diffDays };
+  };
+
+  const syncRemarkActionStamp = (newIsoDate: string, newTime24: string) => {
+    const match = newIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const dateDisplay = match ? `${match[3]}-${match[2]}-${match[1]}` : '';
+    const timeLabel = newIsoDate && newTime24 ? ` ${format24To12Ist(newTime24)}` : '';
+    setRemarks((prev) => {
+      const stripped = prev
+        .replace(/^No notes$/i, '')
+        .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}(?:[\s,]+\d{1,2}:\d{2}\s*(?:AM|PM)?)?\s*(?:[-–—:]\s*)?/i, '')
+        .trimStart();
+      if (!dateDisplay) return stripped;
+      const prefix = `Next Action Date: ${dateDisplay}${timeLabel}`;
+      return stripped ? `${prefix} - ${stripped}` : prefix;
+    });
+  };
 
   const handleOpenFollowUp = (item: any) => {
     setFollowUpError(null);
@@ -162,6 +202,12 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     const initialRemark = item.remarks && item.remarks !== 'No notes' ? item.remarks : '';
     setRemarks(initialRemark);
     setNextDate(item.nextFollowUpDate ? getIstDateString(item.nextFollowUpDate) : '');
+    if (item.nextFollowUpDate && item.nextFollowUpHasTime) {
+      const istDt = new Date(new Date(item.nextFollowUpDate).getTime() + 5.5 * 3600 * 1000);
+      setNextTime(istDt.toISOString().slice(11, 16));
+    } else {
+      setNextTime('');
+    }
     setActionStatus(
       item.status === 'BAD_DEBT' ? 'BAD_DEBT' :
       mode === 'CLOSED_OD' || item.status === 'CLOSED_OD' ? 'CLOSED_OD' : 'LIVE_OD'
@@ -170,18 +216,12 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
 
   const handleNextDateChange = (newIsoDate: string) => {
     setNextDate(newIsoDate);
-    const match = newIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    const dateDisplay = match ? `${match[3]}-${match[2]}-${match[1]}` : '';
-    setRemarks((prev) => {
-      const stripped = prev
-        .replace(/^No notes$/i, '')
-        .replace(/^Next Action Date:\s*\d{2}-\d{2}-\d{4}\s*(?:[-–—:]\s*)?/i, '')
-        .trimStart();
-      if (!dateDisplay) return stripped;
-      return stripped
-        ? `Next Action Date: ${dateDisplay} - ${stripped}`
-        : `Next Action Date: ${dateDisplay}`;
-    });
+    syncRemarkActionStamp(newIsoDate, nextTime);
+  };
+
+  const handleNextTimeChange = (newTime24: string) => {
+    setNextTime(newTime24);
+    syncRemarkActionStamp(nextDate, newTime24);
   };
 
   const handleFollowUpSubmit = (e: React.FormEvent) => {
@@ -195,6 +235,10 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
     const resolvedRowBranch =
       extractBranchId(selectedFollowUp.branchId) ||
       (selectedBranchId && selectedBranchId !== 'ALL' ? selectedBranchId : undefined);
+    const hasTime = Boolean(nextDate && /^\d{2}:\d{2}$/.test(nextTime));
+    const combinedNextFollowUp = nextDate
+      ? (hasTime ? `${nextDate}T${nextTime}:00+05:30` : nextDate)
+      : null;
     followUpMutation.mutate({
       id: selectedFollowUp._id,
       loanId: selectedFollowUp.loanId || undefined,
@@ -202,7 +246,9 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
       pageKey: meta.pageKey,
       customerKnown: selectedFollowUp.customerKnown ?? selectedFollowUp.actualPending ?? 0,
       remarks: cleanRemarks,
-      nextFollowUpDate: nextDate || null,
+      nextFollowUpDate: combinedNextFollowUp,
+      nextFollowUpTime: hasTime ? nextTime : '',
+      nextFollowUpHasTime: hasTime,
       status: actionStatus
     });
   };
@@ -897,6 +943,39 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                   </>
                 )}
               </div>
+              {(() => {
+                const lp = formatLastPaidInfo(selectedFollowUp.lastPaidDate);
+                const nextActDisplay = nextDate
+                  ? `${nextDate.split('-').reverse().join('-')}${nextTime ? ` ${format24To12Ist(nextTime)}` : ''}`
+                  : '';
+                return (
+                  <div className="pt-1.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px]">
+                      <span className="text-slate-500 font-semibold">Last Paid Date: </span>
+                      {lp ? (
+                        <strong className="text-emerald-800">
+                          {lp.formatted} ({lp.diffDays === 0 ? 'Today' : `${lp.diffDays}d ago`})
+                          {selectedFollowUp.lastPaidAmount ? ` • ₹${Number(selectedFollowUp.lastPaidAmount).toLocaleString('en-IN')}` : ''}
+                        </strong>
+                      ) : (
+                        <strong className="text-slate-500">No payment recorded</strong>
+                      )}
+                    </div>
+                    <CustomerContactActions
+                      phone={selectedFollowUp.customerPhone}
+                      kind="REMINDER"
+                      compact
+                      payload={{
+                        customerName: selectedFollowUp.customerName,
+                        loanNumber: selectedFollowUp.loanNumber,
+                        amount: selectedFollowUp.actualPending || 0,
+                        statusLabel: meta.title,
+                        nextActionText: nextActDisplay || undefined
+                      }}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {followUpError && (
@@ -906,8 +985,8 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
             )}
 
             <form onSubmit={handleFollowUpSubmit} className="space-y-3.5 text-xs">
-              {/* Next Action Date & Status */}
-              <div className="grid grid-cols-2 gap-3">
+              {/* Next Action Date & Time (Optional) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Next Action Date</label>
                   <DateInputWithArrows
@@ -917,12 +996,26 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Status</label>
-                  <select
-                    value={actionStatus}
-                    onChange={(e) => setActionStatus(e.target.value as any)}
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold focus:outline-none focus:border-emerald-600"
-                  >
+                  <label className="block font-bold text-slate-700 mb-1">Time (Optional)</label>
+                  <input
+                    type="time"
+                    value={nextTime}
+                    onChange={(e) => handleNextTimeChange(e.target.value)}
+                    disabled={!nextDate}
+                    className="w-full px-2.5 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-800 focus:outline-none focus:border-emerald-600 disabled:bg-slate-100 disabled:text-slate-400"
+                    title={nextDate ? 'Optional time in IST for reminder' : 'Select Next Action Date first'}
+                  />
+                </div>
+              </div>
+
+              {/* Status on Next Line */}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Status</label>
+                <select
+                  value={actionStatus}
+                  onChange={(e) => setActionStatus(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold focus:outline-none focus:border-emerald-600"
+                >
                     {mode === 'LIVE_OD' && (
                       <>
                         <option value="LIVE_OD">PENDING</option>
@@ -942,7 +1035,6 @@ export const PendingView: React.FC<{ mode?: PendingPageMode }> = ({ mode = 'LIVE
                       </>
                     )}
                   </select>
-                </div>
               </div>
 
               {actionStatus === 'BAD_DEBT' && (

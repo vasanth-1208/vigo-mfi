@@ -39,6 +39,8 @@ import { buildGoogleMapsUrl } from '../utils/location';
 import { uiAlert, uiConfirm } from '../utils/uiConfirm';
 import { numInputValue, parseNumInput } from '../utils/numberInput';
 import { AadhaarUidaiLinkButton } from '../components/AadhaarUidaiLinkButton';
+import { CustomerContactActions } from '../components/CustomerContactActions';
+import { formatOnTimeDisplay } from '../utils/onTimeStats';
 
 export const LoanDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -892,6 +894,38 @@ export const LoanDetail: React.FC = () => {
           <p className="text-xl font-bold text-rose-600 mt-1">₹{outstandingTotal.toLocaleString('en-IN')}</p>
           <p className="text-xs text-slate-500 mt-0.5">{loan.tenureWeeks} Total Installments</p>
         </div>
+      </div>
+
+      {/* On-Time Payment %, Last Paid Date & 1-Tap Customer Messaging */}
+      <div className="bg-[#f4faf6] px-4 py-3 rounded-xl border border-[#cde0d3] shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-4">
+          <div>
+            <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block">On-Time Payment %</span>
+            <span className="font-mono font-black text-emerald-800 text-sm">
+              {formatOnTimeDisplay(loan.onTimeStats)}
+            </span>
+          </div>
+          <div className="h-7 w-px bg-[#cde0d3] hidden sm:block" />
+          <div>
+            <span className="text-[10px] font-bold text-stone-500 uppercase tracking-wider block">Last Paid Date</span>
+            <span className="font-mono font-bold text-stone-900 text-sm">
+              {loan.lastPaidDate
+                ? `${new Date(loan.lastPaidDate).toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Asia/Kolkata' })}${loan.lastPaidAmount ? ` • ₹${Number(loan.lastPaidAmount).toLocaleString('en-IN')}` : ''}`
+                : 'No payment recorded'}
+            </span>
+          </div>
+        </div>
+        <CustomerContactActions
+          phone={customerObj?.phone}
+          kind={outstandingTotal > 0 ? 'BALANCE' : 'RECEIPT'}
+          payload={{
+            customerName: customerObj?.name || loan.customerName || 'Customer',
+            loanNumber: loan.loanNumber,
+            paidTotal: totalPaid,
+            amount: totalPaid,
+            balanceRemaining: outstandingTotal
+          }}
+        />
       </div>
 
       {/* Installment Schedule */}

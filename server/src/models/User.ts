@@ -7,6 +7,8 @@ export type PermissionLevel = 'NONE' | 'VIEW' | 'EDIT' | 'DELETE';
 
 export type CollectionsViewMode = 'MODERN' | 'CLASSIC';
 
+export type MessageLanguage = 'EN' | 'TA';
+
 export type BranchPermissionsMap = Record<string, Record<string, PermissionLevel>>;
 
 export interface IUser extends Document {
@@ -20,6 +22,7 @@ export interface IUser extends Document {
   allowedPages?: string[];
   branchPermissions?: BranchPermissionsMap;
   collectionsViewMode?: CollectionsViewMode;
+  messageLanguage?: MessageLanguage;
   tokenVersion?: number;
   lastSeenAt?: Date | null;
   lastLoginAt?: Date | null;
@@ -65,6 +68,11 @@ const UserSchema: Schema = new Schema(
       type: String,
       enum: ['MODERN', 'CLASSIC'],
       default: 'MODERN'
+    },
+    messageLanguage: {
+      type: String,
+      enum: ['EN', 'TA'],
+      default: 'EN'
     },
     tokenVersion: { type: Number, default: 1 },
     lastSeenAt: { type: Date, default: null },

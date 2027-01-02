@@ -42,6 +42,7 @@ import { usePagePermission } from '../hooks/usePagePermission';
 import { extractBranchId, getPageCapabilities } from '../utils/permissions';
 import { GlassStatCardSkeleton } from '../components/GlassStatCardSkeleton';
 import { MemoFreeze } from '../components/MemoFreeze';
+import { CustomerContactActions } from '../components/CustomerContactActions';
 import { GlassTableSkeleton } from '../components/GlassTableSkeleton';
 import { DateInputWithArrows } from '../components/DateInputWithArrows';
 import { SortableTh } from '../components/SortableTh';
@@ -168,6 +169,38 @@ const getTodayWeekday = (): string => {
 };
 
 const getTodayDateString = () => getIstDateString();
+
+type PayInstallmentChoice = {
+  key: string;
+  kind: 'PRIOR_SINGLE' | 'ALL_PRIOR_PENDING' | 'THIS_WEEK';
+  title: string;
+  badgeText: string;
+  badgeTone: 'rose' | 'amber' | 'orange' | 'sky';
+  installmentId?: string;
+  installmentNumber?: number;
+  dueDate?: string;
+  expectedAmount: number;
+  paidAmount: number;
+  balanceAmount: number;
+  targetInstallmentOnly: boolean;
+  remarks: string;
+  paidPreviousPending: boolean;
+  disabledOffline?: boolean;
+};
+
+const toRouteIstKey = (dt?: any): string => {
+  if (!dt) return '';
+  const d = new Date(dt);
+  if (isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().split('T')[0];
+};
+
+const formatChoiceDueDate = (dt?: any): string => {
+  const key = toRouteIstKey(dt);
+  if (!key) return '-';
+  const [y, m, d] = key.split('-');
+  return y && m && d ? `${d}/${m}/${y}` : key;
+};
 
 const isClosedOdMemberRow = (m: any): boolean =>
   Boolean(m?.isLastInstallmentCrossed || m?.overdueType === 'CLOSED_OD' || m?.installmentStatus === 'CLOSED_OD');
@@ -461,6 +494,9 @@ export const Collections: React.FC = () => {
     savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER';
     collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER';
     assignedStaffLabel?: string;
+    installmentChoices?: PayInstallmentChoice[];
+    selectedChoiceKey?: string;
+    isOfflinePrompt?: boolean;
   } | null>(null);
 
   const toggleMemberSort = (
@@ -953,9 +989,10 @@ export const Collections: React.FC = () => {
       // Patch cached route sheets in memory so UI reflects the payment immediately without waiting on refetch
       const paidAmt = Number(data?.payment?.amount ?? variables?.amount ?? 0);
       const isAdvance = variables?._offlineMeta?.actionType === 'ADVANCE';
+      const paidPreviousPending = Boolean(variables?._offlineMeta?.paidPreviousPending);
       const isMatchingSelectedDate = collectionMode === 'OVERDUE' || !variables?.collectionDate || variables.collectionDate === selectedDate;
       if (variables?.loanId && paidAmt > 0) {
-        let weeklyAppliedToDue = isAdvance ? 0 : paidAmt;
+        let weeklyAppliedToDue = isAdvance || paidPreviousPending ? 0 : paidAmt;
         const patchGroupMembers = (grpItem: any) => {
           if (!grpItem?.members?.some((m: any) => String(m.loanId) === String(variables.loanId))) {
             return grpItem;
@@ -963,6 +1000,25 @@ export const Collections: React.FC = () => {
           let appliedToDue = 0;
           const nextMembers = grpItem.members.map((m: any) => {
             if (String(m.loanId) !== String(variables.loanId)) return m;
+            if (paidPreviousPending) {
+              appliedToDue = 0;
+              weeklyAppliedToDue = 0;
+              const remInsts = Array.isArray(m.upcomingInstallments)
+                ? m.upcomingInstallments.filter((u: any) => Number(u.installmentNumber || 0) >= Number(m.installmentNumber || 0))
+                : m.upcomingInstallments;
+              return {
+                ...m,
+                outstandingTotal: data?.updatedLoan?.outstandingTotal ?? Math.max(0, (m.outstandingTotal || 0) - paidAmt),
+                totalOverdueDue: m.totalOverdueDue !== undefined ? Math.max(0, (m.totalOverdueDue || 0) - paidAmt) : m.totalOverdueDue,
+                balanceDueUpToToday: m.balanceDueUpToToday !== undefined ? Math.max(0, (m.balanceDueUpToToday || 0) - paidAmt) : m.balanceDueUpToToday,
+                upcomingInstallments: remInsts,
+                lastPaymentId: data?.payment?._id || m.lastPaymentId,
+                lastReceiptNumber: data?.payment?.receiptNumber || m.lastReceiptNumber,
+                lastPaymentAmount: paidAmt,
+                lastPaymentDate: data?.payment?.paymentDate || m.lastPaymentDate,
+                lastPaymentMethod: data?.payment?.paymentMethod || m.lastPaymentMethod
+              };
+            }
             const prevExp = m.expectedAmount || 0;
             const nextExp = isAdvance ? prevExp : Math.max(0, prevExp - paidAmt);
             const dueScope = collectionMode === 'OVERDUE' ? (m.balanceDueUpToToday ?? m.totalOverdueDue ?? prevExp) : prevExp;
@@ -993,8 +1049,8 @@ export const Collections: React.FC = () => {
           });
           return {
             ...grpItem,
-            collectedToday: (grpItem.collectedToday || 0) + (isMatchingSelectedDate ? paidAmt : 0),
-            remainingDue: Math.max(0, (grpItem.remainingDue ?? 0) - (isMatchingSelectedDate ? appliedToDue : 0)),
+            collectedToday: (grpItem.collectedToday || 0) + (!paidPreviousPending && isMatchingSelectedDate ? paidAmt : 0),
+            remainingDue: Math.max(0, (grpItem.remainingDue ?? 0) - (!paidPreviousPending && isMatchingSelectedDate ? appliedToDue : 0)),
             liveRemainingDue: grpItem.liveRemainingDue !== undefined ? Math.max(0, (grpItem.liveRemainingDue ?? 0) - appliedToDue) : undefined,
             members: nextMembers
           };
@@ -1161,15 +1217,22 @@ export const Collections: React.FC = () => {
     selectedCa?: { _id?: string; label?: string; accountNumber: string },
     returnSavings = true,
     savingsReturnSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER',
-    collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER'
+    collectionSource?: 'BRANCH_VAULT' | 'STAFF_HANDOVER',
+    overrideTarget?: PayInstallmentChoice
   ) => {
-    if (!member.expectedAmount || member.expectedAmount <= 0) return;
+    const payAmt = Number(overrideTarget?.balanceAmount ?? member.expectedAmount ?? 0);
+    if (!payAmt || payAmt <= 0) return;
     const loanKey = String(member.loanId);
     if (payingLoanIds[member.loanId] || submittingLoanIdsRef.current.has(loanKey)) return;
 
+    const targetInstId = overrideTarget ? overrideTarget.installmentId : member.installmentId;
+    const targetInstNum = overrideTarget ? overrideTarget.installmentNumber : member.installmentNumber;
     const existingOutbox = outboxByLoanId[member.loanId] || [];
     const alreadyQueued = existingOutbox.some(
-      (i) => (i.status === 'PENDING' || i.status === 'SYNCING') && i.actionType === 'COLLECT'
+      (i) =>
+        (i.status === 'PENDING' || i.status === 'SYNCING') &&
+        i.actionType === 'COLLECT' &&
+        (!targetInstId || i.installmentId === String(targetInstId))
     );
     if (alreadyQueued) return;
 
@@ -1197,10 +1260,10 @@ export const Collections: React.FC = () => {
       return;
     }
 
-    if (navigator.onLine) {
+    if (navigator.onLine && !overrideTarget?.paidPreviousPending) {
       setOptimisticPaidLoans(prev => ({
         ...prev,
-        [member.loanId]: { amount: member.expectedAmount, time: Date.now(), collectionDate: entryCollectionDate }
+        [member.loanId]: { amount: payAmt, time: Date.now(), collectionDate: entryCollectionDate }
       }));
     }
 
@@ -1219,14 +1282,14 @@ export const Collections: React.FC = () => {
     recordMutation.mutate({
       clientMutationId: generateClientMutationId(),
       loanId: member.loanId,
-      amount: member.expectedAmount,
+      amount: payAmt,
       paymentMethod: !navigator.onLine ? 'CASH' : chosenMethod,
       referenceNo: refStr,
       currentAccountId: chosenMethod === 'BANK_TRANSFER' ? selectedCa?._id : undefined,
-      remarks: `Full ${mUnits.lowerSingular} ${member.installmentNumber || ''} payment`,
+      remarks: overrideTarget?.remarks || `Full ${mUnits.lowerSingular} ${targetInstNum || ''} payment`,
       weekday: selectedDay === 'WEEKLY' ? (member.collectionDay || todayWeekday) : selectedDay,
-      installmentId: member.installmentId,
-      targetInstallmentOnly: Boolean(member.installmentId),
+      installmentId: targetInstId,
+      targetInstallmentOnly: overrideTarget ? overrideTarget.targetInstallmentOnly : Boolean(targetInstId),
       collectionDate: entryCollectionDate,
       returnSavings,
       ...(chosenMethod === 'CASH' && returnSavings && savingsReturnSource ? { savingsReturnSource } : {}),
@@ -1236,37 +1299,148 @@ export const Collections: React.FC = () => {
         member,
         group: groupObj,
         actionType: 'COLLECT',
-        installmentNumber: member.installmentNumber,
-        expectedInstallmentBalance: member.expectedAmount,
+        installmentNumber: targetInstNum,
+        expectedInstallmentBalance: payAmt,
+        paidPreviousPending: Boolean(overrideTarget?.paidPreviousPending),
         customerName: member.customer?.name
       }
     });
   };
 
-  // Fast 1-click Mark Paid (prompts Cash vs CA when online)
+  // Fast 1-click Mark Paid (prompts Previous Pending vs This Week on upcoming routes + Cash vs CA)
   const handleQuickMarkPaid = (member: any, groupObj?: any) => {
     if (!member.expectedAmount || member.expectedAmount <= 0) return;
     if (payingLoanIds[member.loanId]) return;
 
     const existingOutbox = outboxByLoanId[member.loanId] || [];
-    const alreadyQueued = existingOutbox.some(
+    const activeCollectOutbox = existingOutbox.filter(
       (i) => (i.status === 'PENDING' || i.status === 'SYNCING') && i.actionType === 'COLLECT'
     );
-    if (alreadyQueued) return;
 
-    if (!navigator.onLine) {
-      if (!canUseOfflineOutbox) {
-        uiAlert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
-        return;
-      }
-      executeQuickMarkPaid(member, groupObj, 'CASH');
-      return;
-    }
+    const todayKey = getIstDateString();
+    const targetInstId = String(member.installmentId || '');
+    const targetInstNum = Number(member.installmentNumber || 0);
+    const targetDueKey = toRouteIstKey(member.dueDate);
+    const routeIsUpcoming = Boolean((selectedDate && selectedDate > todayKey) || (targetDueKey && targetDueKey > todayKey));
+    const mUnits = getInstallmentUnits({
+      ...member,
+      group: groupObj,
+      collectionDay: member.collectionDay || groupObj?.collectionDay || (selectedDay === 'MONTHLY' ? 'MONTHLY' : undefined)
+    });
+
+    const priorPending =
+      routeIsUpcoming && targetInstId
+        ? (Array.isArray(member.upcomingInstallments) ? member.upcomingInstallments : []).filter((u: any) => {
+            if (Number(u?.balanceAmount || 0) <= 0) return false;
+            if (String(u?._id || '') === targetInstId) return false;
+            const uNum = Number(u?.installmentNumber || 0);
+            if (targetInstNum > 0 && uNum > 0) return uNum < targetInstNum;
+            const uKey = toRouteIstKey(u?.dueDate);
+            return Boolean(targetDueKey && uKey && uKey < targetDueKey);
+          })
+        : [];
 
     const expAmt = Number(member.expectedAmount || 0);
     const outAmt = Number(member.outstandingTotal || 0);
     const savAmt = Number(member.savingsAmount || 0);
-    const closingSavings = savAmt > 0 && outAmt > 0 && expAmt >= outAmt - 0.01 ? savAmt : 0;
+
+    let installmentChoices: PayInstallmentChoice[] | undefined;
+    if (priorPending.length > 0) {
+      const choices: PayInstallmentChoice[] = priorPending.map((p: any) => {
+        const pId = String(p._id);
+        const pBal = Math.max(0, Number(p.balanceAmount || 0));
+        const pPaid = Math.max(0, Number(p.paidAmount || 0));
+        const pExp = Math.max(pBal, Number(p.expectedAmount || pBal));
+        const pDueKey = toRouteIstKey(p.dueDate);
+        const isPartialP = p.status === 'PARTIAL' || (pPaid > 0 && pBal > 0);
+        const isOverdueP = !isPartialP && Boolean(pDueKey && pDueKey < todayKey) && Boolean(member.isLastInstallmentCrossed || p.status === 'OVERDUE');
+        const alreadyQueuedP = activeCollectOutbox.some((q) => q.installmentId === pId);
+        return {
+          key: `INST:${pId}`,
+          kind: 'PRIOR_SINGLE' as const,
+          title: `${mUnits.shortCode}${p.installmentNumber} • Previous Pending${isPartialP ? ' (Partial)' : ''}`,
+          badgeText: isPartialP ? `PARTIAL (Paid ₹${pPaid.toLocaleString('en-IN')})` : (isOverdueP ? 'OVERDUE' : 'PENDING'),
+          badgeTone: isPartialP ? 'orange' as const : (isOverdueP ? 'rose' as const : 'amber' as const),
+          installmentId: pId,
+          installmentNumber: p.installmentNumber,
+          dueDate: p.dueDate,
+          expectedAmount: pExp,
+          paidAmount: pPaid,
+          balanceAmount: pBal,
+          targetInstallmentOnly: true,
+          remarks: `${isPartialP ? 'Previous partial' : 'Previous pending'} ${mUnits.lowerSingular} ${p.installmentNumber} payment`,
+          paidPreviousPending: true,
+          disabledOffline: alreadyQueuedP
+        };
+      });
+
+      if (priorPending.length > 1) {
+        const allBal = priorPending.reduce((s: number, p: any) => s + Math.max(0, Number(p.balanceAmount || 0)), 0);
+        const firstP = priorPending[0];
+        const lastP = priorPending[priorPending.length - 1];
+        choices.push({
+          key: 'ALL_PENDING',
+          kind: 'ALL_PRIOR_PENDING',
+          title: `All Previous Pending (${priorPending.length} ${mUnits.lowerPlural}: ${mUnits.shortCode}${firstP.installmentNumber}–${mUnits.shortCode}${lastP.installmentNumber})`,
+          badgeText: 'ALL PENDING',
+          badgeTone: 'rose',
+          installmentId: String(firstP._id),
+          installmentNumber: firstP.installmentNumber,
+          dueDate: firstP.dueDate,
+          expectedAmount: allBal,
+          paidAmount: 0,
+          balanceAmount: allBal,
+          targetInstallmentOnly: false,
+          remarks: `Previous pending (${mUnits.shortCode}${firstP.installmentNumber}-${mUnits.shortCode}${lastP.installmentNumber}) payment`,
+          paidPreviousPending: true,
+          disabledOffline: activeCollectOutbox.length > 0
+        });
+      }
+
+      const twPaid = Math.max(0, Number(member.installmentPaid || 0));
+      const twExp = Math.max(expAmt, Number(member.installmentExpected || expAmt));
+      const isTwPartial = member.installmentStatus === 'PARTIAL' || (twPaid > 0 && expAmt > 0);
+      const alreadyQueuedTw = activeCollectOutbox.some((q) => q.installmentId === targetInstId);
+      choices.push({
+        key: 'THIS_WEEK',
+        kind: 'THIS_WEEK',
+        title: `${mUnits.shortCode}${member.installmentNumber} • This Week (${formatChoiceDueDate(member.dueDate)})`,
+        badgeText: isTwPartial
+          ? `PARTIAL (Paid ₹${twPaid.toLocaleString('en-IN')})`
+          : (targetDueKey > todayKey ? 'UPCOMING' : 'PENDING'),
+        badgeTone: isTwPartial ? 'orange' : 'sky',
+        installmentId: targetInstId,
+        installmentNumber: member.installmentNumber,
+        dueDate: member.dueDate,
+        expectedAmount: twExp,
+        paidAmount: twPaid,
+        balanceAmount: expAmt,
+        targetInstallmentOnly: true,
+        remarks: `Full ${mUnits.lowerSingular} ${member.installmentNumber || ''} payment`,
+        paidPreviousPending: false,
+        disabledOffline: alreadyQueuedTw
+      });
+      installmentChoices = choices;
+    } else {
+      const alreadyQueued = activeCollectOutbox.some((i) => !targetInstId || i.installmentId === targetInstId);
+      if (alreadyQueued) return;
+      if (!navigator.onLine) {
+        if (!canUseOfflineOutbox) {
+          uiAlert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
+          return;
+        }
+        executeQuickMarkPaid(member, groupObj, 'CASH');
+        return;
+      }
+    }
+
+    if (!navigator.onLine && !canUseOfflineOutbox) {
+      uiAlert('You are currently offline. Only Field Collection Staff can queue offline cash receipts.');
+      return;
+    }
+
+    const closingSavings =
+      !installmentChoices && savAmt > 0 && outAmt > 0 && expAmt >= outAmt - 0.01 ? savAmt : 0;
 
     setPayModePrompt({
       type: 'MEMBER',
@@ -1278,7 +1452,10 @@ export const Collections: React.FC = () => {
       groupObj,
       closingSavings,
       returnSavings: true,
-      assignedStaffLabel: member.assignedStaffName || groupObj?.staffName || 'Assigned Staff'
+      assignedStaffLabel: member.assignedStaffName || groupObj?.staffName || 'Assigned Staff',
+      installmentChoices,
+      selectedChoiceKey: undefined,
+      isOfflinePrompt: !navigator.onLine
     });
   };
 
@@ -3773,7 +3950,12 @@ export const Collections: React.FC = () => {
                                         </span>
                                         {isPartial && (
                                           <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
-                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd)
+                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd{m.instLastPaidDate ? ` • Last Paid: ${new Date(m.instLastPaidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''})
+                                          </span>
+                                        )}
+                                        {Number(m.daysNotPaid || 0) > 0 && (
+                                          <span className="text-[10px] text-rose-700 font-bold block mt-0.5">
+                                            Unpaid: {m.daysNotPaid} day{m.daysNotPaid === 1 ? '' : 's'}
                                           </span>
                                         )}
                                         {displayTodayPaid > 0 && (
@@ -3795,7 +3977,12 @@ export const Collections: React.FC = () => {
                                         </span>
                                         {isPartial && (
                                           <span className="text-[10px] text-amber-800 font-bold block mt-0.5">
-                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd)
+                                            Partial (₹{m.installmentPaid?.toLocaleString('en-IN')} Recd{m.instLastPaidDate ? ` • Last Paid: ${new Date(m.instLastPaidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''})
+                                          </span>
+                                        )}
+                                        {Number(m.daysNotPaid || 0) > 0 && (
+                                          <span className="text-[10px] text-rose-700 font-bold block mt-0.5">
+                                            Unpaid: {m.daysNotPaid} day{m.daysNotPaid === 1 ? '' : 's'}
                                           </span>
                                         )}
                                         {displayTodayPaid > 0 && (
@@ -3813,8 +4000,13 @@ export const Collections: React.FC = () => {
                                       <div>
                                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
                                           <Clock className="w-3 h-3 text-amber-700" />
-                                          <span>Partial (₹{m.installmentPaid} Recd)</span>
+                                          <span>Partial (₹{m.installmentPaid} Recd{m.instLastPaidDate ? ` • Last Paid: ${new Date(m.instLastPaidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}` : ''})</span>
                                         </span>
+                                        {Number(m.daysNotPaid || 0) > 0 && (
+                                          <span className="text-[10px] text-rose-700 font-bold block mt-0.5">
+                                            Unpaid: {m.daysNotPaid} day{m.daysNotPaid === 1 ? '' : 's'}
+                                          </span>
+                                        )}
                                         {displayTodayPaid > 0 && (
                                           <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
                                             +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
@@ -3831,6 +4023,11 @@ export const Collections: React.FC = () => {
                                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-500">
                                           <span>UPCOMING</span>
                                         </span>
+                                        {Number(m.daysNotPaid || 0) > 0 && (
+                                          <span className="text-[10px] text-rose-700 font-bold block mt-0.5">
+                                            Unpaid: {m.daysNotPaid} day{m.daysNotPaid === 1 ? '' : 's'}
+                                          </span>
+                                        )}
                                         {displayTodayPaid > 0 && (
                                           <span className="text-[10px] text-emerald-700 font-bold block mt-0.5">
                                             +₹{displayTodayPaid.toLocaleString('en-IN')} Collected
@@ -3945,6 +4142,18 @@ export const Collections: React.FC = () => {
                                             <span>Action</span>
                                           </button>
 
+                                          <CustomerContactActions
+                                            phone={m.customer?.phone}
+                                            kind="REMINDER"
+                                            compact
+                                            payload={{
+                                              customerName: m.customer?.name || 'Customer',
+                                              loanNumber: m.loanNumber,
+                                              amount: m.expectedAmount || m.installmentExpected || 0,
+                                              statusLabel: m.installmentStatus === 'CLOSED_OD' ? 'Overdue' : 'Pending Due'
+                                            }}
+                                          />
+
                                           {m.reversalPending && (
                                             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 border border-amber-300 dark:border-amber-700 text-[10px] font-black">
                                               <Clock className="w-3 h-3" />
@@ -3994,6 +4203,20 @@ export const Collections: React.FC = () => {
                                           <SlidersHorizontal className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
                                           <span>Action</span>
                                         </button>
+
+                                        <CustomerContactActions
+                                          phone={m.customer?.phone}
+                                          kind="RECEIPT"
+                                          compact
+                                          payload={{
+                                            customerName: m.customer?.name || 'Customer',
+                                            loanNumber: m.loanNumber,
+                                            receiptNumber: m.lastReceiptNumber,
+                                            amount: displayTodayPaid || m.lastPaymentAmount || m.installmentPaid || m.installmentExpected || 0,
+                                            balanceRemaining: m.outstandingTotal || 0,
+                                            dateText: m.paidDate ? new Date(m.paidDate).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }) : undefined
+                                          }}
+                                        />
                                       </div>
                                     )}
                                   </td>
@@ -4108,6 +4331,37 @@ export const Collections: React.FC = () => {
                     </div>
                   </div>
                 </>
+              )}
+              {actionMember.customer?.phone && actionMember.customer.phone !== '-' && (
+                <div className="flex items-center justify-between gap-2 border-t border-[#cde0d3] dark:border-[#244733] pt-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">
+                    Notify Customer (WhatsApp / SMS):
+                  </span>
+                  <CustomerContactActions
+                    phone={actionMember.customer.phone}
+                    kind={actionMember._isFromCollectedRow || actionMember.isCurrentPeriodPaid || actionMember.isPaidToday ? 'RECEIPT' : 'REMINDER'}
+                    compact
+                    payload={
+                      actionMember._isFromCollectedRow || actionMember.isCurrentPeriodPaid || actionMember.isPaidToday
+                        ? {
+                            customerName: actionMember.customer?.name || 'Customer',
+                            loanNumber: actionMember.loanNumber,
+                            amount: actionMember.todayPaid || actionMember.lastPaymentAmount || 0,
+                            receiptNumber: actionMember.lastReceiptNumber,
+                            balanceRemaining: actionMember.outstandingTotal,
+                            dateText: formatChoiceDueDate(actionMember.lastPaymentDate || actionMember.paidDate)
+                          }
+                        : {
+                            customerName: actionMember.customer?.name || 'Customer',
+                            loanNumber: actionMember.loanNumber,
+                            amount: actionMember.balanceDueUpToToday ?? actionMember.totalOverdueDue ?? actionMember.expectedAmount ?? actionMember.installmentExpected ?? 0,
+                            balanceRemaining: actionMember.outstandingTotal,
+                            dateText: formatChoiceDueDate(actionMember.dueDate),
+                            statusLabel: actionMember.installmentStatus === 'CLOSED_OD' ? 'Overdue' : 'Pending Due'
+                          }
+                    }
+                  />
+                </div>
               )}
             </div>
 
@@ -5181,6 +5435,79 @@ export const Collections: React.FC = () => {
               </button>
             </div>
 
+            {Array.isArray(payModePrompt.installmentChoices) && payModePrompt.installmentChoices.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-950 dark:text-amber-200">
+                    Previous Pending Found — Choose Installment *
+                  </span>
+                </div>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                  {payModePrompt.installmentChoices.map((ch) => {
+                    const isSelected = payModePrompt.selectedChoiceKey === ch.key;
+                    const toneCls =
+                      ch.badgeTone === 'rose'
+                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200'
+                        : ch.badgeTone === 'orange'
+                          ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/50 dark:text-orange-200'
+                          : ch.badgeTone === 'sky'
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200';
+                    return (
+                      <button
+                        key={ch.key}
+                        type="button"
+                        disabled={Boolean(ch.disabledOffline)}
+                        onClick={() => {
+                          setPayModePrompt((prev) => {
+                            if (!prev) return prev;
+                            const outAmt = Number(prev.member?.outstandingTotal || 0);
+                            const savAmt = Number(prev.member?.savingsAmount || 0);
+                            const nextClosing = savAmt > 0 && outAmt > 0 && ch.balanceAmount >= outAmt - 0.01 ? savAmt : 0;
+                            return {
+                              ...prev,
+                              selectedChoiceKey: ch.key,
+                              amount: ch.balanceAmount,
+                              closingSavings: nextClosing
+                            };
+                          });
+                        }}
+                        className={`w-full text-left p-2.5 rounded-xl border transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          isSelected
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-600 ring-1 ring-emerald-500 shadow-xs'
+                            : 'bg-white dark:bg-[#0d1d14] border-[#cde0d3] dark:border-[#244733] hover:border-emerald-500'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-black text-stone-900 dark:text-white leading-tight">
+                              {ch.title}
+                            </p>
+                            <p className="text-[10px] font-semibold text-stone-600 dark:text-stone-300 mt-0.5">
+                              Date: {formatChoiceDueDate(ch.dueDate)}
+                              {ch.paidAmount > 0 && (
+                                <span className="ml-1.5 text-orange-700 dark:text-orange-300 font-bold">
+                                  • Partial Paid: ₹{ch.paidAmount.toLocaleString('en-IN')} / ₹{ch.expectedAmount.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="text-xs font-black font-mono text-stone-900 dark:text-white block">
+                              ₹{ch.balanceAmount.toLocaleString('en-IN')}
+                            </span>
+                            <span className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${toneCls}`}>
+                              {ch.disabledOffline ? 'QUEUED OFFLINE' : ch.badgeText}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="p-3 rounded-xl bg-[#edf5ef]/70 dark:bg-[#112419] border border-[#cde0d3] dark:border-[#244733] text-center">
               <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500 dark:text-stone-400 block">
                 Collection Amount
@@ -5292,12 +5619,28 @@ export const Collections: React.FC = () => {
               {(() => {
                 const cas = getBranchCurrentAccounts(payModePrompt.branchId);
                 const retSav = payModePrompt.returnSavings !== false;
+                const needsInstallmentPick =
+                  Array.isArray(payModePrompt.installmentChoices) &&
+                  payModePrompt.installmentChoices.length > 0 &&
+                  !payModePrompt.selectedChoiceKey;
+                const selectedChoice = Array.isArray(payModePrompt.installmentChoices) && payModePrompt.selectedChoiceKey
+                  ? payModePrompt.installmentChoices.find((c) => c.key === payModePrompt.selectedChoiceKey)
+                  : undefined;
                 return (
                   <div className="grid grid-cols-1 gap-2">
+                    {needsInstallmentPick && (
+                      <p className="text-[10px] font-bold text-amber-800 dark:text-amber-300 text-center bg-amber-50 dark:bg-amber-950/30 py-1.5 px-2 rounded-lg border border-amber-200 dark:border-amber-800">
+                        Select Previous Pending or This Week above to continue.
+                      </p>
+                    )}
                     <button
                       type="button"
-                      disabled={recordMutation.isPending || Boolean(payingGroupId)}
+                      disabled={needsInstallmentPick || recordMutation.isPending || Boolean(payingGroupId)}
                       onClick={() => {
+                        if (needsInstallmentPick) {
+                          uiAlert('Please select Previous Pending or This Week first.');
+                          return;
+                        }
                         if (!isCollectionStaff && !payModePrompt.collectionSource) {
                           uiAlert('Please select whether this CASH collection is held with Assigned Staff or at Office Vault before clicking CASH.');
                           return;
@@ -5309,7 +5652,7 @@ export const Collections: React.FC = () => {
                         const promptData = payModePrompt;
                         setPayModePrompt(null);
                         if (promptData.type === 'MEMBER' && promptData.member) {
-                          executeQuickMarkPaid(promptData.member, promptData.groupObj, 'CASH', undefined, retSav, promptData.savingsReturnSource, promptData.collectionSource);
+                          executeQuickMarkPaid(promptData.member, promptData.groupObj, 'CASH', undefined, retSav, promptData.savingsReturnSource, promptData.collectionSource, selectedChoice);
                         } else if (promptData.type === 'GROUP' && promptData.groupItem) {
                           void executeMarkWholeGroupPaid(promptData.groupItem, 'CASH', undefined, retSav, promptData.savingsReturnSource, promptData.collectionSource);
                         }
@@ -5317,19 +5660,29 @@ export const Collections: React.FC = () => {
                       className="px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-xs shadow-md transition cursor-pointer flex items-center justify-center gap-2"
                     >
                       <Coins className="w-4 h-4" />
-                      <span>{recordMutation.isPending || payingGroupId ? 'Updating...' : 'CASH (Hand Collection)'}</span>
+                      <span>
+                        {recordMutation.isPending || payingGroupId
+                          ? 'Updating...'
+                          : payModePrompt.isOfflinePrompt
+                            ? 'CASH (Queue Offline)'
+                            : 'CASH (Hand Collection)'}
+                      </span>
                     </button>
-                    {cas.length > 0 ? (
+                    {!payModePrompt.isOfflinePrompt && (cas.length > 0 ? (
                       cas.map((ca: any, idx: number) => (
                         <button
                           key={ca._id || idx}
                           type="button"
-                          disabled={recordMutation.isPending || Boolean(payingGroupId)}
+                          disabled={needsInstallmentPick || recordMutation.isPending || Boolean(payingGroupId)}
                           onClick={() => {
+                            if (needsInstallmentPick) {
+                              uiAlert('Please select Previous Pending or This Week first.');
+                              return;
+                            }
                             const promptData = payModePrompt;
                             setPayModePrompt(null);
                             if (promptData.type === 'MEMBER' && promptData.member) {
-                              executeQuickMarkPaid(promptData.member, promptData.groupObj, 'BANK_TRANSFER', ca, retSav);
+                              executeQuickMarkPaid(promptData.member, promptData.groupObj, 'BANK_TRANSFER', ca, retSav, undefined, undefined, selectedChoice);
                             } else if (promptData.type === 'GROUP' && promptData.groupItem) {
                               void executeMarkWholeGroupPaid(promptData.groupItem, 'BANK_TRANSFER', ca, retSav);
                             }
@@ -5348,12 +5701,16 @@ export const Collections: React.FC = () => {
                     ) : (
                       <button
                         type="button"
-                        disabled={recordMutation.isPending || Boolean(payingGroupId)}
+                        disabled={needsInstallmentPick || recordMutation.isPending || Boolean(payingGroupId)}
                         onClick={() => {
+                          if (needsInstallmentPick) {
+                            uiAlert('Please select Previous Pending or This Week first.');
+                            return;
+                          }
                           const promptData = payModePrompt;
                           setPayModePrompt(null);
                           if (promptData.type === 'MEMBER' && promptData.member) {
-                            executeQuickMarkPaid(promptData.member, promptData.groupObj, 'BANK_TRANSFER', undefined, retSav);
+                            executeQuickMarkPaid(promptData.member, promptData.groupObj, 'BANK_TRANSFER', undefined, retSav, undefined, undefined, selectedChoice);
                           } else if (promptData.type === 'GROUP' && promptData.groupItem) {
                             void executeMarkWholeGroupPaid(promptData.groupItem, 'BANK_TRANSFER', undefined, retSav);
                           }
@@ -5363,7 +5720,7 @@ export const Collections: React.FC = () => {
                         <Building2 className="w-4 h-4" />
                         <span>{recordMutation.isPending || payingGroupId ? 'Updating...' : 'CA (Current Account)'}</span>
                       </button>
-                    )}
+                    ))}
                   </div>
                 );
               })()}

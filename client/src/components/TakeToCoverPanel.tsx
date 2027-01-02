@@ -79,13 +79,15 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
   const [isOtherCustomer, setIsOtherCustomer] = useState<boolean>(false);
   const [customerSearch, setCustomerSearch] = useState<string>('');
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [staffId, setStaffId] = useState<string>('');
+  const [staffName, setStaffName] = useState<string>('');
   const [amount, setAmount] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
 
-  const [sortCol, setSortCol] = useState<'date' | 'customerName' | 'groupName' | 'amount' | 'remarks'>('date');
+  const [sortCol, setSortCol] = useState<'date' | 'customerName' | 'groupName' | 'staffName' | 'amount' | 'remarks'>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
-  const handleSort = (col: 'date' | 'customerName' | 'groupName' | 'amount' | 'remarks') => {
+  const handleSort = (col: 'date' | 'customerName' | 'groupName' | 'staffName' | 'amount' | 'remarks') => {
     if (sortCol === col) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -104,6 +106,8 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     setCustomerId('');
     setIsOtherCustomer(false);
     setCustomerSearch('');
+    setStaffId('');
+    setStaffName('');
     setAmount('');
     setRemarks('');
     setGroupDropdownOpen(false);
@@ -137,6 +141,25 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     enabled: !isConsolidated && Boolean(selectedBranchId),
     staleTime: 5 * 60 * 1000
   });
+
+  const { data: usersData } = useQuery({
+    queryKey: ['users', selectedBranchId],
+    queryFn: () => api.getUsers({ branchId: selectedBranchId && selectedBranchId !== 'ALL' ? selectedBranchId : undefined }),
+    enabled: Boolean(selectedBranchId),
+    staleTime: 5 * 60 * 1000
+  });
+
+  const staffOptions = useMemo(() => {
+    const rawUsers = (usersData?.users || []) as any[];
+    return rawUsers
+      .filter((u: any) => {
+        if (u.active === false || u.isActive === false) return false;
+        if (!selectedBranchId || selectedBranchId === 'ALL') return true;
+        const uBranchId = u.branchId?._id ? String(u.branchId._id) : (u.branchId ? String(u.branchId) : '');
+        return !uBranchId || uBranchId === String(selectedBranchId);
+      })
+      .sort((a: any, b: any) => String(a.name || '').localeCompare(String(b.name || '')));
+  }, [usersData, selectedBranchId]);
 
   const groups = useMemo(() => (groupsData?.groups || []) as any[], [groupsData]);
   const customers = useMemo(() => (customersData?.customers || []) as any[], [customersData]);
@@ -272,6 +295,8 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
         ...(customGroupName ? { groupName: customGroupName } : {}),
         customerId: customerId || null,
         ...(customCustomerName ? { customerName: customCustomerName } : {}),
+        staffId: staffId || null,
+        staffName: staffName || '',
         amount: signedAmt,
         remarks: cleanRemarks
       }
@@ -285,12 +310,15 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
     setEntryType(rawAmt < 0 ? 'DEBIT' : 'CREDIT');
     const gid = extractGroupId(row.groupId);
     const cid = extractGroupId(row.customerId);
+    const sid = extractGroupId(row.staffId);
     setGroupId(gid);
     setIsOtherGroup(!gid);
     setGroupSearch(row.groupName || (gid ? '' : 'Other'));
     setCustomerId(cid);
     setIsOtherCustomer(!cid);
     setCustomerSearch(row.customerName || (cid ? '' : 'Other'));
+    setStaffId(sid);
+    setStaffName(row.staffName || '');
     setAmount(rawAmt ? String(Math.abs(rawAmt)) : '');
     setRemarks(row.remarks || '');
     setGroupDropdownOpen(false);
@@ -328,6 +356,10 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
       }
       if (sortCol === 'groupName') {
         const cmp = String(a.groupName || '').localeCompare(String(b.groupName || ''));
+        return sortDir === 'asc' ? cmp : -cmp;
+      }
+      if (sortCol === 'staffName') {
+        const cmp = String(a.staffName || '').localeCompare(String(b.staffName || ''));
         return sortDir === 'asc' ? cmp : -cmp;
       }
       if (sortCol === 'amount') {
@@ -430,7 +462,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Search customer, group, remarks..."
+              placeholder="Search customer, group, staff, remarks..."
               className="w-full pl-8 pr-3 py-1.5 bg-white dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-white focus:outline-none focus:border-emerald-600"
             />
           </div>
@@ -471,6 +503,16 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                     )}
                   </div>
                 </th>
+                <th className="px-4 py-2.5 cursor-pointer select-none" onClick={() => handleSort('staffName')}>
+                  <div className="flex items-center gap-1">
+                    <span>Staff</span>
+                    {sortCol === 'staffName' ? (
+                      sortDir === 'asc' ? <ArrowUp className="w-3 h-3 text-emerald-700" /> : <ArrowDown className="w-3 h-3 text-emerald-700" />
+                    ) : (
+                      <ArrowUpDown className="w-3 h-3 opacity-30 hover:opacity-100" />
+                    )}
+                  </div>
+                </th>
                 <th className="px-4 py-2.5 text-right whitespace-nowrap cursor-pointer select-none" onClick={() => handleSort('amount')}>
                   <div className="flex items-center justify-end gap-1">
                     <span>Amount (₹)</span>
@@ -496,7 +538,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
             </thead>
             <tbody className="divide-y divide-[#dcebe0] dark:divide-[#244733]">
               {isCoverLoading ? (
-                <GlassTableSkeleton rows={4} columns={showActionCol ? 7 : 6} hasActionColumn={showActionCol} />
+                <GlassTableSkeleton rows={4} columns={showActionCol ? 8 : 7} hasActionColumn={showActionCol} />
               ) : sortedEntries.length > 0 ? (
                 sortedEntries.map((row, idx) => {
                   const rowAmt = Number(row.amount || 0);
@@ -522,6 +564,9 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                             Other
                           </span>
                         )}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-stone-700 dark:text-stone-300 whitespace-nowrap">
+                        {row.staffName || '—'}
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-black whitespace-nowrap">
                         <span className={isDebitRow ? 'text-rose-700 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'}>
@@ -575,7 +620,7 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                 })
               ) : (
                 <tr>
-                  <td colSpan={showActionCol ? 7 : 6} className="text-center py-8 text-stone-400 font-medium">
+                  <td colSpan={showActionCol ? 8 : 7} className="text-center py-8 text-stone-400 font-medium">
                     No Take to Cover entries recorded yet.
                   </td>
                 </tr>
@@ -833,6 +878,30 @@ export const TakeToCoverPanel: React.FC<TakeToCoverPanelProps> = ({
                     )}
                   </div>
                 )}
+              </div>
+
+              {/* Staff Selection (All Branch Staff Types) */}
+              <div>
+                <label className="block font-semibold text-stone-700 dark:text-stone-300 mb-1">
+                  Staff (All Branch Staff)
+                </label>
+                <select
+                  value={staffId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setStaffId(id);
+                    const matched = staffOptions.find((u: any) => String(u._id) === id);
+                    setStaffName(matched ? String(matched.name || matched.username || '') : '');
+                  }}
+                  className="w-full px-3 py-2 bg-[#f5faf6] dark:bg-[#0d1d14] border border-[#cde0d3] dark:border-[#244733] rounded-xl text-xs font-semibold text-stone-900 dark:text-white focus:outline-none focus:border-emerald-600"
+                >
+                  <option value="">-- Select Staff (Optional) --</option>
+                  {staffOptions.map((u: any) => (
+                    <option key={u._id} value={u._id}>
+                      {u.name} ({String(u.role || '').replace('_', ' ')})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Amount + Date */}

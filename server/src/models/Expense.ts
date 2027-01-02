@@ -17,6 +17,12 @@ export interface IExpense extends Document {
   paymentMethod: 'CASH' | 'BANK';
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   approvedById: mongoose.Types.ObjectId | null;
+  isBackdatedRequest?: boolean;
+  requestedById?: mongoose.Types.ObjectId | null;
+  requestedByName?: string;
+  rejectedById?: mongoose.Types.ObjectId | null;
+  rejectedAt?: Date | null;
+  rejectionReason?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -37,7 +43,13 @@ const ExpenseSchema: Schema = new Schema(
     staffName: { type: String, default: '' },
     paymentMethod: { type: String, enum: ['CASH', 'BANK'], default: 'CASH' },
     status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'APPROVED' },
-    approvedById: { type: Schema.Types.ObjectId, ref: 'User', default: null }
+    approvedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    isBackdatedRequest: { type: Boolean, default: false },
+    requestedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    requestedByName: { type: String, default: '' },
+    rejectedById: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    rejectedAt: { type: Date, default: null },
+    rejectionReason: { type: String, default: '' }
   },
   { timestamps: true }
 );
